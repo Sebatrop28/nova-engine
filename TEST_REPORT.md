@@ -1,6 +1,6 @@
 # NOVA test report
 
-Local scene and workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Local workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. The hosted Linux workflow runs on pull requests; consult the
 pull request checks for its result.
 
@@ -9,7 +9,7 @@ pull request checks for its result.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 16 passed, 0 failed: 10 core, 4 runtime, 2 scripting. Coverage includes scene round-trip and ID persistence, named RON loading, hierarchy and camera validation, version rejection, legacy project migration, sprite path rejection, and runtime scene-to-ECS transforms. |
+| `cargo test --workspace --locked` | 33 passed, 0 failed: 17 assets, 10 core, 4 runtime, 2 scripting. Asset tests cover PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. Scene and runtime tests cover round-trip and ID persistence, named RON loading, hierarchy and camera validation, version rejection, legacy project migration, sprite path rejection, and scene-to-ECS transforms. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 after loading the built-in sample and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |

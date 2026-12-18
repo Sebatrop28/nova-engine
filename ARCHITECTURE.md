@@ -7,6 +7,7 @@ direct dependencies.
 nova_editor    -> nova_core, Bevy, bevy_egui, egui
 nova_runtime   -> nova_core, Bevy
 nova_core      -> Serde, RON
+nova_assets    -> Serde, RON
 nova_scripting -> Rhai
 ```
 
@@ -21,6 +22,12 @@ nova_scripting -> Rhai
   with `cargo build -p nova_runtime --locked`.
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
+- **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
+  audio from a project's assets directory. Import checks headers and extracts
+  metadata; it does not decode image or audio payloads. Keep each versioned
+  `<filename>.meta.ron` sidecar beside its asset when renaming or moving it
+  to preserve its ID. Registry paths are relative to the assets directory
+  and use `/` separators. No editor or runtime integration is required.
 - **Scripting:** owns Rhai integration. The current crate evaluates integer
   expressions with an operation budget; it has no NOVA host bindings and
   neither binary runs scripts. The budget is not a general-purpose security
@@ -54,7 +61,8 @@ in bootstrap CI.
   the runtime, PNG paths are relative to that scene file's directory.
   The runtime rejects absolute paths or relative paths that escape that
   directory before creating a window. Without an image the sprite is a
-  solid rectangle. This does not implement importing or an asset registry.
+  solid rectangle. Runtime scene loading does not use the `nova_assets`
+  registry or import assets.
 - `cargo run --locked -p nova_runtime -- [scene.ron]` renders a scene.
   With no path, the runtime uses the embedded
   [Orbital Relay sample](assets/scenes/sample.ron). It maps stable IDs to
