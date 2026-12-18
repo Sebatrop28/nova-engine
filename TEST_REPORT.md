@@ -64,8 +64,8 @@ blocked by invulnerability.
 ## Editor combat authoring, WebAssembly export, and Play logs
 
 Inspector and document tests cover trigger toggling and Collider removal,
-Health and Damage add/edit/remove, undo/redo, invalid combat values, and
-preservation of an existing trigger flag on an unrelated edit.
+Health and Damage add/edit/remove, undo/redo, invalid combat values,
+keyboard range limits, and preservation of untouched fields.
 Export tests check the Wasm CLI arguments, rejection of unsaved or dirty
 documents, and reporting of a missing saved scene from the worker.
 Play log tests exercise both background readers with stdout and stderr,
@@ -77,7 +77,7 @@ On Ubuntu 22.04.5 LTS with Rust 1.100.0:
 | Check | Result |
 | --- | --- |
 | `cargo fmt --all -- --check` | Exit 0. |
-| `cargo test --workspace --locked` | 188 passed, 0 failed, including 61 editor tests. |
+| `cargo test --workspace --locked` | 189 passed, 0 failed, including 62 editor tests. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0. |
 | `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | The editor opened and exited on a window close request; the runtime passed the display-free headless check. |

@@ -502,16 +502,21 @@ fn opacity(ui: &mut Ui, value: &mut f32) -> egui::Response {
     response
 }
 
-fn nonnegative(ui: &mut Ui, label: &str, value: &mut f32, max: f32, speed: f32) {
+fn nonnegative(ui: &mut Ui, label: &str, value: &mut f32, max: f32, speed: f32) -> egui::Response {
     ui.horizontal(|ui| {
         ui.label(label);
-        ui.add(
+        let response = ui.add(
             DragValue::new(value)
                 .speed(speed)
                 .range(0.0..=max)
                 .clamp_existing_to_range(false),
         );
-    });
+        if response.changed() {
+            *value = value.clamp(0.0, max.max(0.0));
+        }
+        response
+    })
+    .inner
 }
 
 fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: impl FnOnce() -> T) {
@@ -678,6 +683,43 @@ mod tests {
                 });
             });
             assert_eq!(color, [0.123, 0.456, 0.789, expected]);
+        }
+    }
+
+    #[test]
+    fn combat_number_clamps_keyboard_edits_but_preserves_untouched_values() {
+        for (start, key, expected) in [
+            (5.0, Some(egui::Key::ArrowUp), 5.0),
+            (0.0, Some(egui::Key::ArrowDown), 0.0),
+            (3.0, Some(egui::Key::ArrowUp), 4.0),
+            (6.0, None, 6.0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut value = start;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    nonnegative(ui, "Current", &mut value, 5.0, 1.0).request_focus();
+                });
+            });
+            let input = egui::RawInput {
+                events: key
+                    .map(|key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    nonnegative(ui, "Current", &mut value, 5.0, 1.0);
+                });
+            });
+            assert_eq!(value, expected);
         }
     }
 
