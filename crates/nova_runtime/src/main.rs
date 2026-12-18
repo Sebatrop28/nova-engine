@@ -512,7 +512,7 @@ fn step_physics(
         bindings,
         previous_contacts,
     } = &mut *physics;
-    for (body, binding) in bodies.iter_mut().zip(bindings.iter_mut()) {
+    for (body, binding) in bodies.iter_mut().zip(bindings.iter()) {
         if let Ok(transform) = transforms.get(binding.entity) {
             let current_local = transform.translation.truncate();
             if current_local != binding.last_local {
@@ -522,9 +522,6 @@ fn step_physics(
                     .transform_vector3(delta_local.extend(0.0))
                     .truncate();
                 body.position += delta_world;
-                binding.initial_local = current_local;
-                binding.last_local = current_local;
-                binding.initial_world = body.position;
             }
         }
     }
@@ -863,6 +860,51 @@ mod tests {
         assert_eq!(first.0[0].position, Vec2::ZERO);
         assert_eq!(first.0[1].position, Vec2::new(0.0, 10.0));
         assert_eq!(first.0[1].velocity, Vec2::ZERO);
+    }
+
+    #[test]
+    fn child_collider_stays_aligned_after_a_parent_contact_teleport() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-teleport-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("teleport.rhai"),
+            r#"fn on_trigger(other) { if other == "Portal" { set_position(20.0, 0.0); } }"#,
+        )
+        .unwrap();
+        let mut scene = Scene::new("Collider teleport");
+        let portal = scene.spawn("Portal", None).unwrap();
+        let parent = scene.spawn("Parent", None).unwrap();
+        let child = scene.spawn("Child", Some(parent)).unwrap();
+        for id in [portal, parent, child] {
+            *scene.collider_mut(id).unwrap() = Some(nova_core::Collider::Circle { radius: 2.0 });
+        }
+        *scene.is_trigger_mut(portal).unwrap() = true;
+        *scene.script_mut(parent).unwrap() = Some(nova_core::Script {
+            path: "teleport.rhai".into(),
+        });
+        scene.transform_mut(child).unwrap().translation[1] = 10.0;
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.update();
+        std::fs::remove_dir_all(dir).unwrap();
+        let world = app.world_mut();
+        world.run_schedule(FixedUpdate);
+        world.run_schedule(FixedUpdate);
+        world.run_schedule(PostUpdate);
+
+        let physics = world.resource::<GamePhysics>();
+        assert_eq!(physics.bodies[1].position, Vec2::new(20.0, 0.0));
+        assert_eq!(physics.bodies[2].position, Vec2::new(0.0, 10.0));
+        let child_world = world
+            .get::<GlobalTransform>(physics.bindings[2].entity)
+            .unwrap();
+        assert_eq!(
+            child_world.translation().truncate(),
+            physics.bodies[2].position
+        );
     }
 
     #[test]
