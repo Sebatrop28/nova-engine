@@ -4,6 +4,8 @@ mod input;
 mod physics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod playback_tests;
+#[cfg(nova_runtime_rpg)]
+mod rpg_runtime;
 mod scripting;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -361,10 +363,12 @@ fn run(args: Args) -> Result<AppExit, String> {
     let textures = SpriteTextures::resolve(&scene, &root)?;
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
-        let mut app = headless_app_with_script_root(scene, file_path);
+        let mut app = headless_app_with_script_root(scene, file_path.clone());
         app.insert_resource(textures)
             .insert_resource(audio)
             .insert_resource(input_map);
+        #[cfg(nova_runtime_rpg)]
+        app.insert_resource(rpg_runtime::native_map_loader(file_path, root));
         if let Some(ticks) = args.ticks {
             let replay = args.load_input_replay()?;
             let tick = app.world().resource::<Time<Fixed>>().timestep();
@@ -389,6 +393,8 @@ fn run(args: Args) -> Result<AppExit, String> {
 
     let title = scene.name.clone();
     let script_root = file_path.clone();
+    #[cfg(nova_runtime_rpg)]
+    let map_loader = rpg_runtime::native_map_loader(file_path.clone(), root.clone());
     let file_path = file_path
         .to_str()
         .ok_or_else(|| {
@@ -401,7 +407,10 @@ fn run(args: Args) -> Result<AppExit, String> {
     let root = root
         .to_str()
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
-    Ok(runtime_app(scene, script_root)
+    let mut app = runtime_app(scene, script_root);
+    #[cfg(nova_runtime_rpg)]
+    app.insert_resource(map_loader);
+    Ok(app
         .insert_resource(textures)
         .insert_resource(audio)
         .insert_resource(input_map)
@@ -468,6 +477,8 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
         )
             .chain(),
     );
+    #[cfg(nova_runtime_rpg)]
+    rpg_runtime::install(&mut app);
     app
 }
 
@@ -500,6 +511,8 @@ fn spawn_scene(
             Name::new(entity.name.clone()),
             local_transform(entity.transform),
         ));
+        #[cfg(nova_runtime_rpg)]
+        spawned.insert(rpg_runtime::SceneOwned);
         if let Some(health) = entity.health {
             spawned.insert(Vitality(initial_health(health)));
         }
@@ -549,6 +562,9 @@ fn spawn_scene(
         }
     }
     if !has_camera {
+        #[cfg(nova_runtime_rpg)]
+        commands.spawn((rpg_runtime::SceneOwned, Camera2d));
+        #[cfg(not(nova_runtime_rpg))]
         commands.spawn(Camera2d);
     }
     physics.attach(&scene.0, &entities);
