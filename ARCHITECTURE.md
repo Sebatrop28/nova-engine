@@ -130,6 +130,31 @@ restores the defaults without changing project data.
   asset IDs, instantiates the scene and runs one update without a renderer,
   PNG decoding, or a window.
 
+## Sprite animation
+
+- The optional `sprite_animation` component is additive to scene v2.
+  Omitted fields in v1 and v2 scenes load as no animation. Playback applies
+  only to textured sprites and works with either sprite texture reference.
+- `frames` describes the sheet as a `Grid(frame_size: (width, height),
+  columns: ..., rows: ...)` of tightly packed cells, or as `Rects([...])`
+  listing explicit `(origin: (x, y), size: (width, height))` regions.
+  Coordinates are pixels from the texture's top-left corner. Grid indices
+  are zero-based and row-major. Frame regions should fit inside the PNG;
+  scene loading validates the referenced rectangles without decoding images.
+- Each named clip has an ordered list of frame indices (`frames`), a
+  positive integer `fps`, and a `looping` flag. Scene loading rejects
+  empty clips, invalid frame references, and an undefined `initial_clip`.
+  The runtime displays the initial clip's first frame on spawn and updates
+  the Bevy sprite's source rectangle at the same 120 Hz fixed rate as
+  physics. It advances from fixed-step elapsed time, preserves fractional
+  progress across wraps, and holds the last frame of a non-looping clip.
+  Clip selection is authored by `initial_clip`; no editor or scripting
+  control is exposed yet.
+- Run `cargo run --locked -p nova_runtime -- assets/scenes/animated.ron`
+  for the [sprite animation sample](assets/scenes/animated.ron): the left
+  sprite loops a grid clip, and the right sprite plays an explicit-rect
+  clip once.
+
 ## 2D physics
 
 NOVA uses a small in-house, translation-only solver rather than adding a

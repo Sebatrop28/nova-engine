@@ -21,8 +21,9 @@
   supplied scene file, including PNG sprites resolved by stable asset ID,
   and still runs a one-update headless smoke check.
   It also simulates authored 2D rigid bodies and colliders at a fixed
-  rate; the Physics Lab scene demonstrates them. The runtime does not
-  yet load projects or run scripts.
+  rate; the Physics Lab scene demonstrates them. The animated scene
+  demonstrates fixed-step sprite-sheet clips with looping and one-shot
+  playback. The runtime does not yet load projects or run scripts.
 - The editor is not yet wired to scene files. Project-opening UI,
   importing, scene editing, and exports remain open.
 
