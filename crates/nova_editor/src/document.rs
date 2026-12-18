@@ -22,6 +22,7 @@ struct SceneChange(Scene);
 
 impl Command<Scene> for SceneChange {
     fn execute(&mut self, scene: &mut Scene) {
+        std::mem::swap(&mut scene.tilemap, &mut self.0.tilemap);
         std::mem::swap(scene, &mut self.0);
     }
 
@@ -761,6 +762,18 @@ mod tests {
         let entity = saved.entity(id).unwrap();
         assert_eq!(entity.name, "Edited animated sprite");
         assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
+    fn undo_and_redo_entity_edits_preserve_the_saved_tilemap() {
+        let mut doc = Document::new(Scene::new("Map"), None);
+        doc.create(None).unwrap();
+        let map = nova_core::Tilemap::new([16, 16], 2, 2);
+        doc.replace_tilemap(Some(map.clone()));
+        for redo in [false, true] {
+            doc.navigate(redo);
+            assert_eq!(doc.scene().tilemap, Some(map.clone()));
+        }
     }
 
     #[test]
