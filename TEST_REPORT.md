@@ -135,9 +135,8 @@ viewport; File → Quit closed the window and exited with code 0.
 
 ![NOVA Editor running on Linux](docs/evidence/linux-editor.png)
 
-Desktop launches and textured sprite rendering outside Linux are not covered.
-The editor does not yet implement asset import, scene editing, gameplay, or
-exports.
+Desktop launches and textured sprite rendering outside Linux were not covered
+by this bootstrap check.
 
 ## Docking, Console, and command history
 
@@ -160,6 +159,30 @@ to verify that both changes were restored. View → Reset Layout restored
 the default arrangement. The Edit menu showed Undo and Redo disabled with
 empty history; key dispatch with populated history was verified in tests.
 Screenshots were captured for the default, filtered, and restored layouts.
+
+## Scene authoring
+
+Local verification on Ubuntu 22.04.5 with Rust 1.100.0:
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 74 passed, 0 failed. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Headless runtime exited cleanly without a display; editor opened under Xvfb and exited cleanly on close. |
+| `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+Editor tests cover creation, rename, cycle rejection and reparenting,
+subtree deletion/restoration with stable IDs, component editing and invalid
+collider rejection, undo/redo, RON save and reopen, and snapshotting unsaved
+edits without overwriting the source scene. Viewport tests cover inherited
+transforms and polygon picking.
+
+On Linux/X11, clicked the relay chassis in the sample viewport and verified
+its outline, highlighted Hierarchy row and populated Inspector. Play opened a
+separate Orbital Relay runtime window and the editor reported its clean exit.
+The session screenshot is `/home/ubuntu/screens/editor.png`.
 
 ## 2D physics
 

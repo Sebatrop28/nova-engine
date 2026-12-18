@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Open and save RON scenes in the editor, with the orbital relay sample
+  loaded on launch.
+- Edit entity hierarchy and 2D components with undo/redo, preview sprites and
+  colliders with pan/zoom and picking, and Play the current scene in the
+  standalone runtime.
+
 - Add the editor-free `nova_export` library and CLI for Linux and Windows
   desktop bundles. Validate the project, scenes, sprite assets, and script
   references, preserve sidecars, and verify the copied runtime headlessly.

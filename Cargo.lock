@@ -2553,6 +2553,7 @@ dependencies = [
  "bevy_egui",
  "egui",
  "egui_dock",
+ "nova_assets",
  "nova_core",
  "ron 0.11.0",
  "serde",
