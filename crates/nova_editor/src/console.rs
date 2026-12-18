@@ -1,0 +1,221 @@
+use std::collections::VecDeque;
+use std::fmt::{Debug, Write};
+use std::sync::{Arc, Mutex};
+
+use bevy::log::BoxedLayer;
+use bevy::prelude::{App, Resource};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, Layer};
+
+const LOG_LIMIT: usize = 512;
+const LEVELS: [(Level, &str); 5] = [
+    (Level::TRACE, "All levels"),
+    (Level::DEBUG, "Debug and above"),
+    (Level::INFO, "Info and above"),
+    (Level::WARN, "Warnings and errors"),
+    (Level::ERROR, "Errors only"),
+];
+
+#[derive(Clone, Resource)]
+pub(crate) struct LogBuffer {
+    records: Arc<Mutex<VecDeque<Arc<LogRecord>>>>,
+    limit: usize,
+}
+
+impl LogBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            records: Arc::default(),
+            limit,
+        }
+    }
+
+    fn push(&self, record: LogRecord) {
+        let mut records = self.records.lock().unwrap();
+        if records.len() == self.limit {
+            records.pop_front();
+        }
+        records.push_back(Arc::new(record));
+    }
+
+    fn clear(&self) {
+        self.records.lock().unwrap().clear();
+    }
+
+    fn matching(&self, level: Level) -> Vec<Arc<LogRecord>> {
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| record.level <= level)
+            .cloned()
+            .collect()
+    }
+}
+
+struct LogRecord {
+    level: Level,
+    target: String,
+    message: String,
+}
+
+#[derive(Default)]
+struct EventFields {
+    message: String,
+    fields: String,
+    log_target: Option<String>,
+}
+
+impl Visit for EventFields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "log.target" {
+            self.log_target = Some(value.to_owned());
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        match field.name() {
+            "message" => write!(self.message, "{value:?}").unwrap(),
+            name if name.starts_with("log.") => {}
+            name => write!(self.fields, " {name}={value:?}").unwrap(),
+        }
+    }
+}
+
+struct ConsoleLayer(LogBuffer);
+
+impl<S: Subscriber> Layer<S> for ConsoleLayer {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = EventFields::default();
+        event.record(&mut fields);
+        fields.message.push_str(&fields.fields);
+        self.0.push(LogRecord {
+            level: *event.metadata().level(),
+            target: fields
+                .log_target
+                .unwrap_or_else(|| event.metadata().target().into()),
+            message: fields.message,
+        });
+    }
+}
+
+pub(crate) fn log_layer(app: &mut App) -> Option<BoxedLayer> {
+    let buffer = LogBuffer::new(LOG_LIMIT);
+    app.insert_resource(buffer.clone());
+    Some(Box::new(ConsoleLayer(buffer)))
+}
+
+pub(crate) struct Console {
+    level: Level,
+}
+
+impl Default for Console {
+    fn default() -> Self {
+        Self {
+            level: Level::TRACE,
+        }
+    }
+}
+
+impl Console {
+    fn toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("log_level")
+                .selected_text(
+                    LEVELS
+                        .iter()
+                        .find(|(level, _)| *level == self.level)
+                        .unwrap()
+                        .1,
+                )
+                .show_ui(ui, |ui| {
+                    for (level, label) in LEVELS {
+                        ui.selectable_value(&mut self.level, level, label);
+                    }
+                });
+            ui.button("Clear")
+        })
+        .inner
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, buffer: &LogBuffer) {
+        if self.toolbar(ui).clicked() {
+            buffer.clear();
+        }
+        ui.separator();
+
+        let records = buffer.matching(self.level);
+        if records.is_empty() {
+            ui.weak("No log entries match the current filter.");
+        }
+        egui::ScrollArea::both()
+            .stick_to_bottom(true)
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                for record in records {
+                    ui.horizontal_top(|ui| {
+                        ui.monospace(format!("{:<5}", record.level));
+                        ui.weak(&record.target);
+                        ui.monospace(&record.message);
+                    });
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::prelude::*;
+
+    #[test]
+    fn captures_events_filters_levels_and_evicts_oldest() {
+        let buffer = LogBuffer::new(2);
+        let subscriber = tracing_subscriber::registry().with(ConsoleLayer(buffer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!("old");
+            tracing::info!(target: "nova_test", "current");
+            tracing::warn!(code = 42, "warning");
+        });
+
+        let all = buffer.matching(Level::TRACE);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].target, "nova_test");
+        assert_eq!(all[0].message, "current");
+        assert_eq!(all[1].message, "warning code=42");
+        let warnings = buffer.matching(Level::WARN);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].level, Level::WARN);
+        assert!(buffer.matching(Level::ERROR).is_empty());
+
+        buffer.clear();
+        assert!(buffer.matching(Level::TRACE).is_empty());
+    }
+
+    #[test]
+    fn narrow_toolbar_wraps_clear_within_reach() {
+        let ctx = egui::Context::default();
+        let mut console = Console { level: Level::WARN };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(120.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let toolbar_top = ui.cursor().top();
+                let right = ui.clip_rect().right();
+                let clear = console.toolbar(ui);
+
+                assert!(clear.rect.top() >= toolbar_top + ui.spacing().interact_size.y);
+                assert!(clear.rect.right() <= right);
+                assert_eq!(clear.rect, clear.interact_rect);
+            });
+        });
+    }
+}

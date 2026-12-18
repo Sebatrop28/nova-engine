@@ -1,0 +1,189 @@
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::*;
+use egui_dock::{DockState, NodeIndex, Surface};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum Panel {
+    Hierarchy,
+    Inspector,
+    Viewport,
+    Console,
+}
+
+impl Panel {
+    const ALL: [Self; 4] = [
+        Self::Hierarchy,
+        Self::Inspector,
+        Self::Viewport,
+        Self::Console,
+    ];
+}
+
+#[derive(Deserialize, Serialize)]
+enum SavedLayout {
+    V1(DockState<Panel>),
+}
+
+#[derive(Resource)]
+pub(crate) struct EditorLayout {
+    pub(crate) dock: DockState<Panel>,
+    path: Option<PathBuf>,
+}
+
+impl EditorLayout {
+    pub(crate) fn load() -> Self {
+        let path = layout_path();
+        let dock = path
+            .as_deref()
+            .and_then(
+                |path| match fs::read_to_string(path).and_then(|text| decode(&text)) {
+                    Ok(dock) => Some(dock),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        warn!(
+                            "Could not load editor layout at {}: {error}",
+                            path.display()
+                        );
+                        None
+                    }
+                },
+            )
+            .unwrap_or_else(default_dock);
+        Self { dock, path }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.dock = default_dock();
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let text =
+            ron::ser::to_string(&SavedLayout::V1(self.dock.clone())).map_err(io::Error::other)?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn save_on_exit(mut exit: MessageReader<AppExit>, layout: Res<EditorLayout>) {
+    let (Some(_), Some(path)) = (exit.read().next(), layout.path.as_deref()) else {
+        return;
+    };
+    if let Err(error) = layout.save(path) {
+        warn!(
+            "Could not save editor layout at {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn layout_path() -> Option<PathBuf> {
+    let directory = if cfg!(windows) {
+        env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    }?;
+    Some(directory.join("nova-editor").join("layout.ron"))
+}
+
+fn default_dock() -> DockState<Panel> {
+    let mut dock = DockState::new(vec![Panel::Viewport]);
+    let tree = dock.main_surface_mut();
+    let [viewport, _] = tree.split_left(NodeIndex::root(), 0.20, vec![Panel::Hierarchy]);
+    let [viewport, _] = tree.split_right(viewport, 0.75, vec![Panel::Inspector]);
+    tree.split_below(viewport, 0.68, vec![Panel::Console]);
+    dock
+}
+
+fn decode(text: &str) -> io::Result<DockState<Panel>> {
+    let SavedLayout::V1(dock) = ron::from_str(text).map_err(io::Error::other)?;
+    let tabs: Vec<_> = dock.iter_all_tabs().map(|(_, tab)| *tab).collect();
+    if !matches!(dock.iter_surfaces().next(), Some(Surface::Main(_)))
+        || tabs.len() != Panel::ALL.len()
+        || !Panel::ALL.iter().all(|panel| tabs.contains(panel))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid dock layout",
+        ));
+    }
+    Ok(dock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Pos2;
+    use egui_dock::{SurfaceIndex, TabDestination};
+
+    #[test]
+    fn layout_round_trip_keeps_rearranged_tabs() {
+        let mut dock = default_dock();
+        let (surface, node, tab) = dock.find_tab(&Panel::Console).unwrap();
+        dock.move_tab(
+            (surface, node, tab),
+            TabDestination::Window(egui::Rect::from_min_max(
+                Pos2::ZERO,
+                Pos2::new(300.0, 200.0),
+            )),
+        );
+        let console_position = dock.find_tab(&Panel::Console).unwrap();
+        assert_ne!(console_position.0, SurfaceIndex::main());
+        let text = ron::ser::to_string(&SavedLayout::V1(dock)).unwrap();
+        let restored = decode(&text).unwrap();
+        assert_eq!(restored.find_tab(&Panel::Console), Some(console_position));
+    }
+
+    #[test]
+    fn invalid_or_incomplete_layout_is_rejected() {
+        assert!(decode("not valid RON").is_err());
+        let incomplete = SavedLayout::V1(DockState::new(vec![Panel::Inspector]));
+        assert!(decode(&ron::ser::to_string(&incomplete).unwrap()).is_err());
+    }
+
+    #[test]
+    fn save_replaces_existing_layout_without_leaving_a_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layout.ron");
+        fs::write(&path, "old layout").unwrap();
+        let layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+
+        layout.save(&path).unwrap();
+
+        assert!(decode(&fs::read_to_string(&path).unwrap()).is_ok());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_replace_cleans_up_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layout.ron");
+        fs::create_dir(&path).unwrap();
+        let layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+
+        assert!(layout.save(&path).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}
