@@ -48,7 +48,7 @@ nova_export <project.ron> <nova_runtime[.exe]> <output-directory>
 
 Pass `-h` or `--help` to print the usage line.
 
-- `nova_export` exports for the **current host OS** (`linux` or `windows`); cross-compiling `nova_runtime` is outside `nova_export`'s scope.
+- Desktop export is for the **current host OS** (`linux` or `windows`) and takes a prebuilt runtime. For browser builds use `--target wasm` below.
 - `<output-directory>` must **not** already exist, and cannot be placed inside the project's `scenes/`, `assets/`, or `scripts/` directories.
 
 ### Exporting on Linux
@@ -144,3 +144,38 @@ After writing the bundle and launcher script, `nova_export` automatically runs a
 ```
 
 with `DISPLAY` and `WAYLAND_DISPLAY` cleared from the environment. If verification fails, `nova_export` removes the incomplete output directory and exits with a non-zero status.
+
+## WebAssembly export
+
+```sh
+cargo run --locked -p nova_export -- --target wasm my-game/project.ron my-game-web
+```
+
+The web target validates the same project, scenes, scripts, textures, and audio
+references. Packaged paths must match the actual filenames exactly (including
+case), and referenced scripts must be readable UTF-8. The output directory
+must not exist. No Rust Wasm target or binding generator is needed to export.
+
+```text
+my-game-web/
+├── index.html, bootstrap.js   # browser launcher
+├── build.sh, README.md        # build and serve instructions
+├── build/                     # standalone Cargo workspace and runtime sources
+├── export.ron                 # WasmExportManifest
+├── scenes/
+├── assets/
+└── scripts/                   # if present in the project
+```
+
+Follow the generated README to install the pinned Rust target and matching
+`wasm-bindgen-cli`, then run `sh build.sh` (use Git Bash or another POSIX shell
+on Windows). The build writes JS bindings and the Wasm module to `pkg/`.
+Serve the built bundle over HTTP, not `file://`, in a WebGL2-capable browser.
+For example, run `python3 -m http.server 8000 --bind 127.0.0.1` from the
+bundle root, then open <http://127.0.0.1:8000/>.
+
+Click the canvas before using the default keyboard controls. Browsers may
+require user interaction before playing audio. Web exports do not have a
+native headless mode or custom CLI input map; a successful export alone
+does not verify browser execution. Changes to the entry scene or its
+referenced scripts require rebuilding.

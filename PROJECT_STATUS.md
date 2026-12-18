@@ -30,7 +30,7 @@
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
   shares entity selection, and launches the standalone runtime on Play.
-- Project-opening UI, asset import UI, and exports remain open.
+- Project-opening UI, asset import UI, and export UI remain open.
 
 ## Scripting foundation (P3)
 
@@ -44,6 +44,9 @@
 - The exporter bundles and headlessly verifies the native Linux or Windows
   runtime. The Android target validates the project and generates a standalone
   Gradle/`cargo-ndk` project. APK assembly and device startup remain unverified.
+- The web target generates a relocatable WebAssembly build with a browser
+  bootstrap and validated project content. See the test report for browser
+  coverage and technical debt for platform limitations.
 
 ## Work and health
 

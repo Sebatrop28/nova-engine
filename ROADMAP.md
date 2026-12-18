@@ -11,7 +11,7 @@ platforms are Linux, Windows, Android, and WebAssembly where feasible.
 | P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, and sprite animation. |
 | P3 | Scripting and visual programming | The bounded Rhai host API is implemented. Attach scripts to scene entities and run a minimal visual program through a documented execution interface. |
 | P4 | Independent game runtime | Load and play the sample project in the standalone runtime without editor dependencies. |
-| P5 | Desktop and Android exports | The Linux and Windows CLI bundles a native runtime and verifies the package headlessly. The Android target generates a standalone Gradle/`cargo-ndk` project; APK and device launch verification remain open. Assess WebAssembly feasibility separately. |
+| P5 | Desktop, Android, and web exports | The Linux and Windows CLI bundles a native runtime and verifies it headlessly. Android generates a standalone Gradle/`cargo-ndk` project; APK and device verification remain open. Web generates a standalone build for a browser with WebGL2; see the test report for coverage and open platform checks. |
 | P6 | Documentation and commercial release | Publish versioned tutorials and release documentation, complete QA, and obtain owner approval before a public stable release. |
 
 See [Project Status](PROJECT_STATUS.md) for what exists and

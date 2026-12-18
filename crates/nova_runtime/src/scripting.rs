@@ -1,14 +1,12 @@
 use crate::input::ActionFrame;
 use bevy::prelude::*;
-use nova_core::{EntityId, Scene, Script, Transform2D};
+#[cfg(not(target_arch = "wasm32"))]
+use nova_core::Script;
+use nova_core::{EntityId, Scene, Transform2D};
 use nova_scripting::{LogLevel, ScriptInstance};
-use std::{
-    collections::HashMap,
-    fs,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io::ErrorKind, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptPhase {
@@ -52,7 +50,7 @@ impl GameScripts {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn errors(&self) -> &[ScriptRuntimeError] {
         &self.errors
     }
@@ -62,20 +60,7 @@ impl GameScripts {
             let Some(script) = &entity.script else {
                 continue;
             };
-            let resolved = match resolve_script_path(&self.script_root, &script.path) {
-                Ok(path) => path,
-                Err(message) => {
-                    self.record_error(
-                        entity.id(),
-                        &entity.name,
-                        &script.path,
-                        ScriptPhase::Load,
-                        message,
-                    );
-                    continue;
-                }
-            };
-            match ScriptInstance::from_file(&resolved, to_script_transform(entity.transform)) {
+            match load_script(&self.script_root, &script.path, entity.transform) {
                 Ok(instance) => {
                     self.bindings.push(ScriptBinding {
                         scene_entity_id: entity.id(),
@@ -94,7 +79,7 @@ impl GameScripts {
                         &entity.name,
                         &script.path,
                         ScriptPhase::Load,
-                        err.to_string(),
+                        err,
                     );
                 }
             }
@@ -230,6 +215,35 @@ fn flush_logs(binding: &mut ScriptBinding) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn load_script(
+    root: &Path,
+    relative: &str,
+    transform: Transform2D,
+) -> Result<ScriptInstance, String> {
+    let path = resolve_script_path(root, relative)?;
+    ScriptInstance::from_file(path, to_script_transform(transform))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_script(
+    root: &std::path::Path,
+    relative: &str,
+    transform: Transform2D,
+) -> Result<ScriptInstance, String> {
+    let path = root.join(relative);
+    let source = crate::web::script_source(&path)
+        .ok_or_else(|| format!("could not find bundled script {}", path.display()))?;
+    ScriptInstance::from_source(
+        path.to_string_lossy(),
+        source,
+        to_script_transform(transform),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_script_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !Script::is_valid_path(relative) {
         return Err(format!(

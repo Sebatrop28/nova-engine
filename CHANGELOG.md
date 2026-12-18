@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `nova_export --target wasm` and `export_wasm` to generate a validated,
+  standalone web build project, and a browser entry point in `nova_runtime`
+  for `wasm32-unknown-unknown`.
+
 - Add verified user guides under `docs/` (`GETTING_STARTED.md`,
   `SCENES_AND_ASSETS.md`, `SCRIPTING_AND_INPUT.md`, and `EXPORTING.md`) and
   polish `README.md` to cover building and running `nova_editor` and
