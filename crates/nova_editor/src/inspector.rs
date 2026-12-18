@@ -76,12 +76,21 @@ impl Draft {
     fn edited_entity(&self) -> Result<SceneEntity, String> {
         let mut entity = self.entity.clone();
         if let Some(sprite) = &mut entity.sprite {
-            sprite.asset_id = (!self.asset_id.trim().is_empty())
-                .then(|| AssetId::new(self.asset_id.trim()))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            sprite.asset_path =
-                (!self.asset_path.trim().is_empty()).then(|| self.asset_path.trim().to_owned());
+            let (original_id, original_path) = Self::sprite_reference_text(&self.original);
+            let original_sprite = self.original.sprite.as_ref();
+            sprite.asset_id = if self.asset_id == original_id {
+                original_sprite.and_then(|original| original.asset_id.clone())
+            } else {
+                (!self.asset_id.trim().is_empty())
+                    .then(|| AssetId::new(self.asset_id.trim()))
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+            };
+            sprite.asset_path = if self.asset_path == original_path {
+                original_sprite.and_then(|original| original.asset_path.clone())
+            } else {
+                (!self.asset_path.trim().is_empty()).then(|| self.asset_path.trim().to_owned())
+            };
             if let Some(path) = sprite
                 .asset_path
                 .as_deref()
@@ -513,6 +522,32 @@ mod tests {
             .clear();
         assert!(inspector.has_pending_edits(&doc));
         assert!(inspector.0.as_ref().unwrap().edited_entity().is_err());
+    }
+
+    #[test]
+    fn an_audio_edit_preserves_untouched_sprite_asset_id_and_path() {
+        let mut scene =
+            nova_core::Scene::from_ron(include_str!("../../../assets/scenes/audio.ron")).unwrap();
+        let id = scene.entities()[0].id();
+        let sprite = Sprite {
+            asset_id: Some(AssetId::new(" sprite-id ").unwrap()),
+            asset_path: Some(" sprite.png ".into()),
+            color: [1.0; 4],
+            size: [32.0; 2],
+        };
+        *scene.sprite_mut(id).unwrap() = Some(sprite.clone());
+        let mut draft = Draft::new(scene.entity(id).unwrap());
+        draft.audio.as_mut().unwrap().looping = true;
+        let mut doc = Document::new(scene, None);
+        doc.edit(draft.edited_entity().unwrap()).unwrap();
+        let entity = doc.scene().entity(id).unwrap();
+        assert!(entity.audio_source.as_ref().unwrap().looping);
+        assert_eq!(entity.sprite.as_ref(), Some(&sprite));
+
+        draft.asset_path = " replacement.png ".into();
+        let edited = draft.edited_entity().unwrap().sprite.unwrap();
+        assert_eq!(edited.asset_id, sprite.asset_id);
+        assert_eq!(edited.asset_path.as_deref(), Some("replacement.png"));
     }
 
     #[test]
