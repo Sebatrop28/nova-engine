@@ -7,6 +7,7 @@ direct dependencies.
 nova_editor    -> nova_core, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tempfile, tracing, tracing-subscriber
 nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
+nova_export    -> nova_core, nova_assets, Serde, RON
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
 nova_scripting -> Rhai
@@ -25,6 +26,8 @@ nova_scripting -> Rhai
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
   with `cargo build -p nova_runtime --locked`.
+- **Export:** validates project data and packages a prebuilt native runtime
+  as a file; it neither links the runtime nor depends on Bevy or the editor.
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
 - **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
@@ -188,6 +191,61 @@ Run `cargo run --locked -p nova_runtime -- assets/scenes/playable.ron`
 to try the [playable sample](assets/scenes/playable.ron): move the cyan
 player with WASD or the arrows, hold Space to enlarge it, and press E or
 Enter to turn it 90 degrees on each action edge.
+
+## Desktop export
+
+`nova_export` builds a directory bundle on the target Linux or Windows
+host. Place a versioned `project.ron` next to the project's content directories:
+
+```ron
+(
+    version: 1,
+    name: "Orbital Relay",
+    entry_scene: "scenes/textured.ron",
+)
+```
+
+- Put scene files in `scenes/`. The entry must be a project-relative path
+  into that directory using forward slashes and ASCII letters, numbers,
+  spaces, dots, underscores or hyphens. The exporter loads every `.ron`
+  scene there except asset `.meta.ron` sidecars.
+- Put imported assets and their sidecars in `assets/`. Keep legacy sprite
+  textures and scene-relative scripts at their original paths under
+  `scenes/`; an optional top-level `scripts/` is copied too. The exporter
+  preserves all three directory layouts. A project with no imported assets
+  can omit `assets/`; the bundle then gets an empty assets directory.
+- This file manifest points to external scenes; it is not the older
+  `nova_core::Project` serialization that embeds scene data. Scene loading
+  and ID resolution use `nova_core::Scene` and `nova_assets::AssetRegistry`.
+  Missing IDs, IDs that point to non-textures, and missing scene-relative
+  sprite or script files are export errors. Script paths are validated by
+  the scene loader and resolved relative to the owning scene, not to the
+  top-level `scripts/` directory.
+
+Build the runtime for the same host OS and architecture, then supply its
+path to the exporter. For example, copy `assets/scenes/textured.ron` to
+`my-game/scenes/textured.ron` and the repo's `assets/textures/` directory
+to `my-game/assets/textures/`, then save the manifest above as
+`my-game/project.ron`:
+
+```sh
+cargo build --release --locked -p nova_runtime
+cargo run --locked -p nova_export -- my-game/project.ron target/release/nova_runtime my-game-export
+```
+
+On Windows, pass `target/release/nova_runtime.exe` instead. The output's
+parent directory must exist and the output itself must not exist. The
+exporter writes the copied runtime, content, a launcher, and `export.ron`
+with the bundle version, native platform, runtime, launcher and entry paths.
+It runs the copied executable with `--headless` and the bundled paths before
+reporting success, and removes an incomplete bundle if the run fails.
+
+Launch the finished game with `./my-game-export/launch.sh` on Linux or
+`my-game-export\launch.cmd` on Windows. Both launchers accept `--headless`
+and resolve paths relative to their own bundle, so the directory can be
+moved as a unit. Neither Cargo nor the editor is needed on the destination
+machine; the runtime still needs the operating system's graphics stack for
+windowed play. Cross-compilation and installers are outside this pipeline.
 
 ## Sprite animation
 

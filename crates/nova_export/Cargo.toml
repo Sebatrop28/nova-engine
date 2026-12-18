@@ -1,0 +1,13 @@
+[package]
+name = "nova_export"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nova_assets.workspace = true
+nova_core.workspace = true
+ron.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
