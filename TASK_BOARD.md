@@ -15,7 +15,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | PLAY-02 | Gameplay | P2 | Implemented: optional 2D rigid bodies and colliders in scene v2 with v1 migration, fixed-step runtime simulation, and a Physics Lab sample demonstrating body and platform collisions. |
 | SCRIPT-01 | Scripting | P3 | Done in `nova_scripting`, `nova_core`, and `nova_runtime`: optional `Script` scene component, runtime `on_start`/`on_update(dt)` execution with 2D transform mutation and non-panicking error reporting, sample `assets/scenes/scripted.ron` + `scripted.rhai`, and round-trip/runtime tests. |
 | CORE-02 | Core Engine | P4 | Done for static 2D scenes: the runtime loads RON and renders a sample using the documented scene-to-ECS contract. Gameplay and project loading remain open. |
-| EXPORT-01 | Export | P5 | Inventory Windows and Android toolchains, target constraints, and smoke-test requirements; produce a packaging plan that uses only `nova_runtime`. |
+| EXPORT-02 | Export | P5 | Inventory Android toolchain and packaging constraints; define an Android format and sample launch check for the independent runtime. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
 | DOCS-01 | Docs | P6 | Draft a Linux quickstart and a release documentation checklist using only today’s supported bootstrap commands; mark all future workflow steps as planned. |
 
@@ -27,3 +27,4 @@ remaining open P1 task.
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
+| EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |

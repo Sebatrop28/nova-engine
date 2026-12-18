@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the editor-free `nova_export` library and CLI for Linux and Windows
+  desktop bundles. Validate the project, scenes, sprite assets, and script
+  references, preserve sidecars, and verify the copied runtime headlessly.
+
 - Bootstrap the workspace with independent Bevy editor and runtime binaries.
 - Add an egui editor shell with a File menu and labeled placeholder panels.
 - Make editor panels dockable and resizable, restore their layout on startup,
