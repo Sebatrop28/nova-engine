@@ -604,13 +604,15 @@ impl TilemapEditor {
     pub(crate) fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
         let path = root.join("tilemap.ron");
         if !path.exists() {
-            let default = TilemapDraft::default();
-            self.width_input = default.width;
-            self.height_input = default.height;
-            self.saved = default.clone();
-            self.draft = default;
-            self.history = CommandStack::new(HISTORY_LIMIT);
-            self.load_error = None;
+            if self.load_error.is_some() {
+                let default = TilemapDraft::default();
+                self.width_input = default.width;
+                self.height_input = default.height;
+                self.saved = default.clone();
+                self.draft = default;
+                self.history = CommandStack::new(HISTORY_LIMIT);
+                self.load_error = None;
+            }
             return Ok(());
         }
         let loaded = TilemapDraft::load(&path)

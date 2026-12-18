@@ -535,11 +535,13 @@ impl DatabaseEditor {
     fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
         let path = root.join(DATABASE_FILENAME);
         if !path.exists() {
-            let starter = RpgDatabase::starter();
-            self.saved = starter.clone();
-            self.db = starter;
-            self.clamp_selection();
-            self.load_error = None;
+            if self.load_error.is_some() {
+                let starter = RpgDatabase::starter();
+                self.saved = starter.clone();
+                self.db = starter;
+                self.clamp_selection();
+                self.load_error = None;
+            }
             return Ok(());
         }
         let loaded = RpgDatabase::load(&path)
