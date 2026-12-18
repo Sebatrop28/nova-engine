@@ -30,7 +30,7 @@ impl AssetRegistry {
 
     fn index_dir(root: &Path, import: bool) -> Result<Self, AssetError> {
         let mut paths = Vec::new();
-        collect_assets(root, String::new(), &mut paths)?;
+        collect_assets(root, Path::new(""), import, &mut paths)?;
         paths.sort_unstable();
 
         let mut registry = Self::default();
@@ -237,24 +237,31 @@ fn write_sidecar_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetError> {
     result
 }
 
-fn collect_assets(root: &Path, prefix: String, paths: &mut Vec<String>) -> Result<(), AssetError> {
+fn collect_assets(
+    root: &Path,
+    prefix: &Path,
+    import: bool,
+    paths: &mut Vec<String>,
+) -> Result<(), AssetError> {
     for entry in fs::read_dir(root).map_err(|error| AssetError::io(root, error))? {
         let entry = entry.map_err(|error| AssetError::io(root, error))?;
         let path = entry.path();
         let kind = entry
             .file_type()
             .map_err(|error| AssetError::io(&path, error))?;
-        if !kind.is_dir() && !(kind.is_file() && AssetFormat::for_path(&path).is_some()) {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| AssetError::InvalidPath(path.clone()))?;
         if kind.is_dir() {
-            collect_assets(&path, format!("{prefix}{name}/"), paths)?;
-        } else {
-            paths.push(format!("{prefix}{name}"));
+            collect_assets(&path, &prefix.join(entry.file_name()), import, paths)?;
+        } else if kind.is_file()
+            && AssetFormat::for_path(&path).is_some()
+            && (import || existing_metadata(&sidecar_path(&path))?.is_some())
+        {
+            let relative = prefix.join(entry.file_name());
+            let components = relative
+                .iter()
+                .map(|component| component.to_str())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| AssetError::InvalidPath(path.clone()))?;
+            paths.push(components.join("/"));
         }
     }
     Ok(())
