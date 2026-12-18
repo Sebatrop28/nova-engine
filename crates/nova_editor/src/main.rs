@@ -866,6 +866,13 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
+                if document.dirty() && document.path.is_none() {
+                    self.dialog = Some(FileDialog::Save {
+                        path: "untitled.ron".into(),
+                        quit: true,
+                    });
+                    return false;
+                }
                 if !self.save_project_data(document) {
                     self.dialog = Some(FileDialog::Quit);
                     return false;
@@ -878,11 +885,6 @@ impl Editor {
                         return true;
                     }
                     self.dialog = Some(FileDialog::Quit);
-                } else {
-                    self.dialog = Some(FileDialog::Save {
-                        path: "untitled.ron".into(),
-                        quit: true,
-                    });
                 }
                 false
             }
@@ -1040,8 +1042,14 @@ impl Editor {
                 }
                 FileDialog::Save { path, quit } => {
                     if self.save(document, Path::new(path.trim())) {
-                        if *quit && self.visual_script.confirm_quit() {
-                            exit.write(AppExit::Success);
+                        if *quit {
+                            if !self.save_project_data(document) {
+                                self.dialog = Some(FileDialog::Quit);
+                                return;
+                            }
+                            if self.visual_script.confirm_quit() {
+                                exit.write(AppExit::Success);
+                            }
                         }
                         return;
                     }
