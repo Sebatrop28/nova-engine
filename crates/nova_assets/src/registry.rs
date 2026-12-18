@@ -20,17 +20,30 @@ pub struct AssetRegistry {
 }
 
 impl AssetRegistry {
+    pub fn load_imported_dir(assets_root: impl AsRef<Path>) -> Result<Self, AssetError> {
+        Self::index_dir(assets_root.as_ref(), false)
+    }
+
     pub fn import_dir(assets_root: impl AsRef<Path>) -> Result<Self, AssetError> {
-        let root = assets_root.as_ref();
+        Self::index_dir(assets_root.as_ref(), true)
+    }
+
+    fn index_dir(root: &Path, import: bool) -> Result<Self, AssetError> {
         let mut paths = Vec::new();
         collect_assets(root, String::new(), &mut paths)?;
         paths.sort_unstable();
 
         let mut registry = Self::default();
         for relative in paths {
-            let asset = PendingAsset::read(root, &relative)?;
+            let Some(asset) = PendingAsset::read(root, &relative, import)? else {
+                continue;
+            };
             registry.check_id(&asset.record)?;
-            let record = asset.persist()?;
+            let record = if import {
+                asset.persist()?
+            } else {
+                asset.record
+            };
             registry.by_id.insert(record.id.clone(), record);
         }
         Ok(registry)
@@ -40,7 +53,7 @@ impl AssetRegistry {
         assets_root: impl AsRef<Path>,
         relative_path: &str,
     ) -> Result<AssetRecord, AssetError> {
-        PendingAsset::read(assets_root.as_ref(), relative_path)?.persist()
+        PendingAsset::for_import(assets_root.as_ref(), relative_path)?.persist()
     }
 
     pub fn move_asset(
@@ -64,7 +77,7 @@ impl AssetRegistry {
             return Err(AssetError::DestinationExists(to_sidecar));
         }
 
-        let asset = PendingAsset::read(root, from_rel)?;
+        let asset = PendingAsset::for_import(root, from_rel)?;
         self.check_id(&asset.record)?;
         let from_sidecar = asset.sidecar_path.clone();
         let mut record = asset.persist()?;
@@ -140,12 +153,14 @@ struct PendingAsset {
 }
 
 impl PendingAsset {
-    fn read(root: &Path, relative: &str) -> Result<Self, AssetError> {
+    fn for_import(root: &Path, relative: &str) -> Result<Self, AssetError> {
+        Ok(Self::read(root, relative, true)?.expect("import includes files without sidecars"))
+    }
+
+    fn read(root: &Path, relative: &str, import: bool) -> Result<Option<Self>, AssetError> {
         let path = asset_path(root, relative)?;
         let format = asset_format(relative)?;
         require_file(&path)?;
-        let metadata = format.read_metadata(&path)?;
-        let kind = metadata.kind();
         let sidecar_path = sidecar_path(&path);
         let existing = match existing_metadata(&sidecar_path)? {
             Some(info) if info.is_file() => {
@@ -156,11 +171,16 @@ impl PendingAsset {
             Some(_) => return Err(AssetError::InvalidPath(sidecar_path)),
             None => None,
         };
+        if existing.is_none() && !import {
+            return Ok(None);
+        }
+        let metadata = format.read_metadata(&path)?;
+        let kind = metadata.kind();
         let write_sidecar = existing
             .as_ref()
             .is_none_or(|sidecar| sidecar.kind != kind || sidecar.metadata != metadata);
         let id = existing.map_or_else(AssetId::generate, |sidecar| sidecar.id);
-        Ok(Self {
+        Ok(Some(Self {
             record: AssetRecord {
                 id,
                 relative_path: relative.into(),
@@ -169,7 +189,7 @@ impl PendingAsset {
             },
             sidecar_path,
             write_sidecar,
-        })
+        }))
     }
 
     fn persist(self) -> Result<AssetRecord, AssetError> {

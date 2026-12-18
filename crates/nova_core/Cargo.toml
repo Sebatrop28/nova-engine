@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+nova_assets.workspace = true
 ron.workspace = true
 serde.workspace = true
