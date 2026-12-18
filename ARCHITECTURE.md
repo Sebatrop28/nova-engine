@@ -52,7 +52,8 @@ versioned RON layout at startup and writes it on normal exit. On Linux the
 file is `$XDG_CONFIG_HOME/nova-editor/layout.ron`, or
 `~/.config/nova-editor/layout.ron` if no absolute XDG config path is set.
 Missing or unreadable layouts fall back to defaults; **View → Reset Layout**
-restores the defaults without changing project data.
+restores the defaults without changing project data. Existing four-panel
+layouts gain an Asset Browser tab without moving their existing tabs.
 
 The editor opens `assets/scenes/sample.ron` on startup, with an embedded
 fallback when the checkout's file is unavailable. File → New starts an empty
@@ -60,21 +61,36 @@ document; Open and Save As accept a relative or absolute `.ron` path. Opening
 or creating a scene resets history and selection. Save atomically replaces the
 current file and keeps history. Each document tracks its last saved state.
 
-Hierarchy actions and Inspector → Apply use the same bounded scene command
-stack. Commands swap validated snapshots rather than rebuilding entities:
+Hierarchy actions, Inspector → Apply, and Asset Browser → Assign to Sprite use
+the same bounded scene command stack. Commands swap validated snapshots rather
+than rebuilding entities:
 undoing deletion restores a whole subtree with its original IDs, order,
 and components. The viewport uses scene-local transforms composed through
 the parent tree and shares selection with the other docks. It shows sprite
 PNGs or colored quads, collider outlines, and markers for other entities.
 Pan and zoom are editor state, not authored camera properties.
 
+The Inspector edits scene-relative Rhai script paths, sprite animation grid
+dimensions, named clips, frame indices, FPS, looping, and the initial clip.
+Explicit frame rectangles authored in scene files are preserved. Adding,
+editing, or removing either component is committed with Apply; the scene
+loader still validates and serializes the same existing component formats.
+
+The Asset Browser lists imported PNGs and audio files with their registry IDs.
+Import Assets scans the asset root and writes sidecars using `nova_assets`;
+Refresh reads the existing sidecars without importing untracked files. Both
+invalidate cached viewport textures. Assign to Sprite changes the selected
+Sprite's active asset ID, retaining any legacy path for undo or later use.
+
 Play runs the adjacent `nova_runtime` executable on the saved file when
 there are no unsaved changes and the file still matches the open scene.
 Otherwise it writes a temporary RON snapshot without saving over the scene
 and keeps it until the child exits or is stopped. Legacy textures and
 scripts resolve beside the scene, so their snapshots need a writable scene
-directory. Imported asset IDs use the scene directory, or its parent for an
-`assets/scenes/` directory, as the runtime's `--assets` root.
+directory. The Asset Browser, viewport and Play use the nearest
+`project.ron`'s sibling `assets/` directory when available. Standalone scenes
+retain their scene-directory lookup, with support for the checkout's
+`assets/scenes/` layout and a sibling `assets/` beside `scenes/`.
 Relative asset paths follow the scene after Save As; assets are not copied.
 
 ## Script host contract
@@ -267,6 +283,14 @@ and resolve paths relative to their own bundle, so the directory can be
 moved as a unit. Neither Cargo nor the editor is needed on the destination
 machine; the runtime still needs the operating system's graphics stack for
 windowed play. Cross-compilation and installers are outside this pipeline.
+
+In the editor, open a scene from the project's `scenes/` tree and save any
+changes, then choose **File → Export Desktop Bundle** and select a new output
+directory. Build the workspace so that `nova_export` and `nova_runtime` are
+beside `nova_editor`. The editor runs the exporter on a background worker and
+reports the output or validation error to the Console. The open scene takes
+precedence over the manifest's entry scene: a temporary manifest is written
+beside `project.ron` when needed, without modifying the original.
 
 ## Sprite animation
 

@@ -3,7 +3,10 @@ use std::path::Path;
 use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
-use nova_core::{Camera2D, Collider, RigidBody, SceneEntity, Sprite};
+use nova_core::{
+    Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation, SpriteClip,
+    SpriteFrames,
+};
 
 use crate::document::Document;
 
@@ -15,6 +18,7 @@ struct Draft {
     entity: SceneEntity,
     asset_id: String,
     asset_path: String,
+    new_clip: String,
 }
 
 impl Draft {
@@ -31,6 +35,7 @@ impl Draft {
                 .and_then(|sprite| sprite.asset_path.as_deref())
                 .unwrap_or_default()
                 .into(),
+            new_clip: String::new(),
         }
     }
 
@@ -51,6 +56,11 @@ impl Draft {
                 if AssetPath::from_path(Path::new(path)).is_unapproved() {
                     return Err(format!("Legacy sprite path {path:?} must be relative to and stay inside the scene directory."));
                 }
+            }
+        }
+        if let Some(script) = &entity.script {
+            if !Script::is_valid_path(&script.path) {
+                return Err("Script path must be a scene-relative .rhai file (use /).".into());
             }
         }
         Ok(entity)
@@ -76,6 +86,24 @@ impl Inspector {
         ui.weak(format!("Entity {}", entity.id()));
         text_field(ui, "Name", &mut entity.name);
         ui.separator();
+
+        optional(ui, "Script", &mut entity.script, || Script {
+            path: String::new(),
+        });
+        if let Some(script) = &mut entity.script {
+            text_field(ui, ".rhai path", &mut script.path);
+        }
+        optional(
+            ui,
+            "SpriteAnimation",
+            &mut entity.sprite_animation,
+            default_animation,
+        );
+        if let Some(animation) = &mut entity.sprite_animation {
+            animation_fields(ui, animation, &mut draft.new_clip);
+        }
+        ui.separator();
+
         ui.strong("Transform 2D");
         vector(ui, "Position", &mut entity.transform.translation, 1.0);
         ui.horizontal(|ui| {
@@ -195,6 +223,124 @@ impl Inspector {
         });
         result
     }
+}
+
+fn default_clip() -> SpriteClip {
+    SpriteClip {
+        frames: vec![0],
+        fps: 12,
+        looping: true,
+    }
+}
+
+fn default_animation() -> SpriteAnimation {
+    let initial_clip = "default".to_owned();
+    SpriteAnimation {
+        frames: SpriteFrames::Grid {
+            frame_size: [32, 32],
+            columns: 1,
+            rows: 1,
+        },
+        clips: [(initial_clip.clone(), default_clip())].into(),
+        initial_clip,
+    }
+}
+
+fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut String) {
+    ui.collapsing("Frame layout", |ui| match &mut animation.frames {
+        SpriteFrames::Grid {
+            frame_size,
+            columns,
+            rows,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label("Grid frame (px)");
+                ui.add(DragValue::new(&mut frame_size[0]).range(1..=u32::MAX));
+                ui.add(DragValue::new(&mut frame_size[1]).range(1..=u32::MAX));
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(columns)
+                        .range(1..=u32::MAX)
+                        .prefix("Columns "),
+                );
+                ui.add(DragValue::new(rows).range(1..=u32::MAX).prefix("Rows "));
+            });
+        }
+        SpriteFrames::Rects(rects) => {
+            ui.label(format!("{} explicit frame rectangles", rects.len()));
+        }
+    });
+    egui::ComboBox::from_label("Initial clip")
+        .selected_text(&animation.initial_clip)
+        .show_ui(ui, |ui| {
+            for name in animation.clips.keys() {
+                ui.selectable_value(&mut animation.initial_clip, name.clone(), name);
+            }
+        });
+    let mut remove_clip = None;
+    let can_remove = animation.clips.len() > 1;
+    for (name, clip) in &mut animation.clips {
+        egui::CollapsingHeader::new(format!("Clip: {name}"))
+            .id_salt(("animation_clip", name))
+            .default_open(name == &animation.initial_clip)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        DragValue::new(&mut clip.fps)
+                            .range(1..=u32::MAX)
+                            .prefix("FPS "),
+                    );
+                    ui.checkbox(&mut clip.looping, "Looping");
+                });
+                ui.label("Frame indices (0-based)");
+                let mut remove_frame = None;
+                for (index, frame) in clip.frames.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(DragValue::new(frame));
+                            if ui.small_button("Remove frame").clicked() {
+                                remove_frame = Some(index);
+                            }
+                        });
+                    });
+                }
+                if let Some(index) = remove_frame {
+                    clip.frames.remove(index);
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Add frame").clicked() {
+                        clip.frames.push(0);
+                    }
+                    if ui
+                        .add_enabled(can_remove, egui::Button::new("Remove clip"))
+                        .clicked()
+                    {
+                        remove_clip = Some(name.clone());
+                    }
+                });
+            });
+    }
+    if let Some(name) = remove_clip {
+        animation.clips.remove(&name);
+        if name == animation.initial_clip {
+            if let Some(next) = animation.clips.keys().next() {
+                animation.initial_clip.clone_from(next);
+            }
+        }
+    }
+    let name = new_clip.trim();
+    if ui
+        .add_enabled(
+            !name.is_empty() && !animation.clips.contains_key(name),
+            egui::Button::new("Add clip"),
+        )
+        .clicked()
+    {
+        animation.clips.insert(name.to_owned(), default_clip());
+        new_clip.clear();
+    }
+    text_field(ui, "New clip name", new_clip);
 }
 
 fn text_field(ui: &mut Ui, label: &str, value: &mut String) {

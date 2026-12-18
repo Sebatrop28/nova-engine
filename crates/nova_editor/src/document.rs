@@ -6,6 +6,7 @@ use std::{
 };
 
 use bevy::prelude::Resource;
+use nova_assets::AssetId;
 use nova_core::{EntityId, Scene, SceneEntity, SceneError};
 use nova_editor::command::{Command, CommandStack};
 use tempfile::{Builder, NamedTempFile};
@@ -96,12 +97,28 @@ impl Document {
 
     pub(crate) fn asset_root(&self) -> PathBuf {
         let dir = self.scene_dir();
-        match dir.parent() {
-            Some(parent) if dir.ends_with("scenes") && parent.ends_with("assets") => {
-                parent.to_path_buf()
-            }
-            _ => dir,
+        if let Some(root) = self.project_root() {
+            return root.join("assets");
         }
+        for scenes in dir.ancestors().filter(|path| path.ends_with("scenes")) {
+            if let Some(parent) = scenes.parent() {
+                if parent.ends_with("assets") {
+                    return parent.to_path_buf();
+                }
+                let assets = parent.join("assets");
+                if assets.is_dir() {
+                    return assets;
+                }
+            }
+        }
+        if self.path.is_none() && dir.join("assets").is_dir() {
+            return dir.join("assets");
+        }
+        dir
+    }
+
+    pub(crate) fn project_root(&self) -> Option<PathBuf> {
+        find_project_root(&self.scene_dir())
     }
 
     pub(crate) fn selected(&self) -> Option<&SceneEntity> {
@@ -150,10 +167,19 @@ impl Document {
         *next.camera_mut(id).unwrap() = entity.camera;
         *next.rigid_body_mut(id).unwrap() = entity.rigid_body;
         *next.collider_mut(id).unwrap() = entity.collider;
+        *next.script_mut(id).unwrap() = entity.script;
+        *next.sprite_animation_mut(id).unwrap() = entity.sprite_animation;
         // Use the same component validation as opening the document.
         Scene::from_ron(&next.to_ron()?)?;
         self.commit(next);
         Ok(())
+    }
+
+    pub(crate) fn assign_sprite_asset(&mut self, asset: AssetId) -> Result<(), String> {
+        let mut entity = self.selected().cloned().ok_or("Select an entity first.")?;
+        let sprite = entity.sprite.as_mut().ok_or("Add a Sprite first.")?;
+        sprite.asset_id = Some(asset);
+        self.edit(entity).map_err(|error| error.to_string())
     }
 
     pub(crate) fn navigate(&mut self, redo: bool) {
@@ -228,6 +254,12 @@ impl Document {
     }
 }
 
+pub(crate) fn find_project_root(from: &Path) -> Option<PathBuf> {
+    from.ancestors()
+        .find(|dir| dir.join("project.ron").is_file())
+        .map(Path::to_path_buf)
+}
+
 enum PlaySource {
     Saved(PathBuf),
     Snapshot(NamedTempFile),
@@ -287,7 +319,112 @@ impl Drop for Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_core::{Camera2D, Collider, RigidBody, Sprite};
+    use nova_core::{
+        Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip, SpriteFrames,
+    };
+
+    #[test]
+    fn script_and_animation_add_edit_and_remove_are_undoable() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Actor", None).unwrap();
+        *scene.sprite_mut(id).unwrap() = Some(Sprite {
+            asset_id: None,
+            asset_path: Some("atlas.png".into()),
+            color: [1.0; 4],
+            size: [32.0; 2],
+        });
+        let mut doc = Document::new(scene.clone(), None);
+        let mut draft = scene.entity(id).unwrap().clone();
+        draft.script = Some(Script {
+            path: "actor.rhai".into(),
+        });
+        draft.sprite_animation = Some(SpriteAnimation {
+            frames: SpriteFrames::Grid {
+                frame_size: [16, 16],
+                columns: 2,
+                rows: 1,
+            },
+            clips: [(
+                "idle".into(),
+                SpriteClip {
+                    frames: vec![0],
+                    fps: 6,
+                    looping: true,
+                },
+            )]
+            .into(),
+            initial_clip: "idle".into(),
+        });
+        doc.edit(draft.clone()).unwrap();
+        let added = doc.scene().clone();
+        draft.script.as_mut().unwrap().path = "scripts/move.rhai".into();
+        let animation = draft.sprite_animation.as_mut().unwrap();
+        animation.clips.insert(
+            "move".into(),
+            SpriteClip {
+                frames: vec![1, 0],
+                fps: 12,
+                looping: false,
+            },
+        );
+        animation.initial_clip = "move".into();
+        doc.edit(draft.clone()).unwrap();
+        let edited = doc.scene().clone();
+        assert_eq!(Scene::from_ron(&edited.to_ron().unwrap()).unwrap(), edited);
+
+        let mut invalid = draft.clone();
+        invalid.script.as_mut().unwrap().path = "../bad.rhai".into();
+        assert!(doc.edit(invalid).is_err());
+        draft
+            .sprite_animation
+            .as_mut()
+            .unwrap()
+            .clips
+            .get_mut("move")
+            .unwrap()
+            .fps = 0;
+        assert!(doc.edit(draft.clone()).is_err());
+        assert_eq!(doc.scene(), &edited);
+
+        draft.script = None;
+        draft.sprite_animation = None;
+        doc.edit(draft).unwrap();
+        assert_eq!(doc.scene(), &scene);
+        for previous in [&edited, &added, &scene] {
+            doc.navigate(false);
+            assert_eq!(doc.scene(), previous);
+        }
+        for next in [&added, &edited, &scene] {
+            doc.navigate(true);
+            assert_eq!(doc.scene(), next);
+        }
+    }
+
+    #[test]
+    fn assigning_a_sprite_asset_undoes_and_redoes_without_changing_the_legacy_path() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Sprite", None).unwrap();
+        *scene.sprite_mut(id).unwrap() = Some(Sprite {
+            asset_id: Some(AssetId::new("previous").unwrap()),
+            asset_path: Some("legacy.png".into()),
+            color: [1.0; 4],
+            size: [32.0; 2],
+        });
+        let mut doc = Document::new(scene.clone(), None);
+        let imported = AssetId::new("imported").unwrap();
+        assert!(doc.assign_sprite_asset(imported.clone()).is_err());
+        assert!(!doc.history.can_undo());
+        doc.selection = Some(id);
+        doc.assign_sprite_asset(imported.clone()).unwrap();
+        let assigned = doc.selected().unwrap().sprite.as_ref().unwrap();
+        assert_eq!(assigned.asset_id.as_ref(), Some(&imported));
+        assert_eq!(assigned.asset_path.as_deref(), Some("legacy.png"));
+        let edited = doc.scene().clone();
+        doc.navigate(false);
+        assert_eq!(doc.scene(), &scene);
+        doc.navigate(true);
+        assert_eq!(doc.scene(), &edited);
+    }
 
     #[test]
     fn hierarchy_commands_restore_ids_order_and_subtrees() {
@@ -368,7 +505,7 @@ mod tests {
             .unwrap()
             .clone();
         let id = draft.id();
-        let animation = draft.sprite_animation.take();
+        let animation = draft.sprite_animation.clone();
         draft.name = "Edited animated sprite".into();
         doc.edit(draft).unwrap();
         doc.navigate(false);
@@ -439,7 +576,7 @@ mod tests {
             .unwrap()
             .clone();
         let id = draft.id();
-        let script = draft.script.take();
+        let script = draft.script.clone();
         draft.name = "Edited scripted entity".into();
         doc.edit(draft).unwrap();
         let snapshot = doc.play_snapshot().unwrap();

@@ -26,4 +26,5 @@ QA-01 is the remaining P0 follow-up on this board.
 | --- | --- | --- | --- |
 | EDITOR-01 | Editor | P1 | Load and save RON scenes; bind Hierarchy, Inspector, and Scene Viewport to shared scene and selection state; undo and redo scene edits; launch standalone runtime playback. |
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
+| EDITOR-03 | Editor | P1 | Docked PNG/audio Asset Browser with import, refresh and undoable Sprite assignment; undoable Script and SpriteAnimation Inspector edits; native desktop export from the File menu with background execution and Console results. |
 | EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |
