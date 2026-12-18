@@ -100,21 +100,12 @@ impl Document {
         if let Some(root) = self.project_root() {
             return root.join("assets");
         }
-        for scenes in dir.ancestors().filter(|path| path.ends_with("scenes")) {
-            if let Some(parent) = scenes.parent() {
-                if parent.ends_with("assets") {
-                    return parent.to_path_buf();
-                }
-                let assets = parent.join("assets");
-                if assets.is_dir() {
-                    return assets;
-                }
+        match dir.parent() {
+            Some(parent) if dir.ends_with("scenes") && parent.ends_with("assets") => {
+                parent.to_path_buf()
             }
+            _ => dir,
         }
-        if self.path.is_none() && dir.join("assets").is_dir() {
-            return dir.join("assets");
-        }
-        dir
     }
 
     pub(crate) fn project_root(&self) -> Option<PathBuf> {
@@ -326,6 +317,20 @@ mod tests {
     use nova_core::{
         Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip, SpriteFrames,
     };
+
+    #[test]
+    fn a_sibling_assets_directory_only_takes_precedence_in_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scenes = root.join("scenes");
+        let assets = root.join("assets");
+        std::fs::create_dir(&scenes).unwrap();
+        std::fs::create_dir(&assets).unwrap();
+        let doc = Document::new(Scene::new("Test"), Some(scenes.join("entry.ron")));
+        assert_eq!(doc.asset_root(), scenes);
+        std::fs::write(root.join("project.ron"), "").unwrap();
+        assert_eq!(doc.asset_root(), assets);
+    }
 
     #[test]
     fn script_and_animation_add_edit_and_remove_are_undoable() {
