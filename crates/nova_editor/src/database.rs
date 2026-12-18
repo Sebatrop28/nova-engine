@@ -297,6 +297,11 @@ impl RpgDatabase {
             speed_growth: 3,
             description: String::new(),
         });
+        for actor in &mut self.actors {
+            if actor.class_id == 0 {
+                actor.class_id = id;
+            }
+        }
         self.classes.len() - 1
     }
 
@@ -973,7 +978,7 @@ fn show_actor_editor(ui: &mut Ui, entry: &mut ActorEntry, locale: Locale) {
             ui.text_edit_singleline(&mut entry.name);
             ui.end_row();
             ui.label(t(TextKey::DbClassId));
-            ui.add(egui::DragValue::new(&mut entry.class_id).range(1..=u32::MAX));
+            ui.add(egui::DragValue::new(&mut entry.class_id).range(0..=u32::MAX));
             ui.end_row();
             ui.label(t(TextKey::DbLevel));
             ui.add(egui::DragValue::new(&mut entry.level).range(1..=999));
@@ -1321,6 +1326,12 @@ mod tests {
 
         db.remove_class(second_class_idx);
         assert_eq!(db.actors[0].class_id, db.classes[0].id);
+
+        // Deleting the final class clears actor class_id to 0, and adding a replacement class rebinds it
+        db.remove_class(0);
+        assert_eq!(db.actors[0].class_id, 0);
+        let replacement_idx = db.add_class();
+        assert_eq!(db.actors[0].class_id, db.classes[replacement_idx].id);
 
         db.remove_switch(0);
         assert_eq!(db.quests[0].required_switch, None);
