@@ -1,9 +1,10 @@
 use crate::format::AssetFormat;
 use crate::{AssetError, AssetId, AssetKind, AssetMetadata, AssetSidecar};
 use std::collections::BTreeMap;
-use std::fs::{self, Metadata};
-use std::io::ErrorKind;
+use std::fs::{self, Metadata, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetRecord {
@@ -180,11 +181,40 @@ impl PendingAsset {
                 metadata: self.record.metadata.clone(),
             }
             .to_ron()?;
-            fs::write(&self.sidecar_path, source)
-                .map_err(|error| AssetError::io(&self.sidecar_path, error))?;
+            write_sidecar_atomic(&self.sidecar_path, source.as_bytes())?;
         }
         Ok(self.record)
     }
+}
+
+fn write_sidecar_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetError> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .ok_or_else(|| AssetError::InvalidPath(path.to_path_buf()))?;
+    let (temp_path, mut file) = loop {
+        let counter = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(".nova-asset.{}.{counter}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => break (temp_path, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(AssetError::io(&temp_path, error)),
+        }
+    };
+
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written
+        .map_err(|error| AssetError::io(&temp_path, error))
+        .and_then(|()| fs::rename(&temp_path, path).map_err(|error| AssetError::io(path, error)));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
 }
 
 fn collect_assets(root: &Path, prefix: String, paths: &mut Vec<String>) -> Result<(), AssetError> {
@@ -254,5 +284,25 @@ fn require_file(path: &Path) -> Result<(), AssetError> {
         Ok(())
     } else {
         Err(AssetError::InvalidPath(path.to_path_buf()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_rename_failure_cleans_up_the_temporary_file() {
+        let root = std::env::temp_dir().join(AssetId::generate().as_str());
+        fs::create_dir(&root).unwrap();
+        let sidecar = root.join("sprite.png.meta.ron");
+        fs::create_dir(&sidecar).unwrap();
+        let result = write_sidecar_atomic(&sidecar, b"new-sidecar");
+        let entries = fs::read_dir(&root).unwrap().collect::<Vec<_>>();
+        let destination_intact = sidecar.is_dir();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(result, Err(AssetError::Io { path, .. }) if path == sidecar));
+        assert!(destination_intact);
+        assert_eq!(entries.len(), 1);
     }
 }

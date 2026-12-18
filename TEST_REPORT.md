@@ -9,7 +9,7 @@ pull request checks for its result.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 21 passed, 0 failed, including 16 `nova_assets` tests for PNG/audio headers, sidecar validation, stable IDs across re-import and moves, duplicate IDs, and path rejection. |
+| `cargo test --workspace --locked` | 22 passed, 0 failed, including 17 `nova_assets` tests for PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 without a display. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
