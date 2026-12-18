@@ -2,6 +2,8 @@ mod animation;
 mod audio;
 mod input;
 mod physics;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod playback_tests;
 mod scripting;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -360,7 +362,9 @@ fn run(args: Args) -> Result<AppExit, String> {
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
         let mut app = headless_app_with_script_root(scene, file_path);
-        app.insert_resource(textures).insert_resource(input_map);
+        app.insert_resource(textures)
+            .insert_resource(audio)
+            .insert_resource(input_map);
         if let Some(ticks) = args.ticks {
             let replay = args.load_input_replay()?;
             let tick = app.world().resource::<Time<Fixed>>().timestep();
@@ -436,10 +440,34 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.init_resource::<input::GameInputMap>();
     app.init_resource::<input::GameInput>();
     app.insert_non_send_resource(scripting::GameScripts::new(script_root));
-    app.add_systems(Startup, (spawn_scene, start_scripts).chain());
-    app.add_systems(FixedUpdate, step_physics);
-    app.add_systems(Update, (input::sample_keyboard, update_scripts).chain());
-    app.add_systems(FixedUpdate, animation::advance_animations);
+    app.add_systems(
+        Startup,
+        (
+            spawn_scene,
+            start_scripts,
+            scripting::apply_playback_commands,
+        )
+            .chain(),
+    );
+    app.add_systems(
+        FixedUpdate,
+        (
+            step_physics,
+            scripting::apply_playback_commands,
+            animation::advance_animations,
+        )
+            .chain(),
+    );
+    app.add_systems(
+        Update,
+        (
+            input::sample_keyboard,
+            update_scripts,
+            scripting::apply_playback_commands,
+            audio::sync_audio,
+        )
+            .chain(),
+    );
     app
 }
 
@@ -498,8 +526,8 @@ fn spawn_scene(
             }
             spawned.insert(rendered);
         }
-        if let Some(player) = audio.autoplay(asset_server.as_deref(), entity) {
-            spawned.insert(player);
+        if let Some(source) = &entity.audio_source {
+            spawned.insert(audio.playback(entity.id(), source));
         }
         if let Some(camera) = entity.camera.filter(|_| !has_camera) {
             spawned.insert((

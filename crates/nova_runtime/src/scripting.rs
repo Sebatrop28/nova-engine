@@ -1,8 +1,10 @@
+use crate::animation::SpritePlayback;
+use crate::audio::AudioPlayback;
 use crate::input::ActionFrame;
 use crate::Vitality;
 use bevy::prelude::*;
 use nova_core::{EntityId, HealthState, Scene, Script, Transform2D};
-use nova_scripting::{visual::VisualScriptGraph, LogLevel, ScriptInstance};
+use nova_scripting::{visual::VisualScriptGraph, LogLevel, ScriptCommand, ScriptInstance};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, io::ErrorKind, path::Path};
@@ -168,6 +170,47 @@ impl GameScripts {
         };
         log_error(&err);
         self.errors.push(err);
+    }
+}
+
+pub(crate) fn apply_playback_commands(
+    mut scripts: NonSendMut<GameScripts>,
+    mut sprites: Query<(&mut SpritePlayback, &mut Sprite)>,
+    mut audio: Query<&mut AudioPlayback>,
+) {
+    for binding in &mut scripts.bindings {
+        for command in binding.instance.drain_commands() {
+            match command {
+                ScriptCommand::PlayAnimation { clip } => {
+                    let Ok((mut playback, mut sprite)) = sprites.get_mut(binding.entity) else {
+                        continue;
+                    };
+                    if playback.play(&clip) {
+                        sprite.rect = playback.frame_rect();
+                    }
+                }
+                ScriptCommand::StopAnimation => {
+                    if let Ok((mut playback, _)) = sprites.get_mut(binding.entity) {
+                        playback.stop();
+                    }
+                }
+                ScriptCommand::PlayAudio => {
+                    if let Ok(mut playback) = audio.get_mut(binding.entity) {
+                        playback.play();
+                    }
+                }
+                ScriptCommand::StopAudio => {
+                    if let Ok(mut playback) = audio.get_mut(binding.entity) {
+                        playback.stop();
+                    }
+                }
+                ScriptCommand::SetAudioVolume { volume } => {
+                    if let Ok(mut playback) = audio.get_mut(binding.entity) {
+                        playback.volume = volume as f32;
+                    }
+                }
+            }
+        }
     }
 }
 

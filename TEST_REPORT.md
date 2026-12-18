@@ -168,6 +168,11 @@ and non-audio IDs. Tests also verify the one-shot and loop settings,
 that disabled autoplay does not create a player, and that headless scene
 spawn does not create audio players.
 
+Deterministic headless runtime tests load both Rhai and Visual Scripts and
+verify sprite clip selection, frame freezing, and audio play/stop and volume
+state. Tests exercise Bevy player and settings updates with an asset server
+but without the audio output plugin or hardware.
+
 The headless integration test launches the audio scene with no display.
 The equivalent command, `cargo run --locked -p nova_runtime -- --headless
 --assets assets assets/scenes/audio.ron`, exited with code 0 locally.

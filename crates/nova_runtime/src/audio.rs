@@ -2,11 +2,14 @@
 use crate::imported_path;
 use bevy::{
     asset::{AssetPath, AssetServer},
-    audio::{AudioPlayer, AudioSource as BevyAudioSource, PlaybackSettings, Volume},
-    prelude::Resource,
+    audio::{
+        AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource as BevyAudioSource, GlobalVolume,
+        PlaybackSettings, Volume,
+    },
+    prelude::*,
 };
 use nova_assets::{AssetId, AssetKind};
-use nova_core::{EntityId, Scene, SceneEntity};
+use nova_core::{AudioSource, EntityId, Scene};
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -40,38 +43,96 @@ impl AudioAssets {
         Ok(Self(paths))
     }
 
-    pub(crate) fn autoplay(
-        &self,
-        server: Option<&AssetServer>,
-        entity: &SceneEntity,
-    ) -> Option<(AudioPlayer<BevyAudioSource>, PlaybackSettings)> {
-        let server = server?;
-        let source = entity
-            .audio_source
-            .as_ref()
-            .filter(|source| source.autoplay)?;
-        let path = self.0.get(&entity.id())?;
-        let settings = if source.looping {
-            PlaybackSettings::LOOP
-        } else {
-            PlaybackSettings::ONCE
-        };
-        Some((
-            AudioPlayer::new(server.load(path.clone())),
-            settings.with_volume(Volume::Linear(source.volume)),
-        ))
+    pub(crate) fn playback(&self, entity: EntityId, source: &AudioSource) -> AudioPlayback {
+        AudioPlayback {
+            path: self.0.get(&entity).cloned(),
+            looping: source.looping,
+            playing: source.autoplay,
+            volume: source.volume,
+            restart: false,
+        }
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct AudioPlayback {
+    path: Option<AssetPath<'static>>,
+    looping: bool,
+    pub(crate) playing: bool,
+    pub(crate) volume: f32,
+    restart: bool,
+}
+
+type ChangedSources<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut AudioPlayback,
+        Option<&'static mut PlaybackSettings>,
+        Option<&'static mut AudioSink>,
+    ),
+    Changed<AudioPlayback>,
+>;
+
+impl AudioPlayback {
+    pub(crate) fn play(&mut self) {
+        self.playing = true;
+        self.restart = true;
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.playing = false;
+        self.restart = false;
+    }
+}
+
+pub(crate) fn sync_audio(
+    mut commands: Commands,
+    server: Option<Res<AssetServer>>,
+    global_volume: Option<Res<GlobalVolume>>,
+    mut sources: ChangedSources,
+) {
+    let Some(server) = server else {
+        return;
+    };
+    for (entity, mut playback, settings, sink) in &mut sources {
+        let mut target = commands.entity(entity);
+        if !playback.playing {
+            target.remove::<(AudioPlayer<BevyAudioSource>, PlaybackSettings, AudioSink)>();
+            continue;
+        }
+        let volume = Volume::Linear(playback.volume);
+        if let Some(mut settings) = settings.filter(|_| !playback.restart) {
+            settings.volume = volume;
+            if let Some(mut sink) = sink {
+                sink.set_volume(
+                    volume
+                        * global_volume
+                            .as_ref()
+                            .map_or(Volume::Linear(1.0), |global| global.volume),
+                );
+            }
+        } else if let Some(path) = &playback.path {
+            let settings = if playback.looping {
+                PlaybackSettings::LOOP
+            } else {
+                PlaybackSettings::ONCE
+            };
+            target.remove::<AudioSink>().insert((
+                AudioPlayer::new(server.load(path.clone())),
+                settings.with_volume(volume),
+            ));
+            playback.restart = false;
+        }
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use bevy::{
-        audio::{AudioLoader, Decodable, PlaybackMode},
-        prelude::*,
-    };
-    use nova_assets::{AssetId, AssetMetadata, AssetRegistry, AudioFormat};
-    use nova_core::AudioSource;
+    use bevy::audio::{AudioLoader, Decodable, PlaybackMode};
+    use nova_assets::{AssetMetadata, AssetRegistry, AudioFormat};
 
     const WAV: &[u8] = include_bytes!("../../../assets/audio/chime.wav");
     const SCENE: &str = include_str!("../../../assets/scenes/audio.ron");
