@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     env,
     ffi::OsStr,
@@ -265,9 +267,20 @@ pub(crate) fn resolve_sibling_binary(
                 .flat_map(env::split_paths)
                 .map(|dir| dir.join(&name)),
         )
-        .find(|path| path.is_file())
+        .find(|path| is_executable_file(path))
         .map(|path| std::path::absolute(&path).unwrap_or(path))
         .ok_or_else(|| format!("Could not find {name}. Place it next to nova_editor or on PATH."))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if metadata.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    metadata.is_file()
 }
 
 #[derive(Clone, Copy)]
@@ -690,6 +703,8 @@ mod tests {
         fs::create_dir(extra.join(&filename)).unwrap();
         for folder in [dir.path(), &nested, &on_path] {
             fs::write(folder.join(&filename), []).unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(folder.join(&filename), fs::Permissions::from_mode(0o755)).unwrap();
         }
         for folder in [dir.path(), &nested, &on_path] {
             let executable = folder.join(&filename);
@@ -704,5 +719,25 @@ mod tests {
             assert!(error.contains(word));
         }
         assert!(resolve_sibling_binary(&editor, name, None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_non_executable_binary_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("nova_editor");
+        let sibling = dir.path().join("nova_runtime");
+        let fallback_dir = dir.path().join("bin");
+        let fallback = fallback_dir.join("nova_runtime");
+        fs::write(&sibling, []).unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(resolve_sibling_binary(&editor, "nova_runtime", None).is_err());
+        fs::create_dir(&fallback_dir).unwrap();
+        fs::write(&fallback, []).unwrap();
+        fs::set_permissions(&fallback, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            resolve_sibling_binary(&editor, "nova_runtime", None).unwrap(),
+            fallback
+        );
     }
 }

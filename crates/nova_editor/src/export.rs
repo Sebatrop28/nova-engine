@@ -184,10 +184,14 @@ fn scene_entry(root: &Path, scene_path: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn tool(dir: &Path, name: &str) -> PathBuf {
         let tool = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
         fs::write(&tool, []).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         tool
     }
 
