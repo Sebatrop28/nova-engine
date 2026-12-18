@@ -264,6 +264,31 @@ fn ignores_sidecars_and_unsupported_extensions_when_scanning() {
 }
 
 #[test]
+#[cfg(unix)]
+fn read_only_index_skips_invalid_paths_without_sidecars() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let assets = AssetsDir::new();
+    assets.write("sprite.png", PNG);
+    let record = AssetRegistry::import_file(assets.path(), "sprite.png").unwrap();
+    assets.write("draft:idle.png", PNG);
+    let draft = std::ffi::OsStr::from_bytes(b"draft-\xff.png");
+    fs::write(assets.path().join(draft), PNG).unwrap();
+
+    let registry = AssetRegistry::load_imported_dir(assets.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.get(&record.id), Some(&record));
+    assert!(!assets.path().join("draft:idle.png.meta.ron").exists());
+
+    let sidecar = assets.sidecar("sprite.png").to_ron().unwrap();
+    assets.write("draft:idle.png.meta.ron", sidecar.as_bytes());
+    assert!(matches!(
+        AssetRegistry::load_imported_dir(assets.path()),
+        Err(AssetError::InvalidPath(path)) if path == Path::new("draft:idle.png")
+    ));
+}
+
+#[test]
 fn rejects_absolute_and_non_normalized_paths() {
     let assets = AssetsDir::new();
     assets.write("sprite.png", PNG);

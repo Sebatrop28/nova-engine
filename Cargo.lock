@@ -2491,6 +2491,7 @@ dependencies = [
 name = "nova_core"
 version = "0.1.0"
 dependencies = [
+ "nova_assets",
  "ron 0.11.0",
  "serde",
 ]
@@ -2510,6 +2511,7 @@ name = "nova_runtime"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "nova_assets",
  "nova_core",
 ]
 

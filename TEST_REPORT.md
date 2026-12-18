@@ -9,8 +9,9 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 33 passed, 0 failed: 17 assets, 10 core, 4 runtime, 2 scripting. Asset tests cover PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. Scene and runtime tests cover round-trip and ID persistence, named RON loading, hierarchy and camera validation, version rejection, legacy project migration, sprite path rejection, and scene-to-ECS transforms. |
-| `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 after loading the built-in sample and updating without a display. |
+| `cargo test --workspace --locked` | 37 passed, 0 failed: 18 assets, 11 core, 6 runtime, 2 scripting. New coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
@@ -47,6 +48,13 @@ closed with exit 0.
 
 ![Orbital Relay sample rendered by NOVA Runtime](docs/evidence/linux-runtime.png)
 
+Launched `target/debug/nova_runtime --assets assets assets/scenes/textured.ron`
+on X11 with Mesa llvmpipe (CPU, Vulkan). The runtime drew the imported PNG
+sprite with its satellite illustration, lettering, and transparent corners
+visible over the scene background.
+
+![Imported PNG sprite rendered by NOVA Runtime](docs/evidence/linux-runtime-textured.png)
+
 ## Manual Linux editor smoke check (bootstrap)
 
 Launched the editor on X11 using Mesa llvmpipe through Vulkan. Visually
@@ -55,6 +63,6 @@ viewport; File → Quit closed the window and exited with code 0.
 
 ![NOVA Editor running on Linux](docs/evidence/linux-editor.png)
 
-Desktop launches outside Linux and textured sprite rendering are not covered.
+Desktop launches and textured sprite rendering outside Linux are not covered.
 The editor does not yet implement asset import, scene editing, gameplay, or
 exports.

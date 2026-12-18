@@ -5,8 +5,8 @@ direct dependencies.
 
 ```text
 nova_editor    -> nova_core, Bevy, bevy_egui, egui
-nova_runtime   -> nova_core, Bevy
-nova_core      -> Serde, RON
+nova_runtime   -> nova_core, nova_assets, Bevy
+nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
 nova_scripting -> Rhai
 ```
@@ -27,7 +27,8 @@ nova_scripting -> Rhai
   metadata; it does not decode image or audio payloads. Keep each versioned
   `<filename>.meta.ron` sidecar beside its asset when renaming or moving it
   to preserve its ID. Registry paths are relative to the assets directory
-  and use `/` separators. No editor or runtime integration is required.
+  and use `/` separators. The runtime indexes existing sidecars without
+  importing new files or rewriting metadata.
 - **Scripting:** owns Rhai integration. The current crate evaluates integer
   expressions with an operation budget; it has no NOVA host bindings and
   neither binary runs scripts. The budget is not a general-purpose security
@@ -35,18 +36,20 @@ nova_scripting -> Rhai
 
 The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
-Wayland support are deliberately not enabled. Linux is the only platform
-in bootstrap CI.
+Wayland support are deliberately not enabled. CI builds and tests the workspace
+on Linux and Windows, with an editor window smoke test on Linux.
 
 ## Scene format and runtime
 
-- Standalone scenes use RON with an explicit `version` (currently `1`).
+- Standalone scenes use RON with an explicit `version` (currently `2`).
   Use `Scene::load` and `Scene::save` for files, or `from_ron` and `to_ron`
   for strings. Loading accepts both `Scene(...)` and unnamed `(...)`;
   saving emits the unnamed form. The loader reads the version before
   decoding the schema and rejects unsupported versions. An incompatible
   revision needs a new version, a dispatch arm that converts older
-  payloads to the current model, and migration fixtures. The earlier
+  payloads to the current model, and migration fixtures. V1 scenes, including
+  those embedded in project files, load in memory as v2 with existing sprite
+  paths preserved and no inferred asset IDs. The earlier
   unversioned, position-only **project** data still loads via
   `Project::from_ron`; that conversion assigns IDs in entity order and
   preserves positions as local translations.
@@ -57,13 +60,18 @@ in bootstrap CI.
   removing an entity also removes its descendants.
 - Transforms are parent-local, with XY translation and scale, and
   counterclockwise rotation in radians. A sprite has an sRGBA tint, a
-  size in world units and an optional image path. For a scene passed to
-  the runtime, PNG paths are relative to that scene file's directory.
-  The runtime rejects absolute paths or relative paths that escape that
-  directory before creating a window. Without an image the sprite is a
-  solid rectangle. Runtime scene loading does not use the `nova_assets`
-  registry or import assets.
-- `cargo run --locked -p nova_runtime -- [scene.ron]` renders a scene.
+  size in world units and an optional `asset_id` from a PNG's sidecar
+  (for example, `Some("orbital-relay-patch")`). The runtime resolves IDs
+  through `nova_assets` and passes the registered PNG path to Bevy for
+  decoding. A missing ID or non-texture reference is a scene startup error.
+  If no ID is set, a legacy `asset_path` is resolved relative to the scene
+  file's directory and may not be absolute or escape that directory.
+  If neither reference is set, the sprite is a solid rectangle.
+- `cargo run --locked -p nova_runtime -- [--assets DIR] [scene.ron]` renders
+  a scene. The imported asset root defaults to the supplied scene's directory
+  or `assets` for the built-in sample. The override does not change the root
+  for legacy paths. Example:
+  `cargo run --locked -p nova_runtime -- --assets assets assets/scenes/textured.ron`.
   With no path, the runtime uses the embedded
   [Orbital Relay sample](assets/scenes/sample.ron). It maps stable IDs to
   Bevy entities and attaches parent relationships after all entities are
@@ -71,6 +79,6 @@ in bootstrap CI.
   is used (positive zoom factors above 1 magnify); if none is present
   the runtime adds a default 2D camera. There is no authored draw order,
   gameplay, scripting, or editor viewport integration yet.
-- `--headless` works with either a path or the built-in sample. It loads
-  and instantiates the scene and runs one update without a renderer,
-  texture loading, or a window.
+- `--headless` works with either a path or the built-in sample. It resolves
+  asset IDs, instantiates the scene and runs one update without a renderer,
+  PNG decoding, or a window.

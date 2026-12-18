@@ -11,5 +11,7 @@
 - Add v1 RON scene files with persistent entity IDs, hierarchy, 2D
   transforms, sprites, and cameras; preserve loading of bootstrap project data.
 - Render a standalone sample or a scene passed on the runtime command line.
+- Render imported PNG sprites by stable asset ID in the standalone runtime.
+  V1 scenes and projects migrate to scene v2 while retaining legacy texture paths.
 - Build and test the workspace on Linux and Windows in CI with Rust build caching.
 - Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.
