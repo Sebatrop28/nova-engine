@@ -82,6 +82,10 @@ mod manifest_path {
 struct LegacyProject {
     name: String,
     scenes: Vec<LegacyScene>,
+    #[serde(default, deserialize_with = "manifest_path::deserialize")]
+    entry_scene: Option<PathBuf>,
+    #[serde(default, deserialize_with = "manifest_path::deserialize")]
+    asset_root: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +106,8 @@ impl LegacyProject {
     fn from_ron(source: &str) -> Option<Project> {
         let legacy: Self = ron::from_str(source).ok()?;
         let mut project = Project::new(legacy.name);
+        project.entry_scene = legacy.entry_scene;
+        project.asset_root = legacy.asset_root;
         for legacy_scene in legacy.scenes {
             let mut scene = Scene::new(legacy_scene.name);
             for entity in legacy_scene.entities {
@@ -188,6 +194,23 @@ mod tests {
         assert_eq!(
             Project::from_ron(&project.to_ron().unwrap()).unwrap(),
             project
+        );
+    }
+
+    #[test]
+    fn bootstrap_project_accepts_runtime_manifest_paths() {
+        let source = r#"(
+            name: "Game",
+            scenes: [(name: "Level", entities: [(name: "Player", position: (10.0, -4.5))])],
+            entry_scene: "scenes/main.ron",
+            asset_root: "media",
+        )"#;
+        let project = Project::from_ron(source).unwrap();
+        assert_eq!(project.entry_scene, Some("scenes/main.ron".into()));
+        assert_eq!(project.asset_root, Some("media".into()));
+        assert_eq!(
+            project.scenes[0].entities()[0].transform.translation,
+            [10.0, -4.5]
         );
     }
 }
