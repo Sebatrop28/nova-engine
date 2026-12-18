@@ -1,3 +1,4 @@
+use crate::input::ActionFrame;
 use bevy::prelude::*;
 use nova_core::{EntityId, Scene, Script, Transform2D};
 use nova_scripting::{LogLevel, ScriptInstance};
@@ -6,6 +7,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +130,12 @@ impl GameScripts {
         }
     }
 
-    pub fn run_update(&mut self, dt: f64, transforms: &mut Query<&mut Transform>) {
+    pub fn run_update(
+        &mut self,
+        dt: f64,
+        input: &Arc<ActionFrame>,
+        transforms: &mut Query<&mut Transform>,
+    ) {
         let mut new_errors = Vec::new();
         for binding in &mut self.bindings {
             if binding.failed {
@@ -144,7 +151,7 @@ impl GameScripts {
                     .instance
                     .set_transform(from_bevy_transform(transform, rotation));
             }
-            let result = binding.instance.on_update(dt);
+            let result = binding.instance.on_update_with_input(dt, input.clone());
             flush_logs(binding);
             let next_transform = binding.instance.transform();
             if let Ok(mut transform) = transforms.get_mut(binding.entity) {

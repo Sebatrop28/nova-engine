@@ -1,0 +1,20 @@
+(
+    version: 2,
+    name: "NOVA Playable — WASD / Arrows · Space · E / Enter",
+    next_entity_id: 4,
+    entities: [
+        (id: 1, name: "Beacon", parent: None,
+            transform: (translation: (185.0, 100.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.98, 0.68, 0.26, 1.0), size: (24.0, 24.0))),
+            camera: None),
+        (id: 2, name: "Marker", parent: None,
+            transform: (translation: (-185.0, -100.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.66, 0.48, 0.97, 1.0), size: (24.0, 24.0))),
+            camera: None),
+        (id: 3, name: "Player", parent: None,
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.29, 0.89, 0.90, 1.0), size: (42.0, 22.0))),
+            camera: None,
+            script: Some((path: "playable.rhai"))),
+    ],
+)

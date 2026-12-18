@@ -130,7 +130,7 @@ restores the defaults without changing project data.
   If no ID is set, a legacy `asset_path` is resolved relative to the scene
   file's directory and may not be absolute or escape that directory.
   If neither reference is set, the sprite is a solid rectangle.
-- `cargo run --locked -p nova_runtime -- [--assets DIR] [scene.ron]` renders
+- `cargo run --locked -p nova_runtime -- [--assets DIR] [--input-map FILE] [scene.ron]` renders
   a scene. The imported asset root defaults to the supplied scene's directory
   or `assets` for the built-in sample. The override does not change the root
   for legacy paths. Example:
@@ -145,6 +145,49 @@ restores the defaults without changing project data.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
   PNG decoding, or a window.
+
+## Input actions
+
+`nova_core::InputMap` maps case-sensitive action names to physical keyboard
+keys. The default bindings are:
+
+| Action | Keys |
+| --- | --- |
+| `move_left` | A / Left Arrow |
+| `move_right` | D / Right Arrow |
+| `move_up` | W / Up Arrow |
+| `move_down` | S / Down Arrow |
+| `jump` | Space |
+| `action` | E / Enter |
+
+Use `--input-map FILE` to replace the default map for a runtime launch. It
+reads standalone RON, for example
+`(bindings: {"move_left": [KeyJ], "move_right": [KeyL]})`.
+The supported names are `KeyA` through `KeyZ`, `ArrowLeft`,
+`ArrowRight`, `ArrowUp`, `ArrowDown`, `Space`, and `Enter`.
+Unlisted actions are unbound. Project RON can store the same map as an
+optional `input_map: Some((bindings: {...}))` field. Existing projects
+can omit it; the standalone scene launcher does not load project files.
+
+The runtime samples Bevy's held keyboard state once before script updates
+and advances a shared `nova_core::InputState`. Any bound key holds the
+action; `just_pressed` is true only when the action changes from not held
+to held between samples. Switching between bound keys without an intervening
+released frame does not generate another edge. Headless tests can set the
+held keys and frame duration directly; core callers can advance the state
+using explicit action names without Bevy.
+
+During `on_update(dt)`, scripts can call `is_action_pressed(name)`,
+`is_action_just_pressed(name)`, and `get_axis(negative, positive)`. An
+axis is a float: `-1.0` for negative only, `1.0` for positive only, and
+`0.0` for both or neither. Unknown actions are not pressed. Queries are
+read-only, and without an update snapshot (such as in `on_start`) they
+return false or zero.
+
+Run `cargo run --locked -p nova_runtime -- assets/scenes/playable.ron`
+to try the [playable sample](assets/scenes/playable.ron): move the cyan
+player with WASD or the arrows, hold Space to enlarge it, and press E or
+Enter to turn it 90 degrees on each action edge.
 
 ## Sprite animation
 

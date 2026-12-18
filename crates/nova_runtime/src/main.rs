@@ -1,4 +1,5 @@
 mod animation;
+mod input;
 mod physics;
 mod scripting;
 
@@ -9,7 +10,7 @@ use bevy::{
     transform::TransformPlugin,
 };
 use nova_assets::{AssetKind, AssetRegistry};
-use nova_core::{EntityId, RigidBody, Scene, Transform2D};
+use nova_core::{EntityId, InputMap, RigidBody, Scene, Transform2D};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
@@ -23,6 +24,7 @@ const IMPORTED_SOURCE: &str = "imported";
 struct Args {
     scene: Option<PathBuf>,
     assets: Option<PathBuf>,
+    input_map: Option<PathBuf>,
     headless: bool,
 }
 
@@ -39,15 +41,31 @@ impl Args {
                         .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
                         .ok_or("--assets requires a directory")?,
                 ));
+            } else if arg == "--input-map" && options.input_map.is_none() {
+                options.input_map = Some(PathBuf::from(
+                    args.next()
+                        .filter(|path| !path.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--input-map requires a path")?,
+                ));
             } else if options.scene.is_none() && !arg.as_encoded_bytes().starts_with(b"-") {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless] [--assets DIR] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless] [--assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
         }
         Ok(options)
+    }
+
+    fn load_input_map(&self) -> Result<InputMap, String> {
+        let Some(path) = &self.input_map else {
+            return Ok(InputMap::default());
+        };
+        let source = std::fs::read_to_string(path)
+            .map_err(|error| format!("input map {}: {error}", path.display()))?;
+        InputMap::from_ron(&source)
+            .map_err(|error| format!("input map {}: {error}", path.display()))
     }
 
     fn load_scene(&self) -> Result<Scene, String> {
@@ -168,6 +186,7 @@ fn main() -> AppExit {
 
 fn run(args: Args) -> Result<AppExit, String> {
     let scene = args.load_scene()?;
+    let input_map = input::GameInputMap(args.load_input_map()?);
     let file_path = args.asset_directory()?;
     let root = args.assets.as_deref().unwrap_or_else(|| {
         if args.scene.is_some() {
@@ -181,6 +200,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     if args.headless {
         headless_app_with_script_root(scene, file_path)
             .insert_resource(textures)
+            .insert_resource(input_map)
             .update();
         return Ok(AppExit::Success);
     }
@@ -201,6 +221,7 @@ fn run(args: Args) -> Result<AppExit, String> {
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
     Ok(runtime_app(scene, script_root)
         .insert_resource(textures)
+        .insert_resource(input_map)
         .register_asset_source(
             IMPORTED_SOURCE,
             AssetSource::build().with_reader(AssetSource::get_default_reader(root.into())),
@@ -230,10 +251,13 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
     app.init_resource::<GamePhysics>();
     app.init_resource::<SpriteTextures>();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.init_resource::<input::GameInputMap>();
+    app.init_resource::<input::GameInput>();
     app.insert_non_send_resource(scripting::GameScripts::new(script_root));
     app.add_systems(Startup, (spawn_scene, start_scripts).chain());
     app.add_systems(FixedUpdate, step_physics);
-    app.add_systems(Update, update_scripts);
+    app.add_systems(Update, (input::sample_keyboard, update_scripts).chain());
     app.add_systems(FixedUpdate, animation::advance_animations);
     app
 }
@@ -323,10 +347,11 @@ fn start_scripts(
 
 fn update_scripts(
     time: Res<Time>,
+    input: Res<input::GameInput>,
     mut scripts: NonSendMut<scripting::GameScripts>,
     mut transforms: Query<&mut Transform>,
 ) {
-    scripts.run_update(time.delta_secs_f64(), &mut transforms);
+    scripts.run_update(time.delta_secs_f64(), &input.0, &mut transforms);
 }
 
 impl GamePhysics {
@@ -913,6 +938,85 @@ mod tests {
             transforms["Satellite"].distance(orbiter) > 10.0,
             "child satellite should follow orbiter with offset"
         );
+    }
+
+    #[test]
+    fn playable_sample_moves_and_observes_action_edges_headlessly() {
+        let scene_path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/scenes/playable.ron"
+        ));
+        let scene = Scene::load(&scene_path).unwrap();
+        let script_root = scene_path.parent().unwrap().to_path_buf();
+        let simulate = |mut app: App, right: KeyCode| {
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(125),
+            ));
+            app.update();
+            let mut frame = |keys: &[KeyCode], x: f32, y: f32, scale: f32, turns: f32| {
+                let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keyboard.reset_all();
+                for &key in keys {
+                    keyboard.press(key);
+                }
+                app.update();
+                let errors = app
+                    .world()
+                    .non_send_resource::<scripting::GameScripts>()
+                    .errors();
+                assert!(errors.is_empty(), "unexpected script errors: {errors:?}");
+                let world = app.world_mut();
+                let (_, player) = world
+                    .query::<(&Name, &Transform)>()
+                    .iter(world)
+                    .find(|(name, _)| name.as_str() == "Player")
+                    .unwrap();
+                assert_eq!(player.translation, Vec3::new(x, y, 0.0));
+                assert_eq!(player.scale, Vec3::new(scale, scale, 1.0));
+                let facing = player.rotation * Vec3::X;
+                let expected = Quat::from_rotation_z(turns * std::f32::consts::FRAC_PI_2) * Vec3::X;
+                assert!(facing.abs_diff_eq(expected, 1e-5), "facing={facing}");
+            };
+            frame(
+                &[right, KeyCode::KeyW, KeyCode::Space, KeyCode::KeyE],
+                20.0,
+                20.0,
+                1.4,
+                1.0,
+            );
+            frame(
+                &[right, KeyCode::Space, KeyCode::KeyE],
+                40.0,
+                20.0,
+                1.4,
+                1.0,
+            );
+            frame(
+                &[right, KeyCode::ArrowLeft, KeyCode::Enter],
+                40.0,
+                20.0,
+                1.0,
+                1.0,
+            );
+            frame(
+                &[KeyCode::ArrowLeft, KeyCode::ArrowDown],
+                20.0,
+                0.0,
+                1.0,
+                1.0,
+            );
+            frame(&[KeyCode::Enter], 20.0, 0.0, 1.0, 2.0);
+            frame(&[], 20.0, 0.0, 1.0, 2.0);
+        };
+        let default_app = headless_app_with_script_root(scene.clone(), script_root.clone());
+        simulate(default_app, KeyCode::KeyD);
+
+        let mut remapped_app = headless_app_with_script_root(scene, script_root);
+        let mut map = InputMap::default();
+        map.bindings
+            .insert("move_right".into(), vec![nova_core::InputKey::KeyL]);
+        remapped_app.insert_resource(input::GameInputMap(map));
+        simulate(remapped_app, KeyCode::KeyL);
     }
 
     #[test]
