@@ -6,7 +6,7 @@ direct dependencies.
 ```text
 nova_editor    -> nova_core, nova_assets, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tempfile, tracing, tracing-subscriber
-nova_runtime   -> nova_core, nova_assets, Bevy
+nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
 nova_scripting -> Rhai
@@ -34,8 +34,10 @@ nova_scripting -> Rhai
   and use `/` separators. The runtime indexes existing sidecars without
   importing new files or rewriting metadata.
 - **Scripting:** owns the bounded Rhai host API in `nova_scripting`. The
-  crate has no editor, runtime, or core dependency; neither binary loads
-  scripts yet.
+  crate has no editor, runtime, or core dependency. `nova_runtime` loads
+  entity scripts referenced by scene files and executes their lifecycle hooks
+  on the main thread via a `!Send` resource; `nova_editor` does not run
+  scripts.
 
 The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
@@ -65,9 +67,9 @@ Pan and zoom are editor state, not authored camera properties.
 
 Play runs the adjacent `nova_runtime` executable with a temporary RON
 snapshot of the applied edits, without saving over the scene. The editor
-keeps the file until the child exits or is stopped. Legacy texture paths
-are resolved beside the scene, so Play places snapshots of those scenes
-beside the source file. Imported asset IDs use the scene directory, or its
+keeps the file until the child exits or is stopped. Legacy textures and
+scripts are resolved beside the scene, so Play places snapshots of those
+scenes beside the source file. Imported asset IDs use the scene directory, or its
 parent for an `assets/scenes/` directory, as the runtime's `--assets` root.
 Relative asset paths follow the scene after Save As; assets are not copied.
 
@@ -107,6 +109,20 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   and a diagnostic. The host can distinguish file/encoding, source size,
   syntax, runtime, and operation-budget errors by `ScriptErrorKind`.
 
+- Scene v2 has an optional `script` field (`Some((path: "scripted.rhai"))`)
+  referencing a relative `.rhai` file inside the scene directory using `/`
+  separators (no absolute paths, `..`, `.`, or symlink traversal). Existing v1
+  and v2 scenes without `script` continue to load with `None`.
+- At runtime startup, `nova_runtime` loads each entity's script into a
+  `ScriptInstance` with its initial local 2D transform, runs `on_start()` after
+  spawning entities, and runs `on_update(dt)` each `Update` tick with frame
+  delta time in seconds. Script logs are forwarded to Bevy logging. Any load,
+  start, update, or non-finite transform error is logged cleanly and disables
+  only the failing script without panicking or halting other entities.
+- Run `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` to
+  see the [Scripted Orbit sample](assets/scenes/scripted.ron) driven by
+  [scripted.rhai](assets/scenes/scripted.rhai).
+
 ## Scene format and runtime
 
 - Standalone scenes use RON with an explicit `version` (currently `2`).
@@ -145,8 +161,7 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   Bevy entities and attaches parent relationships after all entities are
   spawned so Bevy propagates world transforms. The first authored camera
   is used (positive zoom factors above 1 magnify); if none is present
-  the runtime adds a default 2D camera. There is no authored draw order or
-  runtime scripting yet.
+  the runtime adds a default 2D camera. There is no authored draw order yet.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
   PNG decoding, or a window.

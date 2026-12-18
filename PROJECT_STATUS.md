@@ -22,7 +22,7 @@
   It also simulates authored 2D rigid bodies and colliders at a fixed
   rate; the Physics Lab scene demonstrates them. The animated scene
   demonstrates fixed-step sprite-sheet clips with looping and one-shot
-  playback. The runtime does not yet load projects or run scripts.
+  playback. The runtime does not yet load projects.
 - The editor loads the orbital relay sample on launch and supports New,
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
@@ -33,7 +33,8 @@
 
 - The standalone Rhai library loads and runs bounded script instances with
   start and update hooks, local transform bindings, buffered logs, and typed
-  errors. Neither binary attaches scripts to scene entities yet.
+  errors. The runtime attaches scripts from scene entities and executes
+  them during fixed-step updates; the editor preserves the authored references.
 
 ## Work and health
 

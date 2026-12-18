@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 mod scene;
 
 pub use scene::{
-    Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Sprite,
+    Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script, Sprite,
     SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
 };
 

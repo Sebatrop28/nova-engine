@@ -197,14 +197,15 @@ impl Document {
     }
 
     fn play_snapshot(&self) -> Result<NamedTempFile, SceneError> {
-        let legacy = self.scene.entities().iter().any(|entity| {
-            entity
-                .sprite
-                .as_ref()
-                .is_some_and(|sprite| sprite.asset_id.is_none() && sprite.asset_path.is_some())
+        let needs_scene_dir = self.scene.entities().iter().any(|entity| {
+            entity.script.is_some()
+                || entity
+                    .sprite
+                    .as_ref()
+                    .is_some_and(|sprite| sprite.asset_id.is_none() && sprite.asset_path.is_some())
         });
         let dir = self.scene_dir();
-        self.snapshot(legacy.then_some(dir.as_path()), ".nova-play-")
+        self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
     }
 }
 
@@ -348,6 +349,31 @@ mod tests {
         let entity = saved.entity(id).unwrap();
         assert_eq!(entity.name, "Edited animated sprite");
         assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
+    fn play_snapshot_keeps_scripted_scenes_beside_the_authored_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        let mut doc = Document::new(scene, Some(path.clone()));
+        let mut draft = doc
+            .scene()
+            .entities()
+            .iter()
+            .find(|entity| entity.script.is_some())
+            .unwrap()
+            .clone();
+        let id = draft.id();
+        let script = draft.script.take();
+        draft.name = "Edited scripted entity".into();
+        doc.edit(draft).unwrap();
+        let snapshot = doc.play_snapshot().unwrap();
+        assert_eq!(snapshot.path().parent(), path.parent());
+        let playback = Scene::load(snapshot.path()).unwrap();
+        let entity = playback.entity(id).unwrap();
+        assert_eq!(entity.name, "Edited scripted entity");
+        assert_eq!(entity.script, script);
     }
 
     #[test]
