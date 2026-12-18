@@ -1,0 +1,117 @@
+name: Runtime separation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-guard:
+    name: Runtime dependency guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Reject editor and egui dependencies
+        shell: bash
+        run: |
+          cargo tree --locked -p nova_runtime --target all --all-features \
+            --prefix none --format '{p}' > runtime-tree.txt
+          awk '
+            $1 ~ /^(nova_editor|bevy_egui|eframe|egui[^[:space:]]*)$/ {
+              print "::error::Forbidden nova_runtime dependency: " $0
+              forbidden = 1
+            }
+            END { exit forbidden }
+          ' runtime-tree.txt
+
+  build-runtime:
+    name: Build standalone runtime (${{ matrix.os }})
+    needs: dependency-guard
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: standalone-runtime
+      - name: Build standalone release binary
+        run: cargo build --release --locked -p nova_runtime
+      - name: Stage runtime and smoke scene
+        shell: bash
+        run: |
+          binary=nova_runtime
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          mkdir standalone-runtime
+          cp "target/release/$binary" assets/scenes/combat.{ron,rhai} standalone-runtime/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: standalone-runtime-${{ matrix.os }}
+          path: standalone-runtime/
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke-runtime:
+    name: Cargo-free runtime smoke (${{ matrix.os }})
+    needs: build-runtime
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: standalone-runtime-${{ matrix.os }}
+          path: standalone-runtime
+      - name: Run the downloaded binary without Rust or Cargo
+        working-directory: standalone-runtime
+        shell: python
+        run: |
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          if os.name == "nt":
+              system_root = Path(os.environ["SystemRoot"])
+              os.environ["PATH"] = str(system_root / "System32") + os.pathsep + str(system_root)
+              binary = Path("nova_runtime.exe")
+          else:
+              os.environ["PATH"] = "/usr/bin:/bin"
+              binary = Path("nova_runtime")
+              binary.chmod(0o755)
+
+          for tool in ("cargo", "rustc", "rustup"):
+              if shutil.which(tool):
+                  raise SystemExit(f"{tool} must not be on PATH")
+          for variable in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+              os.environ.pop(variable, None)
+          os.environ["RUST_LOG"] = "info"
+          os.environ["NO_COLOR"] = "1"
+
+          result = subprocess.run(
+              [binary.resolve(), "--headless", "--ticks", "4", "combat.ron"],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+          )
+          print(result.stdout, end="")
+          result.check_returncode()
+          if "trigger: Hazard; health:" not in result.stdout:
+              raise SystemExit("Runtime did not log the expected Combat Lab trigger")
