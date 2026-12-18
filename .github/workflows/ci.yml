@@ -9,18 +9,32 @@ permissions:
   contents: read
 
 jobs:
-  linux:
-    name: Linux workspace
-    runs-on: ubuntu-latest
+  workspace:
+    name: ${{ matrix.name }} workspace
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
+            openbox wmctrl xauth xvfb
       - name: Install pinned Rust toolchain
-        run: rustup show
-      - uses: Swatinem/rust-cache@v2
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Build
@@ -29,20 +43,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
-
-  windows:
-    name: Windows workspace
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust toolchain
-        run: rustup show
-      - uses: Swatinem/rust-cache@v2
-      - name: Formatting
-        run: cargo fmt --all -- --check
-      - name: Build
-        run: cargo build --workspace --locked
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Headless editor and runtime smoke test
+        if: runner.os == 'Linux'
+        run: xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py
+      - name: Headless runtime smoke test
+        if: runner.os == 'Windows'
+        run: python .github/smoke_test.py

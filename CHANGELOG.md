@@ -14,4 +14,5 @@
 - Add optional 2D rigid bodies and box/circle colliders to V1 scenes.
   Simulate them at a fixed rate in the standalone runtime and demonstrate
   falling and colliding bodies in the Physics Lab sample.
-- Add Windows workspace checks alongside Linux CI.
+- Build and test the workspace on Linux and Windows in CI with Rust build caching.
+- Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.
