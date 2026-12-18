@@ -36,8 +36,8 @@ nova_scripting -> Rhai
 
 The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
-Wayland support are deliberately not enabled. Linux is the only platform
-in bootstrap CI.
+Wayland support are deliberately not enabled. CI builds and tests the workspace
+on Linux and Windows, with an editor window smoke test on Linux.
 
 ## Scene format and runtime
 
