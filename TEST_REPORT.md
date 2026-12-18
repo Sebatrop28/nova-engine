@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 45 passed, 0 failed: 18 assets, 11 core, 6 runtime, 10 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. |
+| `cargo test --workspace --locked` | 52 passed, 0 failed: 18 assets, 15 core, 9 runtime, 10 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the scripting and physics sections below for their coverage. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
@@ -76,3 +76,23 @@ viewport; File → Quit closed the window and exited with code 0.
 Desktop launches and textured sprite rendering outside Linux are not covered.
 The editor does not yet implement asset import, scene editing, gameplay, or
 exports.
+
+## 2D physics
+
+Rechecked on Ubuntu 22.04.5 with Rust 1.100.0. The PR workflow runs the
+workspace checks on both Linux and Windows; graphical testing was Linux/X11
+only.
+
+| Local check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 44 passed, 0 failed. Physics tests cover v2 round-trip with a sprite AssetId, v1 scene and project migration preserving physics and legacy sprite paths, v1 scenes without physics, invalid dimensions and velocity, box/circle contacts, shared dynamic impulses, and deterministic landing after 240 ticks at two frame cadences. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/physics.ron` | Exit 0; loaded and instantiated the physics sample without a display. |
+| `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+Ran `target/debug/nova_runtime assets/scenes/physics.ron` on X11 with
+Mesa llvmpipe (Vulkan). Captured the bodies in mid-fall and after settling:
+the outer blocks landed on separate platforms, and the center blocks
+stacked on the floor. The window closed with exit 0.
