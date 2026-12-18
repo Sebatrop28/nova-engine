@@ -164,21 +164,31 @@ pub struct Script {
 
 impl Script {
     pub fn is_valid_path(path: &str) -> bool {
-        if path.is_empty()
-            || path.contains(['\\', ':', '\0'])
-            || path
-                .split('/')
-                .any(|component| matches!(component, "" | "." | ".."))
-        {
+        if !is_safe_relative_script_path(path) {
             return false;
         }
-        let file_name = Path::new(path.rsplit('/').next().unwrap_or(""));
-        file_name.file_stem().is_some_and(|stem| !stem.is_empty())
-            && file_name
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rhai"))
+        let file_name = path.rsplit('/').next().unwrap_or("");
+        has_script_suffix(file_name, ".rhai") || has_script_suffix(file_name, ".vscript.ron")
     }
+
+    pub fn is_visual_script_path(path: &str) -> bool {
+        is_safe_relative_script_path(path)
+            && has_script_suffix(path.rsplit('/').next().unwrap_or(""), ".vscript.ron")
+    }
+}
+
+fn is_safe_relative_script_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':', '\0'])
+        && !path
+            .split('/')
+            .any(|component| matches!(component, "" | "." | ".."))
+}
+
+fn has_script_suffix(file_name: &str, suffix: &str) -> bool {
+    file_name.len() > suffix.len()
+        && file_name.is_char_boundary(file_name.len() - suffix.len())
+        && file_name[file_name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -586,7 +596,7 @@ impl fmt::Display for SceneError {
             ),
             Self::InvalidScriptPath(id, path) => write!(
                 f,
-                "invalid script path {path:?} for entity {id}: expected a relative .rhai path inside the scene directory"
+                "invalid script path {path:?} for entity {id}: expected a relative .rhai or .vscript.ron path inside the scene directory"
             ),
             Self::InvalidSpriteAnimation(id, reason) => {
                 write!(f, "invalid sprite animation for entity {id}: {reason}")
@@ -967,17 +977,25 @@ mod tests {
 
     #[test]
     fn v2_scene_round_trips_script_component() {
-        let mut scene = Scene::new("Scripted");
-        let ship = scene.spawn("Ship", None).unwrap();
-        *scene.script_mut(ship).unwrap() = Some(Script {
-            path: "scripts/orbit.rhai".into(),
-        });
+        for path in [
+            "scripts/orbit.rhai",
+            "scripts/orbit.vscript.ron",
+            "scripts/ORBIT.VSCRIPT.RON",
+        ] {
+            let mut scene = Scene::new("Scripted");
+            let ship = scene.spawn("Ship", None).unwrap();
+            *scene.script_mut(ship).unwrap() = Some(Script { path: path.into() });
 
-        let source = scene.to_ron().unwrap();
-        assert!(source.contains("version: 2"));
-        assert!(source.contains("scripts/orbit.rhai"));
-        let decoded = Scene::from_ron(&source).unwrap();
-        assert_eq!(decoded, scene);
+            let source = scene.to_ron().unwrap();
+            assert!(source.contains("version: 2"));
+            assert!(source.contains(path));
+            let decoded = Scene::from_ron(&source).unwrap();
+            assert_eq!(decoded, scene);
+            assert_eq!(
+                Script::is_visual_script_path(path),
+                path.to_ascii_lowercase().ends_with(".vscript.ron")
+            );
+        }
     }
 
     #[test]
@@ -1000,14 +1018,25 @@ mod tests {
         for invalid in [
             "",
             ".rhai",
+            ".vscript.ron",
+            "vscript.ron",
+            "ship.ron",
+            "ship.meta.ron",
             "ship.txt",
             "../ship.rhai",
+            "../ship.vscript.ron",
             "scripts/../ship.rhai",
+            "scripts/../ship.vscript.ron",
             "/ship.rhai",
+            "/ship.vscript.ron",
             "scripts\\ship.rhai",
+            "scripts\\ship.vscript.ron",
             "C:ship.rhai",
+            "C:ship.vscript.ron",
             "scripts//ship.rhai",
+            "scripts//ship.vscript.ron",
             "./ship.rhai",
+            "./ship.vscript.ron",
         ] {
             *scene.script_mut(id).unwrap() = Some(Script {
                 path: invalid.into(),

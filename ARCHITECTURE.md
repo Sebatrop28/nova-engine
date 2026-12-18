@@ -7,7 +7,7 @@ direct dependencies.
 nova_editor    -> nova_core, nova_assets, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tempfile, tracing, tracing-subscriber
 nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
-nova_export    -> nova_core, nova_assets, Serde, RON
+nova_export    -> nova_core, nova_assets, nova_scripting, Serde, RON
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
 nova_scripting -> nova_core, Rhai, Serde, RON
@@ -145,19 +145,27 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   and a diagnostic. The host can distinguish file/encoding, source size,
   syntax, runtime, and operation-budget errors by `ScriptErrorKind`.
 
-- Scene v2 has an optional `script` field (`Some((path: "scripted.rhai"))`)
-  referencing a relative `.rhai` file inside the scene directory using `/`
-  separators (no absolute paths, `..`, `.`, or symlink traversal). Existing v1
-  and v2 scenes without `script` continue to load with `None`.
+- Scene v2 has an optional `script` field (`Some((path: "scripted.rhai"))` or
+  `Some((path: "visual_scripted.vscript.ron"))`) referencing a relative `.rhai`
+  or `.vscript.ron` file inside the scene directory using `/` separators (no
+  absolute paths, `..`, `.`, or symlink traversal). Existing v1 and v2 scenes
+  without `script` continue to load with `None`.
 - At runtime startup, `nova_runtime` loads each entity's script into a
   `ScriptInstance` with its initial local 2D transform, runs `on_start()` after
   spawning entities, and runs `on_update(dt)` each `Update` tick with frame
-  delta time in seconds. Script logs are forwarded to Bevy logging. Any load,
-  start, update, contact-hook, or non-finite transform error is logged cleanly
-  and disables only the failing script without panicking or halting other entities.
+  delta time in seconds. For `.vscript.ron` paths (on native desktop, Android,
+  and `wasm32`), `nova_runtime` parses `VisualScriptGraph::from_ron`, validates
+  and compiles via `compile_rhai()`, and executes the compiled Rhai inside the
+  same sandboxed `ScriptInstance`. Script logs are forwarded to Bevy logging.
+  Any load, visual graph parse/compile, start, update, contact-hook, or
+  non-finite transform error is logged cleanly and disables only the failing
+  script without panicking or halting other entities.
 - Run `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` to
   see the [Scripted Orbit sample](assets/scenes/scripted.ron) driven by
-  [scripted.rhai](assets/scenes/scripted.rhai).
+  [scripted.rhai](assets/scenes/scripted.rhai), or
+  `cargo run --locked -p nova_runtime -- assets/scenes/visual_scripted.ron` for
+  the [Visual Scripted Demo](assets/scenes/visual_scripted.ron) driven by
+  [visual_scripted.vscript.ron](assets/scenes/visual_scripted.vscript.ron).
 
 ### Visual script graph v1
 
@@ -189,17 +197,18 @@ node kinds, and directional connections between named ports:
   `Log` emits its configured message at info level.
 - `from_ron` and `to_ron` validate persisted graphs, including versions,
   port references, types, and cycles. `compile_rhai` emits deterministic
-  source with flow cases and value bindings named by node ID. Pass the
-  source to `ScriptInstance::from_source`; it retains the host sandbox
-  and execution limits.
+  source with flow cases and value bindings named by node ID. `nova_runtime`
+  compiles `.vscript.ron` scene scripts on load and passes the generated source
+  to `ScriptInstance::from_source_with_health`, retaining the host sandbox and
+  execution limits.
 - `nova_editor` edits `VisualScriptGraph` directly in the Visual Script dock
   tab. It uses the existing command stack with a separate graph history,
   including canvas positions. Editor RON files retain the v1 graph fields
   and add optional `editor_positions` keyed by stable node ID. The editor
   uses Serde to reopen unfinished graphs for repair even when validation
   fails. The panel validates and compiles the graph for its read-only Rhai
-  preview; only successful compilation can be exported. Scenes still
-  reference exported `.rhai` files, not graph files.
+  preview; only successful compilation can be exported to `.rhai`. Scenes can
+  reference either `.rhai` files or `.vscript.ron` graph files directly.
 
 ## Scene format and runtime
 
@@ -314,7 +323,8 @@ host. Place a versioned `project.ron` next to the project's content directories:
 - Put scene files in `scenes/`. The entry must be a project-relative path
   into that directory using forward slashes and ASCII letters, numbers,
   spaces, dots, underscores or hyphens. The exporter loads every `.ron`
-  scene there except asset `.meta.ron` sidecars.
+  scene there except asset `.meta.ron` sidecars and `.vscript.ron` visual
+  scripts.
 - Put imported assets and their sidecars in `assets/`. Keep legacy sprite
   textures and scene-relative scripts at their original paths under
   `scenes/`; an optional top-level `scripts/` is copied too. The exporter
@@ -323,9 +333,10 @@ host. Place a versioned `project.ron` next to the project's content directories:
 - This file manifest points to external scenes; it is not the older
   `nova_core::Project` serialization that embeds scene data. Scene loading
   and ID resolution use `nova_core::Scene` and `nova_assets::AssetRegistry`.
-  Missing sprite or audio IDs, IDs that point to the wrong asset kind, and
-  missing scene-relative sprite or script files are export errors. The
-  bundle preserves textures, audio files, and their sidecars.
+  Missing sprite or audio IDs, IDs that point to the wrong asset kind,
+  missing scene-relative sprite or script files, and malformed, invalid, or
+  uncompilable `.vscript.ron` graphs are export errors. The bundle preserves
+  textures, audio files, scripts, and their sidecars.
   Script paths are validated by the scene loader and resolved relative
   to the owning scene, not to the top-level `scripts/` directory.
 
@@ -422,10 +433,11 @@ under `build/` snapshots the same runtime sources used by the engine. Build
 with `sh build.sh` to produce the browser JS/Wasm pair in `pkg/`.
 
 On `wasm32-unknown-unknown` the runtime starts on the page's canvas instead
-of parsing a native command line. The entry scene, its referenced Rhai
-sources, and an imported-asset ID table are compiled into the module; Bevy
-fetches texture and audio payloads over HTTP. The web build uses WebGL2,
-does not read a local filesystem, and uses the default keyboard input map.
+of parsing a native command line. The entry scene, its referenced `.rhai` and
+`.vscript.ron` script sources, and an imported-asset ID table are compiled into
+the module; Bevy fetches texture and audio payloads over HTTP. The web build
+uses WebGL2, does not read a local filesystem, and uses the default keyboard
+input map.
 
 ## Sprite animation
 

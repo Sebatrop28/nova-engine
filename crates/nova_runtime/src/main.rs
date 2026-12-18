@@ -1420,4 +1420,190 @@ mod tests {
             "expected spinner to reach full turn threshold, got {transform:?}"
         );
     }
+
+    #[test]
+    fn checked_in_visual_scripted_sample_runs_and_moves_runner() {
+        let scene_path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/scenes/visual_scripted.ron"
+        ));
+        let scene = Scene::load(&scene_path).unwrap();
+        let script_root = scene_path.parent().unwrap().to_path_buf();
+
+        let mut app = headless_app_with_script_root(scene, script_root);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+
+        let errors = app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .to_vec();
+        assert!(errors.is_empty(), "unexpected script errors: {errors:?}");
+
+        let world = app.world_mut();
+        let transforms = world
+            .query::<(&Name, &Transform, &GlobalTransform)>()
+            .iter(world)
+            .map(|(name, local, global)| (name.as_str().to_owned(), (*local, global.translation())))
+            .collect::<HashMap<_, _>>();
+        let (runner_local, runner_world) = transforms["Runner"];
+        assert!(
+            runner_local
+                .translation
+                .abs_diff_eq(Vec3::new(66.0, 0.0, 0.0), 1e-3),
+            "runner={runner_local:?}"
+        );
+        let (angle, _, _) = runner_local.rotation.to_euler(EulerRot::ZYX);
+        assert!((angle - 0.3).abs() < 1e-3, "runner angle={angle}");
+        let (_, wingman_world) = transforms["Wingman"];
+        assert!(
+            (wingman_world.distance(runner_world) - 40.0).abs() < 1e-2,
+            "wingman={wingman_world:?}, runner={runner_world:?}"
+        );
+    }
+
+    #[test]
+    fn visual_script_errors_isolate_invalid_graphs_without_stopping_healthy_entities() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-vscript-errors-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("healthy.vscript.ron"),
+            r#"(
+                version: 1,
+                nodes: [
+                    (id: 1, kind: OnStart),
+                    (id: 2, kind: Number(10.0)),
+                    (id: 3, kind: Number(20.0)),
+                    (id: 4, kind: SetPosition),
+                    (id: 5, kind: OnUpdate),
+                    (id: 6, kind: Number(50.0)),
+                    (id: 7, kind: Mul),
+                    (id: 8, kind: Number(0.0)),
+                    (id: 9, kind: Translate),
+                ],
+                connections: [
+                    (from: (node: 1, port: "out"), to: (node: 4, port: "in")),
+                    (from: (node: 2, port: "value"), to: (node: 4, port: "x")),
+                    (from: (node: 3, port: "value"), to: (node: 4, port: "y")),
+                    (from: (node: 5, port: "out"), to: (node: 9, port: "in")),
+                    (from: (node: 5, port: "dt"), to: (node: 7, port: "a")),
+                    (from: (node: 6, port: "value"), to: (node: 7, port: "b")),
+                    (from: (node: 7, port: "value"), to: (node: 9, port: "x")),
+                    (from: (node: 8, port: "value"), to: (node: 9, port: "y")),
+                ],
+            )"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("malformed.vscript.ron"), "(version: 1, nodes: [").unwrap();
+        std::fs::write(
+            dir.join("cycle.vscript.ron"),
+            r#"(
+                version: 1,
+                nodes: [(id: 1, kind: Log(message: "loop"))],
+                connections: [(from: (node: 1, port: "out"), to: (node: 1, port: "in"))],
+            )"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("too_large.vscript.ron"),
+            format!(
+                r#"(
+                    version: 1,
+                    nodes: [(id: 1, kind: OnStart), (id: 2, kind: Log(message: {:?}))],
+                    connections: [(from: (node: 1, port: "out"), to: (node: 2, port: "in"))],
+                )"#,
+                "x".repeat(4097)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nan_transform.vscript.ron"),
+            r#"(
+                version: 1,
+                nodes: [
+                    (id: 1, kind: OnStart),
+                    (id: 2, kind: Number(1.7976931348623157e308)),
+                    (id: 3, kind: Number(2.0)),
+                    (id: 4, kind: Number(0.0)),
+                    (id: 5, kind: Mul),
+                    (id: 6, kind: Mul),
+                    (id: 7, kind: SetPosition),
+                ],
+                connections: [
+                    (from: (node: 1, port: "out"), to: (node: 7, port: "in")),
+                    (from: (node: 2, port: "value"), to: (node: 5, port: "a")),
+                    (from: (node: 3, port: "value"), to: (node: 5, port: "b")),
+                    (from: (node: 5, port: "value"), to: (node: 6, port: "a")),
+                    (from: (node: 4, port: "value"), to: (node: 6, port: "b")),
+                    (from: (node: 6, port: "value"), to: (node: 7, port: "x")),
+                    (from: (node: 4, port: "value"), to: (node: 7, port: "y")),
+                ],
+            )"#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::new("Visual Script Errors");
+        for (name, path) in [
+            ("Healthy", "healthy.vscript.ron"),
+            ("Missing", "missing.vscript.ron"),
+            ("Malformed", "malformed.vscript.ron"),
+            ("Cycle", "cycle.vscript.ron"),
+            ("TooLarge", "too_large.vscript.ron"),
+            ("NanTransform", "nan_transform.vscript.ron"),
+        ] {
+            let id = scene.spawn(name, None).unwrap();
+            *scene.script_mut(id).unwrap() = Some(nova_core::Script { path: path.into() });
+        }
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let errors = app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .to_vec();
+        for (entity, phase) in [
+            ("Missing", scripting::ScriptPhase::Load),
+            ("Malformed", scripting::ScriptPhase::Load),
+            ("Cycle", scripting::ScriptPhase::Load),
+            ("TooLarge", scripting::ScriptPhase::Load),
+            ("NanTransform", scripting::ScriptPhase::Start),
+        ] {
+            assert!(
+                errors
+                    .iter()
+                    .any(|err| err.entity_name == entity && err.phase == phase),
+                "expected {phase:?} error for {entity}: {errors:?}"
+            );
+        }
+        assert!(
+            !errors.iter().any(|err| err.entity_name == "Healthy"),
+            "healthy entity should not fail: {errors:?}"
+        );
+
+        let world = app.world_mut();
+        let positions = world
+            .query::<(&Name, &Transform)>()
+            .iter(world)
+            .map(|(name, transform)| (name.as_str().to_owned(), transform.translation))
+            .collect::<HashMap<_, _>>();
+        assert!(
+            positions["Healthy"].abs_diff_eq(Vec3::new(20.0, 20.0, 0.0), 1e-4),
+            "healthy={:?}",
+            positions["Healthy"]
+        );
+    }
 }

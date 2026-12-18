@@ -46,14 +46,18 @@
 
 - The standalone Rhai library loads and runs bounded script instances with
   start, update, collision, and trigger hooks, local transform and self-health
-  bindings, buffered logs, and typed errors. The runtime attaches scripts from
-  scene entities, dispatches contact hooks at 120 Hz on entry, and runs
-  `on_update` once per frame. The Inspector can add, edit, and remove
-  Script paths and SpriteAnimation clips, FPS, and looping with undo/redo.
+  bindings, buffered logs, and typed errors. The runtime attaches both `.rhai`
+  scripts and `.vscript.ron` visual script graphs from scene entities (natively,
+  on Android, and on `wasm32`), compiling visual graphs via `compile_rhai()`
+  into the same sandboxed `ScriptInstance` with full error isolation. Contact
+  hooks dispatch at 120 Hz on entry and `on_update` runs once per frame. The
+  [Visual Scripted Demo](assets/scenes/visual_scripted.ron) demonstrates direct
+  `.vscript.ron` execution. The Inspector can add, edit, and remove Script
+  paths and SpriteAnimation clips, FPS, and looping with undo/redo.
 - The Visual Script tab authors `.vscript.ron` graphs with typed connections,
-  undoable edits, live validation, and a read-only Rhai preview. Export
-  compiled `.rhai` source and attach it through the existing Script component
-  for Play mode; scenes do not load graph files directly.
+  undoable edits, live validation, a read-only Rhai preview, and optional `.rhai`
+  export. Saved `.vscript.ron` graphs can also be attached directly through the
+  Script component for runtime execution and export.
 
 ## Export (P5)
 

@@ -18,6 +18,23 @@ checks for the result on each platform.
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 | `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
 
+## Visual script runtime and export coverage
+
+Local visual script verification on Ubuntu 22.04.5 LTS (Rust 1.100.0):
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 172 passed, 0 failed: 18 assets, 29 core, 45 editor, 20 export, 34 runtime, 26 scripting. |
+| `cargo check -p nova_runtime --target wasm32-unknown-unknown --locked` | Exit 0. |
+| `RUST_LOG=info cargo run --locked -p nova_runtime -- --headless --ticks 3 assets/scenes/visual_scripted.ron` | Exit 0; logged `[script Runner (visual_scripted.vscript.ron)] visual script started`. |
+| `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
+
+- `nova_core` tests verify `.vscript.ron` path acceptance (including case-insensitive suffixes and subdirectories), backward compatibility with `.rhai`, and rejection of bare `.vscript.ron`, parent-traversing, absolute, backslash, colon, and NUL paths.
+- `nova_runtime` unit and headless integration tests verify that `assets/scenes/visual_scripted.ron` loads `visual_scripted.vscript.ron`, compiles it via `compile_rhai()`, runs `on_start` and `on_update(dt)` to move and rotate `Runner`, and isolates missing, malformed, or cyclic `.vscript.ron` graphs without stopping healthy entities.
+- `nova_export` integration tests verify that a scene referencing a `.vscript.ron` graph exports cleanly across desktop (including headless execution of the relocated bundle), Android (copied into `src/main/assets/`), and WebAssembly (embedded in `web_content.rs` and copied into `scenes/`), and that missing, malformed, cyclic, oversized, or `.vscript.ron` entry-scene paths are rejected before packaging.
+
 ## Combat coverage
 
 Local combat verification on Ubuntu 22.04.5 LTS (Rust 1.100.0):
