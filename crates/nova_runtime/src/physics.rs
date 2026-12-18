@@ -140,8 +140,10 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
                     Collider::Box { .. } => {
                         face_crossing(distance, approach, half.dot(normal.abs()))
                             .filter(|&time| {
-                                (start + delta * time).dot(tangent).abs()
-                                    < edge_half + half.dot(tangent)
+                                let offset = (start + delta * time).dot(tangent);
+                                let limit = edge_half + half.dot(tangent);
+                                offset.abs() < limit
+                                    || (offset.abs() == limit && delta.dot(tangent) * offset < 0.0)
                             })
                             .map(|time| (time, normal))
                     }
@@ -436,6 +438,29 @@ mod tests {
         )
         .unwrap();
         map
+    }
+
+    #[test]
+    fn box_cannot_enter_at_the_corner_of_two_blocked_edges() {
+        let map = directional_tile(TilePassability {
+            north: false,
+            west: false,
+            ..TilePassability::default()
+        });
+        let mut body = Body {
+            position: Vec2::ZERO,
+            velocity: Vec2::new(2.0, -2.0),
+            dynamic: true,
+            collider: Some(Collider::Box { size: [2.0; 2] }),
+            is_trigger: false,
+        };
+        resolve_tiles(&mut body, &map, Vec2::new(-2.0, 2.0));
+        assert_eq!(body.position, Vec2::new(0.0, 1.0));
+        assert_eq!(body.velocity, Vec2::new(2.0, 0.0));
+
+        body.position = Vec2::new(0.0, 1.0);
+        resolve_tiles(&mut body, &map, Vec2::new(-2.0, 1.0));
+        assert_eq!(body.position, Vec2::new(0.0, 1.0));
     }
 
     #[test]
