@@ -207,6 +207,15 @@ impl ScriptInstance {
         transform: Transform2d,
         health: Option<HealthState>,
     ) -> Result<Self, ScriptError> {
+        Self::from_file_with_host_state(path, transform, health, RpgState::default())
+    }
+
+    pub fn from_file_with_host_state(
+        path: impl AsRef<Path>,
+        transform: Transform2d,
+        health: Option<HealthState>,
+        rpg_state: RpgState,
+    ) -> Result<Self, ScriptError> {
         let path = path.as_ref();
         let name = path.to_string_lossy();
         let io_error = |error: std::io::Error| {
@@ -234,7 +243,7 @@ impl ScriptInstance {
                 error.to_string(),
             )
         })?;
-        Self::from_source_with_health(name, source, transform, health)
+        Self::from_source_with_host_state(name, source, transform, health, rpg_state)
     }
 
     /// Compiles the script and runs its top-level statements once without calling hooks.
@@ -263,6 +272,16 @@ impl ScriptInstance {
         rpg_state: RpgState,
     ) -> Result<Self, ScriptError> {
         Self::initialize(name.into(), source, transform, None, rpg_state)
+    }
+
+    pub fn from_source_with_host_state(
+        name: impl Into<String>,
+        source: &str,
+        transform: Transform2d,
+        health: Option<HealthState>,
+        rpg_state: RpgState,
+    ) -> Result<Self, ScriptError> {
+        Self::initialize(name.into(), source, transform, health, rpg_state)
     }
 
     fn initialize(

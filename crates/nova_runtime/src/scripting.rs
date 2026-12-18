@@ -4,7 +4,11 @@ use crate::input::ActionFrame;
 use crate::Vitality;
 use bevy::prelude::*;
 use nova_core::{EntityId, HealthState, Scene, Script, Transform2D};
-use nova_scripting::{visual::VisualScriptGraph, LogLevel, ScriptCommand, ScriptInstance};
+#[cfg(nova_runtime_rpg)]
+use nova_scripting::RpgEventCommand;
+use nova_scripting::{
+    visual::RpgVisualScriptGraph, LogLevel, RpgState, ScriptCommand, ScriptInstance,
+};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, io::ErrorKind, path::Path};
@@ -52,6 +56,10 @@ pub struct GameScripts {
     bindings: Vec<ScriptBinding>,
     by_entity: HashMap<Entity, usize>,
     errors: Vec<ScriptRuntimeError>,
+    #[cfg(nova_runtime_rpg)]
+    rpg_state: RpgState,
+    #[cfg(nova_runtime_rpg)]
+    rpg_commands: Vec<(EntityId, RpgEventCommand)>,
 }
 
 impl GameScripts {
@@ -61,6 +69,10 @@ impl GameScripts {
             bindings: Vec::new(),
             by_entity: HashMap::new(),
             errors: Vec::new(),
+            #[cfg(nova_runtime_rpg)]
+            rpg_state: RpgState::default(),
+            #[cfg(nova_runtime_rpg)]
+            rpg_commands: Vec::new(),
         }
     }
 
@@ -75,8 +87,30 @@ impl GameScripts {
                 continue;
             };
             let health = entity.health.map(crate::initial_health);
-            match load_script(&self.script_root, &script.path, entity.transform, health) {
+            #[cfg(nova_runtime_rpg)]
+            let rpg_state = self.rpg_state.clone();
+            #[cfg(not(nova_runtime_rpg))]
+            let rpg_state = RpgState::default();
+            match load_script(
+                &self.script_root,
+                &script.path,
+                entity.transform,
+                health,
+                rpg_state,
+            ) {
                 Ok(instance) => {
+                    #[cfg(nova_runtime_rpg)]
+                    let instance = {
+                        let mut instance = instance;
+                        self.rpg_state = instance.rpg_state().clone();
+                        self.rpg_commands.extend(
+                            instance
+                                .drain_rpg_commands()
+                                .into_iter()
+                                .map(|command| (entity.id(), command)),
+                        );
+                        instance
+                    };
                     self.by_entity
                         .insert(entities[&entity.id()], self.bindings.len());
                     self.bindings.push(ScriptBinding {
@@ -109,7 +143,15 @@ impl GameScripts {
         health: &mut Query<&mut Vitality>,
     ) {
         for binding in &mut self.bindings {
-            run_hook(binding, Hook::Start, transforms, health, &mut self.errors);
+            run_hook(
+                binding,
+                Hook::Start,
+                transforms,
+                health,
+                &mut self.errors,
+                #[cfg(nova_runtime_rpg)]
+                (&mut self.rpg_state, &mut self.rpg_commands),
+            );
         }
     }
 
@@ -127,6 +169,8 @@ impl GameScripts {
                 transforms,
                 health,
                 &mut self.errors,
+                #[cfg(nova_runtime_rpg)]
+                (&mut self.rpg_state, &mut self.rpg_commands),
             );
         }
     }
@@ -149,6 +193,8 @@ impl GameScripts {
                 transforms,
                 health,
                 &mut self.errors,
+                #[cfg(nova_runtime_rpg)]
+                (&mut self.rpg_state, &mut self.rpg_commands),
             );
         }
     }
@@ -170,6 +216,16 @@ impl GameScripts {
         };
         log_error(&err);
         self.errors.push(err);
+    }
+
+    #[cfg(nova_runtime_rpg)]
+    pub(super) fn sync_rpg_state(&mut self, state: RpgState) {
+        self.rpg_state = state;
+    }
+
+    #[cfg(nova_runtime_rpg)]
+    pub(super) fn drain_rpg_commands(&mut self) -> Vec<(EntityId, RpgEventCommand)> {
+        std::mem::take(&mut self.rpg_commands)
     }
 }
 
@@ -220,9 +276,14 @@ fn run_hook(
     transforms: &mut Query<&mut Transform>,
     health: &mut Query<&mut Vitality>,
     errors: &mut Vec<ScriptRuntimeError>,
+    #[cfg(nova_runtime_rpg)] rpg: (&mut RpgState, &mut Vec<(EntityId, RpgEventCommand)>),
 ) {
     if binding.failed {
         return;
+    }
+    #[cfg(nova_runtime_rpg)]
+    {
+        *binding.instance.rpg_state_mut() = rpg.0.clone();
     }
     if !matches!(hook, Hook::Start) {
         binding
@@ -261,6 +322,17 @@ fn run_hook(
         ),
     };
     flush_logs(binding);
+    #[cfg(nova_runtime_rpg)]
+    {
+        *rpg.0 = binding.instance.rpg_state().clone();
+        rpg.1.extend(
+            binding
+                .instance
+                .drain_rpg_commands()
+                .into_iter()
+                .map(|command| (binding.scene_entity_id, command)),
+        );
+    }
     if let (Some(next_health), Ok(mut target)) =
         (binding.instance.health(), health.get_mut(binding.entity))
     {
@@ -331,15 +403,28 @@ fn load_script(
     relative: &str,
     transform: Transform2D,
     health: Option<HealthState>,
+    rpg_state: RpgState,
 ) -> Result<ScriptInstance, String> {
     let path = resolve_script_path(root, relative)?;
-    if Script::is_visual_script_path(relative) {
-        let source =
-            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        return load_visual_script(&path.to_string_lossy(), &source, transform, health);
+    if !Script::is_visual_script_path(relative) {
+        return ScriptInstance::from_file_with_host_state(
+            path,
+            to_script_transform(transform),
+            health,
+            rpg_state,
+        )
+        .map_err(|error| error.to_string());
     }
-    ScriptInstance::from_file_with_health(path, to_script_transform(transform), health)
-        .map_err(|error| error.to_string())
+    let source =
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    compile_script(
+        &path.to_string_lossy(),
+        true,
+        &source,
+        transform,
+        health,
+        rpg_state,
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -348,6 +433,7 @@ fn load_script(
     relative: &str,
     transform: Transform2D,
     health: Option<HealthState>,
+    rpg_state: RpgState,
 ) -> Result<ScriptInstance, String> {
     if !Script::is_valid_path(relative) {
         return Err(format!(
@@ -357,31 +443,43 @@ fn load_script(
     let path = root.join(relative);
     let source = crate::web::script_source(&path)
         .ok_or_else(|| format!("could not find bundled script {}", path.display()))?;
-    if Script::is_visual_script_path(relative) {
-        return load_visual_script(&path.to_string_lossy(), source, transform, health);
-    }
-    ScriptInstance::from_source_with_health(
-        path.to_string_lossy(),
+    compile_script(
+        &path.to_string_lossy(),
+        Script::is_visual_script_path(relative),
         source,
-        to_script_transform(transform),
+        transform,
         health,
+        rpg_state,
     )
-    .map_err(|error| error.to_string())
 }
 
-fn load_visual_script(
+fn compile_script(
     name: &str,
+    visual: bool,
     source: &str,
     transform: Transform2D,
     health: Option<HealthState>,
+    rpg_state: RpgState,
 ) -> Result<ScriptInstance, String> {
-    let graph = VisualScriptGraph::from_ron(source)
-        .map_err(|error| format!("{name}: invalid visual script: {error}"))?;
-    let compiled = graph
-        .compile_rhai()
-        .map_err(|error| format!("{name}: could not compile visual script: {error}"))?;
-    ScriptInstance::from_source_with_health(name, &compiled, to_script_transform(transform), health)
-        .map_err(|error| error.to_string())
+    let compiled;
+    let source = if visual {
+        let graph = RpgVisualScriptGraph::from_ron_draft(source)
+            .map_err(|error| format!("{name}: invalid visual script: {error}"))?;
+        compiled = graph
+            .compile_rhai()
+            .map_err(|error| format!("{name}: could not compile visual script: {error}"))?;
+        &compiled
+    } else {
+        source
+    };
+    ScriptInstance::from_source_with_host_state(
+        name,
+        source,
+        to_script_transform(transform),
+        health,
+        rpg_state,
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

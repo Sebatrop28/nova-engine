@@ -2,15 +2,16 @@
 
 NOVA is a 2D game engine and visual editor built in Rust with Bevy, egui, RON, and Rhai. The visual editor (`nova_editor`) and the standalone game runtime (`nova_runtime`) are separate crates so exported games ship without editor or UI dependencies.
 
-## Features in v0.2.0-alpha
+## Features in v0.3.0-alpha
 
 - **Visual Editor (`nova_editor`)**: Dockable Hierarchy, Inspector, Scene Viewport, Asset Browser, Console, and Visual Script tabs with saved layout, 128-step undo/redo, and RON scene open/save. Use **File > Project Manager** to create or open a project, reopen recent projects, or switch with an unsaved-changes prompt. **View > Language** switches the editor UI between English (EN), Spanish (ES), Portuguese (PT), French (FR), and German (DE) and remembers your choice.
 - **Scenes & Assets (`nova_core`, `nova_assets`)**: Versioned v2 RON scenes with parent-child hierarchies, 2D transforms, sprites, cameras, 2D rigid bodies/colliders, sprite animations, audio sources, and `.meta.ron` asset sidecars with stable IDs.
 - **Standalone Runtime (`nova_runtime`)**: Play from the editor or run a project directly. The runtime reads `project.ron` from the current directory or from `--project DIR`, using the entry scene, asset root, and inline keyboard bindings unless overridden on the command line.
 - **Scripting & Input (`nova_scripting`, `nova_runtime`)**: Rhai and Visual Script run in a bounded in-process host, with lifecycle and contact hooks, transform and logging APIs, and remappable keyboard actions (`--input-map`). Both can play and stop sprite animations and audio, and set audio volume on the scripted entity.
 - **Export (`nova_export`)**: Validated, editor-free Linux and Windows bundles with launchers and automatic headless verification, plus Android Gradle project and WebAssembly bundle generation. All three export targets package a project's custom `asset_root` under `assets/` and preserve its `input_map`.
+- **RPG tools**: Paint ground, decoration, collision, and overhead layers using the core tilemap model. Edit RPG data in `database.ron` and add RPG commands from the Visual Script palette in any editor language. The native runtime draws tilemaps, handles tile collision, and runs RPG events for dialogue, choices, switches, variables, inventory, healing, map transfers, battles, and save slots.
 
-See the [test report](TEST_REPORT.md#dynamic-workflow-milestone-integration)
+See the [test report](TEST_REPORT.md#v030-alpha-rpg-integration)
 for verification coverage. The milestone run did not verify Android APK
 assembly or device/emulator startup, browser execution of the current
 WebAssembly bundle, audible playback, real-display or hardware GPU
@@ -20,13 +21,13 @@ rendering, or the editor and its translations by manual visual review.
 
 ### Download a release
 
-**v0.2.0-alpha is an alpha prerelease, not a stable release.** For other
+**v0.3.0-alpha is an alpha prerelease, not a stable release.** For other
 versions and release notes, see [GitHub Releases](https://github.com/Sebatrop28/nova-engine/releases).
 
 | Platform | Standalone download | Checksum |
 | --- | --- | --- |
-| Windows x86-64 | [ZIP](https://github.com/Sebatrop28/nova-engine/releases/download/v0.2.0-alpha/nova-v0.2.0-alpha-windows-x86_64.zip) | [SHA-256](https://github.com/Sebatrop28/nova-engine/releases/download/v0.2.0-alpha/nova-v0.2.0-alpha-windows-x86_64.zip.sha256) |
-| Linux x86-64 | [tar.gz](https://github.com/Sebatrop28/nova-engine/releases/download/v0.2.0-alpha/nova-v0.2.0-alpha-linux-x86_64.tar.gz) | [SHA-256](https://github.com/Sebatrop28/nova-engine/releases/download/v0.2.0-alpha/nova-v0.2.0-alpha-linux-x86_64.tar.gz.sha256) |
+| Windows x86-64 | [ZIP](https://github.com/Sebatrop28/nova-engine/releases/download/v0.3.0-alpha/nova-v0.3.0-alpha-windows-x86_64.zip) | [SHA-256](https://github.com/Sebatrop28/nova-engine/releases/download/v0.3.0-alpha/nova-v0.3.0-alpha-windows-x86_64.zip.sha256) |
+| Linux x86-64 | [tar.gz](https://github.com/Sebatrop28/nova-engine/releases/download/v0.3.0-alpha/nova-v0.3.0-alpha-linux-x86_64.tar.gz) | [SHA-256](https://github.com/Sebatrop28/nova-engine/releases/download/v0.3.0-alpha/nova-v0.3.0-alpha-linux-x86_64.tar.gz.sha256) |
 
 Extract the archive and launch `nova_editor.exe` (Windows) or `./nova_editor`
 (Linux) from the extracted directory. Keep the bundled `nova_runtime` and

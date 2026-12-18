@@ -1,5 +1,15 @@
 # NOVA project status
 
+## v0.3.0-alpha (prerelease)
+
+The RPG integration connects the editor's map and database panels, localized
+Visual Script nodes, and the runtime's tilemaps and RPG systems. Native games
+support map transfers and filesystem saves; browser exports do not.
+See the [integration checks](TEST_REPORT.md#v030-alpha-rpg-integration).
+
+The standalone Windows and Linux bundles are for an alpha prerelease only;
+a public stable release requires owner approval.
+
 ## v0.1.0-alpha (prerelease)
 
 The [first alpha](CHANGELOG.md#v010-alpha--2026-12-18-prerelease) covers the

@@ -10,7 +10,7 @@ pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{is_legacy_texture_path, AssetId, AssetKind, AssetRegistry};
 use nova_core::{InputMap, Scene, Script};
-use nova_scripting::visual::VisualScriptGraph;
+use nova_scripting::visual::RpgVisualScriptGraph;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -158,6 +158,26 @@ impl ValidatedProject {
         files.collect(root, Path::new(SCENES))?;
         if metadata_if_present(&root.join(SCRIPTS))?.is_some() {
             files.collect(root, Path::new(SCRIPTS))?;
+        }
+        for name in [nova_core::DATABASE_FILE_NAME, "tilemap.ron"] {
+            let path = root.join(name);
+            if let Some(metadata) = metadata_if_present(&path)? {
+                if !metadata.is_file() {
+                    return Err(ExportError(format!(
+                        "{}: expected a regular file",
+                        path.display()
+                    )));
+                }
+                if name == nova_core::DATABASE_FILE_NAME {
+                    at(&path, nova_core::RpgDatabase::load(&path))?;
+                } else {
+                    at(
+                        &path,
+                        nova_core::Tilemap::from_ron(&at(&path, fs::read_to_string(&path))?),
+                    )?;
+                }
+                files.files.push(PathBuf::from(name));
+            }
         }
         require_file(&entry, "entry scene")?;
         let asset_root = match &project.asset_root {
@@ -367,6 +387,32 @@ fn validate_scene(
 ) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
     let directory = path.parent().expect("scene has a parent");
+    for set in scene.tilemap.iter().flat_map(|map| &map.tilesets) {
+        let context = format!("scene {}, tileset {}", path.display(), set.id);
+        if let Some(id) = &set.asset_id {
+            validate_imported_asset(
+                registry,
+                assets,
+                packaged,
+                id,
+                AssetKind::Texture2d,
+                &context,
+            )?;
+        } else if let Some(relative) = &set.asset_path {
+            if !is_legacy_texture_path(relative)
+                || (packaged.is_some() && relative.contains(['\\', ':']))
+            {
+                return Err(ExportError(format!(
+                    "{context}: invalid texture path {relative:?}"
+                )));
+            }
+            let texture = directory.join(relative);
+            require_file(&texture, &context)?;
+            if let Some(paths) = packaged {
+                paths.require_exact_path(&texture, &context)?;
+            }
+        }
+    }
     for entity in scene.entities() {
         if let Some(script) = &entity.script {
             let context = format!("scene {}, script on entity {}", path.display(), entity.id());
@@ -377,7 +423,7 @@ fn validate_scene(
             }
             if Script::is_visual_script_path(&script.path) {
                 let source = at(&script_path, fs::read_to_string(&script_path))?;
-                let graph = VisualScriptGraph::from_ron(&source).map_err(|error| {
+                let graph = RpgVisualScriptGraph::from_ron_draft(&source).map_err(|error| {
                     ExportError(format!(
                         "{context}: invalid visual script {}: {error}",
                         script_path.display()

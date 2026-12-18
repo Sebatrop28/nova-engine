@@ -7,7 +7,7 @@ use egui::{
 use nova_editor::i18n::{tr, Locale, TextKey};
 use nova_scripting::visual::{
     Comparison, GraphCompileError, GraphError, NodeId, NodeKind, PortRef, PortSpec, PortType,
-    VisualScriptGraph,
+    RpgNodeKind, RpgVisualScriptGraph,
 };
 
 use crate::{handle_shortcuts, history_menu, visual_script_document::GraphDocument};
@@ -20,14 +20,14 @@ const PORT_HEIGHT: f32 = 21.0;
 pub(crate) struct VisualScriptEditor {
     document: GraphDocument,
     selection: Option<usize>,
-    parameters: Option<(usize, NodeKind)>,
+    parameters: Option<(usize, RpgNodeKind)>,
     output: Option<(PortRef, PortType)>,
     drag: Option<(NodeId, [f32; 2])>,
     drag_focus_requested: bool,
     pan: Vec2,
     feedback: Option<String>,
     dialog: Option<GraphDialog>,
-    preview: Option<(VisualScriptGraph, Result<String, PreviewError>)>,
+    preview: Option<(RpgVisualScriptGraph, Result<String, PreviewError>)>,
 }
 
 enum GraphDialog {
@@ -250,21 +250,23 @@ impl VisualScriptEditor {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{} #{id}", node_name(&original, locale)));
             match draft {
-                NodeKind::Number(value) => {
+                RpgNodeKind::Base(NodeKind::Number(value)) => {
                     ui.label(t(TextKey::Value));
                     ui.add(egui::DragValue::new(value).speed(0.1));
                 }
-                NodeKind::GetAxis { negative, positive } => {
+                RpgNodeKind::Base(NodeKind::GetAxis { negative, positive }) => {
                     ui.label(t(TextKey::Negative));
                     ui.add(egui::TextEdit::singleline(negative).desired_width(75.0));
                     ui.label(t(TextKey::Positive));
                     ui.add(egui::TextEdit::singleline(positive).desired_width(75.0));
                 }
-                NodeKind::IsActionPressed { action } | NodeKind::IsActionJustPressed { action } => {
+                RpgNodeKind::Base(
+                    NodeKind::IsActionPressed { action } | NodeKind::IsActionJustPressed { action },
+                ) => {
                     ui.label(t(TextKey::Action));
                     ui.add(egui::TextEdit::singleline(action).desired_width(130.0));
                 }
-                NodeKind::Compare(value) => {
+                RpgNodeKind::Base(NodeKind::Compare(value)) => {
                     egui::ComboBox::from_id_salt("comparison")
                         .selected_text(comparison_label(*value))
                         .show_ui(ui, |ui| {
@@ -280,9 +282,43 @@ impl VisualScriptEditor {
                             }
                         });
                 }
-                NodeKind::Log { message } => {
+                RpgNodeKind::Base(NodeKind::Log { message }) => {
                     ui.label(t(TextKey::Message));
                     ui.add(egui::TextEdit::singleline(message).desired_width(170.0));
+                }
+                RpgNodeKind::Bool(value) => {
+                    ui.checkbox(value, t(TextKey::Value));
+                }
+                RpgNodeKind::ShowDialogue { speaker, text } => {
+                    ui.label(t(TextKey::DbSpeaker));
+                    ui.text_edit_singleline(speaker);
+                    ui.label(t(TextKey::Message));
+                    ui.text_edit_singleline(text);
+                }
+                RpgNodeKind::ShowChoices { prompt, choices } => {
+                    ui.label(t(TextKey::Message));
+                    ui.text_edit_singleline(prompt);
+                    for choice in choices.iter_mut() {
+                        ui.label(t(TextKey::DbChoiceText));
+                        ui.text_edit_singleline(choice);
+                    }
+                    if ui.button(t(TextKey::DbAddChoice)).clicked() {
+                        choices.push(String::new());
+                    }
+                    if choices.len() > 1 && ui.button(t(TextKey::Remove)).clicked() {
+                        choices.pop();
+                    }
+                }
+                RpgNodeKind::SetSwitch { name }
+                | RpgNodeKind::GetSwitch { name }
+                | RpgNodeKind::SetVar { name }
+                | RpgNodeKind::GetVar { name }
+                | RpgNodeKind::GiveItem { item_id: name }
+                | RpgNodeKind::RemoveItem { item_id: name }
+                | RpgNodeKind::TransferMap { scene_path: name }
+                | RpgNodeKind::StartBattle { troop_id: name } => {
+                    ui.label(t(TextKey::Value));
+                    ui.text_edit_singleline(name);
                 }
                 _ => return,
             }
@@ -357,7 +393,7 @@ impl VisualScriptEditor {
         }
     }
 
-    fn canvas(&mut self, ui: &mut Ui, add: Option<NodeKind>, locale: Locale) {
+    fn canvas(&mut self, ui: &mut Ui, add: Option<RpgNodeKind>, locale: Locale) {
         let t = |key| tr(locale, key);
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size().max(Vec2::ZERO), Sense::click_and_drag());
@@ -792,7 +828,7 @@ fn port_color(ty: PortType) -> Color32 {
     }
 }
 
-fn palette() -> [NodeKind; 14] {
+fn palette() -> impl Iterator<Item = RpgNodeKind> {
     [
         NodeKind::OnStart,
         NodeKind::OnUpdate,
@@ -818,9 +854,71 @@ fn palette() -> [NodeKind; 14] {
             message: "Hello from NOVA".into(),
         },
     ]
+    .into_iter()
+    .map(RpgNodeKind::from)
+    .chain([
+        RpgNodeKind::Bool(false),
+        RpgNodeKind::ShowDialogue {
+            speaker: String::new(),
+            text: "Hello!".into(),
+        },
+        RpgNodeKind::ShowChoices {
+            prompt: String::new(),
+            choices: vec!["OK".into()],
+        },
+        RpgNodeKind::SetSwitch {
+            name: "switch".into(),
+        },
+        RpgNodeKind::GetSwitch {
+            name: "switch".into(),
+        },
+        RpgNodeKind::SetVar {
+            name: "variable".into(),
+        },
+        RpgNodeKind::GetVar {
+            name: "variable".into(),
+        },
+        RpgNodeKind::GiveItem {
+            item_id: "1".into(),
+        },
+        RpgNodeKind::RemoveItem {
+            item_id: "1".into(),
+        },
+        RpgNodeKind::HealParty,
+        RpgNodeKind::TransferMap {
+            scene_path: "map.ron".into(),
+        },
+        RpgNodeKind::StartBattle {
+            troop_id: "1".into(),
+        },
+        RpgNodeKind::SaveGame,
+        RpgNodeKind::LoadGame,
+    ])
 }
 
-fn node_name(kind: &NodeKind, locale: Locale) -> &'static str {
+fn node_name(kind: &RpgNodeKind, locale: Locale) -> &'static str {
+    use RpgNodeKind::*;
+    let key = match kind {
+        Base(kind) => return base_node_name(kind, locale),
+        Bool(_) => TextKey::NodeBool,
+        ShowDialogue { .. } => TextKey::NodeShowDialogue,
+        ShowChoices { .. } => TextKey::NodeShowChoices,
+        SetSwitch { .. } => TextKey::NodeSetSwitch,
+        GetSwitch { .. } => TextKey::NodeGetSwitch,
+        SetVar { .. } => TextKey::NodeSetVar,
+        GetVar { .. } => TextKey::NodeGetVar,
+        GiveItem { .. } => TextKey::NodeGiveItem,
+        RemoveItem { .. } => TextKey::NodeRemoveItem,
+        HealParty => TextKey::NodeHealParty,
+        TransferMap { .. } => TextKey::NodeTransferMap,
+        StartBattle { .. } => TextKey::NodeStartBattle,
+        SaveGame => TextKey::NodeSaveGame,
+        LoadGame => TextKey::NodeLoadGame,
+    };
+    tr(locale, key)
+}
+
+fn base_node_name(kind: &NodeKind, locale: Locale) -> &'static str {
     tr(
         locale,
         match kind {

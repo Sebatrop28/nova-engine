@@ -87,6 +87,13 @@ impl Document {
         &self.scene
     }
 
+    pub(crate) fn replace_tilemap(
+        &mut self,
+        map: Option<nova_core::Tilemap>,
+    ) -> Option<nova_core::Tilemap> {
+        std::mem::replace(&mut self.scene.tilemap, map)
+    }
+
     pub(crate) fn dirty(&self) -> bool {
         self.scene != self.saved
     }
@@ -263,14 +270,22 @@ impl Document {
     }
 
     fn play_snapshot(&self) -> Result<NamedTempFile, String> {
-        let needs_scene_dir = self.scene.entities().iter().any(|entity| {
-            entity.script.is_some()
-                || entity
-                    .sprite
-                    .as_ref()
-                    .is_some_and(|sprite| sprite.asset_id.is_none() && sprite.asset_path.is_some())
-        });
         let dir = self.scene_dir();
+        let game_root = self.project_root().unwrap_or_else(|| dir.clone());
+        let needs_scene_dir = game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
+            || game_root.join("tilemap.ron").is_file()
+            || self
+                .scene
+                .tilemap
+                .iter()
+                .flat_map(|map| &map.tilesets)
+                .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
+            || self.scene.entities().iter().any(|entity| {
+                entity.script.is_some()
+                    || entity.sprite.as_ref().is_some_and(|sprite| {
+                        sprite.asset_id.is_none() && sprite.asset_path.is_some()
+                    })
+            });
         self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
             .map_err(|error| {
                 if needs_scene_dir {

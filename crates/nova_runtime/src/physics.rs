@@ -1,5 +1,5 @@
 use bevy::math::Vec2;
-use nova_core::Collider;
+use nova_core::{Collider, TileDirection, Tilemap};
 use std::collections::BTreeMap;
 
 pub const TICKS_PER_SECOND: f64 = 120.0;
@@ -23,11 +23,20 @@ pub struct Contact {
     pub is_trigger: bool,
 }
 
+#[cfg(test)]
 pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
+    step_with_tilemap(bodies, None)
+}
+
+pub fn step_with_tilemap(bodies: &mut [Body], map: Option<&Tilemap>) -> Vec<Contact> {
     let mut contacts = BTreeMap::new();
     for body in bodies.iter_mut().filter(|body| body.dynamic) {
+        let previous_position = body.position;
         body.velocity.y += GRAVITY * DT;
         body.position += body.velocity * DT;
+        if let Some(map) = map {
+            resolve_tiles(body, map, previous_position);
+        }
     }
     if bodies.iter().any(|body| body.is_trigger) {
         for (i, b) in bodies.iter().enumerate() {
@@ -72,6 +81,85 @@ pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
         }
     }
     contacts.into_values().collect()
+}
+
+fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
+    if body.is_trigger {
+        return;
+    }
+    let Some(collider) = body.collider else {
+        return;
+    };
+    let tile = Vec2::new(map.tile_size[0] as f32, map.tile_size[1] as f32);
+    let half = match collider {
+        Collider::Box { size } => Vec2::from_array(size) * 0.5,
+        Collider::Circle { radius } => Vec2::splat(radius),
+    };
+    let grid = body.position * Vec2::new(1.0, -1.0);
+    let min = ((grid - half) / tile).floor().max(Vec2::ZERO).as_uvec2();
+    let max = ((grid + half) / tile)
+        .floor()
+        .min(Vec2::new(map.width as f32, map.height as f32) - Vec2::ONE);
+    if max.min_element() < 0.0 {
+        return;
+    }
+    let max = max.as_uvec2();
+    for y in min.y..=max.y {
+        for x in min.x..=max.x {
+            let center = super::tiles::center(map, x, y);
+            let mut wall = Body {
+                position: center,
+                velocity: Vec2::ZERO,
+                dynamic: false,
+                collider: Some(Collider::Box {
+                    size: tile.to_array(),
+                }),
+                is_trigger: false,
+            };
+            if map.is_solid(x, y) {
+                resolve(&mut wall, body);
+                continue;
+            }
+            let delta = body.position - previous;
+            for (direction, normal, distance, movement) in [
+                (
+                    TileDirection::North,
+                    Vec2::Y,
+                    previous.y - center.y - tile.y * 0.5,
+                    -delta.y,
+                ),
+                (
+                    TileDirection::South,
+                    Vec2::NEG_Y,
+                    center.y - previous.y - tile.y * 0.5,
+                    delta.y,
+                ),
+                (
+                    TileDirection::West,
+                    Vec2::NEG_X,
+                    center.x - previous.x - tile.x * 0.5,
+                    delta.x,
+                ),
+                (
+                    TileDirection::East,
+                    Vec2::X,
+                    previous.x - center.x - tile.x * 0.5,
+                    -delta.x,
+                ),
+            ] {
+                let extent = half.dot(normal.abs());
+                if movement > 0.0
+                    && distance >= extent
+                    && distance - movement < extent
+                    && !map.is_passable(x, y, direction)
+                    && body_contact(&wall, body).is_some()
+                {
+                    body.position += normal * (extent - distance + movement);
+                    body.velocity -= normal * body.velocity.dot(normal).min(0.0);
+                }
+            }
+        }
+    }
 }
 
 fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
@@ -190,6 +278,75 @@ mod tests {
         assert_eq!(bodies[1].position.x, 2.0);
         assert!(bodies[0].velocity.abs_diff_eq(Vec2::new(0.0, -6.0), 1e-6));
         assert_eq!(bodies[1].velocity, bodies[0].velocity);
+    }
+
+    #[test]
+    fn hidden_solid_tiles_and_directional_edges_block_dynamic_bodies() {
+        use nova_core::{TileCell, TileFlags, TilePassability, Tileset};
+        let mut map = Tilemap::new([16, 8], 2, 2);
+        map.tilesets.push(Tileset {
+            id: 4,
+            name: "Walls".into(),
+            asset_id: None,
+            asset_path: None,
+            tile_size: [16, 8],
+            columns: 2,
+            rows: 1,
+            flags: [
+                (
+                    0,
+                    TileFlags {
+                        solid: true,
+                        ..TileFlags::default()
+                    },
+                ),
+                (
+                    1,
+                    TileFlags {
+                        passability: TilePassability {
+                            north: false,
+                            ..TilePassability::default()
+                        },
+                        ..TileFlags::default()
+                    },
+                ),
+            ]
+            .into(),
+        });
+        map.layers[2].visible = false;
+        map.set(
+            2,
+            0,
+            1,
+            TileCell {
+                tileset_id: 4,
+                tile_id: 0,
+            },
+        )
+        .unwrap();
+        map.set(
+            2,
+            1,
+            1,
+            TileCell {
+                tileset_id: 4,
+                tile_id: 1,
+            },
+        )
+        .unwrap();
+        let mut bodies = [8.0, 24.0].map(|x| Body {
+            position: Vec2::new(x, -6.0),
+            velocity: Vec2::new(0.0, -120.0),
+            dynamic: true,
+            collider: Some(Collider::Box { size: [2.0; 2] }),
+            is_trigger: false,
+        });
+        for _ in 0..10 {
+            step_with_tilemap(&mut bodies, Some(&map));
+        }
+        assert!(bodies
+            .iter()
+            .all(|body| body.position.y == -7.0 && body.velocity.y == 0.0));
     }
 
     #[test]

@@ -5,10 +5,13 @@ use std::{
 };
 
 use egui::Ui;
+use nova_core::{
+    Actor, Class, DialogueChoice, DialogueNode, DialogueTree, Enemy, Item, ItemEffect, Quest,
+    QuestObjective, QuestReward, RpgDatabase, Skill, Stats, SwitchDef, TargetScope, VariableDef,
+};
 use nova_editor::i18n::{tr, Locale, TextKey};
-use serde::{Deserialize, Serialize};
 
-pub(crate) const DATABASE_FILENAME: &str = "database.ron";
+pub(crate) use nova_core::DATABASE_FILE_NAME as DATABASE_FILENAME;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) enum DatabaseSection {
@@ -49,253 +52,62 @@ impl DatabaseSection {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct ActorEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) class_id: u32,
-    pub(crate) level: u32,
-    pub(crate) max_hp: u32,
-    pub(crate) max_mp: u32,
-    pub(crate) attack: u32,
-    pub(crate) defense: u32,
-    pub(crate) speed: u32,
-    pub(crate) sprite_path: String,
-    pub(crate) notes: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct ClassEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) hp_growth: u32,
-    pub(crate) mp_growth: u32,
-    pub(crate) attack_growth: u32,
-    pub(crate) defense_growth: u32,
-    pub(crate) speed_growth: u32,
-    pub(crate) description: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct SkillEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) mp_cost: u32,
-    pub(crate) power: i32,
-    pub(crate) element: String,
-    pub(crate) target_scope: String,
-    pub(crate) description: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct ItemEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) category: String,
-    pub(crate) price: u32,
-    pub(crate) consumable: bool,
-    pub(crate) effect_value: i32,
-    pub(crate) description: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct EnemyEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) max_hp: u32,
-    pub(crate) attack: u32,
-    pub(crate) defense: u32,
-    pub(crate) exp_reward: u32,
-    pub(crate) gold_reward: u32,
-    pub(crate) sprite_path: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct QuestEntry {
-    pub(crate) id: u32,
-    pub(crate) title: String,
-    pub(crate) giver: String,
-    pub(crate) objective: String,
-    pub(crate) reward_gold: u32,
-    pub(crate) reward_exp: u32,
-    pub(crate) required_switch: Option<u32>,
-    pub(crate) description: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct SwitchEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) initial_value: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct VariableEntry {
-    pub(crate) id: u32,
-    pub(crate) name: String,
-    pub(crate) initial_value: i64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct DialogueChoice {
-    pub(crate) text: String,
-    pub(crate) next_dialogue_id: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct DialogueEntry {
-    pub(crate) id: u32,
-    pub(crate) speaker: String,
-    pub(crate) lines: Vec<String>,
-    pub(crate) choices: Vec<DialogueChoice>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct RpgDatabase {
-    pub(crate) actors: Vec<ActorEntry>,
-    pub(crate) classes: Vec<ClassEntry>,
-    pub(crate) skills: Vec<SkillEntry>,
-    pub(crate) items: Vec<ItemEntry>,
-    pub(crate) enemies: Vec<EnemyEntry>,
-    pub(crate) quests: Vec<QuestEntry>,
-    pub(crate) switches: Vec<SwitchEntry>,
-    pub(crate) variables: Vec<VariableEntry>,
-    pub(crate) dialogues: Vec<DialogueEntry>,
-}
-
-#[derive(Deserialize, Serialize)]
-enum SavedDatabase {
-    V1(RpgDatabase),
-}
-
 fn next_id(ids: impl Iterator<Item = u32>) -> u32 {
     ids.max().unwrap_or(0).saturating_add(1)
 }
 
-impl RpgDatabase {
-    pub(crate) fn starter() -> Self {
-        Self {
-            actors: vec![ActorEntry {
-                id: 1,
-                name: "Hero".into(),
-                class_id: 1,
-                level: 1,
-                max_hp: 100,
-                max_mp: 30,
-                attack: 14,
-                defense: 10,
-                speed: 12,
-                sprite_path: "sprites/hero.png".into(),
-                notes: String::new(),
-            }],
-            classes: vec![ClassEntry {
-                id: 1,
-                name: "Warrior".into(),
-                hp_growth: 18,
-                mp_growth: 4,
-                attack_growth: 4,
-                defense_growth: 3,
-                speed_growth: 2,
-                description: "Balanced melee fighter.".into(),
-            }],
-            skills: vec![SkillEntry {
-                id: 1,
-                name: "Power Slash".into(),
-                mp_cost: 6,
-                power: 28,
-                element: "Physical".into(),
-                target_scope: "SingleEnemy".into(),
-                description: "A heavy strike against one enemy.".into(),
-            }],
-            items: vec![ItemEntry {
-                id: 1,
-                name: "Potion".into(),
-                category: "Recovery".into(),
-                price: 50,
-                consumable: true,
-                effect_value: 50,
-                description: "Restores 50 HP.".into(),
-            }],
-            enemies: vec![EnemyEntry {
-                id: 1,
-                name: "Slime".into(),
-                max_hp: 35,
-                attack: 8,
-                defense: 4,
-                exp_reward: 12,
-                gold_reward: 10,
-                sprite_path: "sprites/slime.png".into(),
-            }],
-            quests: vec![QuestEntry {
-                id: 1,
-                title: "Clear the Meadow".into(),
-                giver: "Village Elder".into(),
-                objective: "Defeat 3 Slimes".into(),
-                reward_gold: 100,
-                reward_exp: 50,
-                required_switch: None,
-                description: "Help the village by clearing slimes near the gate.".into(),
-            }],
-            switches: vec![SwitchEntry {
-                id: 1,
-                name: "IntroCompleted".into(),
-                initial_value: false,
-            }],
-            variables: vec![VariableEntry {
-                id: 1,
-                name: "Gold".into(),
-                initial_value: 100,
-            }],
-            dialogues: vec![DialogueEntry {
-                id: 1,
-                speaker: "Village Elder".into(),
-                lines: vec![
-                    "Welcome to NOVA, adventurer!".into(),
-                    "Will you help us clear the meadow?".into(),
-                ],
-                choices: vec![
-                    DialogueChoice {
-                        text: "Yes, I will help.".into(),
-                        next_dialogue_id: None,
-                    },
-                    DialogueChoice {
-                        text: "Maybe later.".into(),
-                        next_dialogue_id: None,
-                    },
-                ],
-            }],
-        }
-    }
+pub(crate) trait DatabaseEdits {
+    fn add_actor(&mut self) -> usize;
+    fn add_class(&mut self) -> usize;
+    fn add_skill(&mut self) -> usize;
+    fn add_item(&mut self) -> usize;
+    fn add_enemy(&mut self) -> usize;
+    fn add_quest(&mut self) -> usize;
+    fn add_switch(&mut self) -> usize;
+    fn add_variable(&mut self) -> usize;
+    fn add_dialogue(&mut self) -> usize;
+    fn remove_class(&mut self, idx: usize);
+    fn remove_switch(&mut self, idx: usize);
+}
 
-    pub(crate) fn add_actor(&mut self) -> usize {
+impl DatabaseEdits for RpgDatabase {
+    fn add_actor(&mut self) -> usize {
         let id = next_id(self.actors.iter().map(|entry| entry.id));
-        self.actors.push(ActorEntry {
+        self.actors.push(Actor {
             id,
             name: format!("Actor {id}"),
-            class_id: self.classes.first().map_or(1, |c| c.id),
-            level: 1,
-            max_hp: 100,
-            max_mp: 20,
-            attack: 10,
-            defense: 8,
-            speed: 10,
-            sprite_path: String::new(),
-            notes: String::new(),
+            class_id: self.classes.first().map_or(0, |c| c.id),
+            starting_level: 1,
+            stats: Stats {
+                max_hp: 100,
+                max_mp: 20,
+                attack: 10,
+                defense: 8,
+                agility: 10,
+                ..Stats::default()
+            },
+            starting_equipment: Vec::new(),
+            starting_skills: Vec::new(),
+            portrait: None,
+            sprite: None,
         });
         self.actors.len() - 1
     }
 
-    pub(crate) fn add_class(&mut self) -> usize {
+    fn add_class(&mut self) -> usize {
         let id = next_id(self.classes.iter().map(|entry| entry.id));
-        self.classes.push(ClassEntry {
+        self.classes.push(Class {
             id,
             name: format!("Class {id}"),
-            hp_growth: 12,
-            mp_growth: 6,
-            attack_growth: 3,
-            defense_growth: 3,
-            speed_growth: 3,
-            description: String::new(),
+            stat_growth: Stats {
+                max_hp: 12,
+                max_mp: 6,
+                attack: 3,
+                defense: 3,
+                agility: 3,
+                ..Stats::default()
+            },
+            learn_skills: Default::default(),
         });
         if self.classes.len() == 1 {
             for actor in &mut self.actors {
@@ -307,96 +119,100 @@ impl RpgDatabase {
         self.classes.len() - 1
     }
 
-    pub(crate) fn add_skill(&mut self) -> usize {
+    fn add_skill(&mut self) -> usize {
         let id = next_id(self.skills.iter().map(|entry| entry.id));
-        self.skills.push(SkillEntry {
+        self.skills.push(Skill {
             id,
             name: format!("Skill {id}"),
             mp_cost: 5,
-            power: 20,
-            element: "Physical".into(),
-            target_scope: "SingleEnemy".into(),
-            description: String::new(),
+            tp_cost: 0,
+            target: TargetScope::OneEnemy,
+            formula: "20".into(),
+            animation: None,
         });
         self.skills.len() - 1
     }
 
-    pub(crate) fn add_item(&mut self) -> usize {
+    fn add_item(&mut self) -> usize {
         let id = next_id(self.items.iter().map(|entry| entry.id));
-        self.items.push(ItemEntry {
+        self.items.push(Item {
             id,
             name: format!("Item {id}"),
-            category: "Consumable".into(),
             price: 25,
             consumable: true,
-            effect_value: 25,
-            description: String::new(),
+            effect: Some(ItemEffect::RestoreHp(25)),
         });
         self.items.len() - 1
     }
 
-    pub(crate) fn add_enemy(&mut self) -> usize {
+    fn add_enemy(&mut self) -> usize {
         let id = next_id(self.enemies.iter().map(|entry| entry.id));
-        self.enemies.push(EnemyEntry {
+        self.enemies.push(Enemy {
             id,
             name: format!("Enemy {id}"),
-            max_hp: 40,
-            attack: 10,
-            defense: 5,
-            exp_reward: 15,
-            gold_reward: 12,
-            sprite_path: String::new(),
+            stats: Stats {
+                max_hp: 40,
+                attack: 10,
+                defense: 5,
+                ..Stats::default()
+            },
+            experience: 15,
+            gold: 12,
+            sprite: None,
+            skills: Vec::new(),
+            item_drops: Default::default(),
         });
         self.enemies.len() - 1
     }
 
-    pub(crate) fn add_quest(&mut self) -> usize {
+    fn add_quest(&mut self) -> usize {
         let id = next_id(self.quests.iter().map(|entry| entry.id));
-        self.quests.push(QuestEntry {
+        self.quests.push(Quest {
             id,
-            title: format!("Quest {id}"),
-            giver: String::new(),
-            objective: String::new(),
-            reward_gold: 50,
-            reward_exp: 25,
-            required_switch: None,
+            name: format!("Quest {id}"),
             description: String::new(),
+            objectives: Vec::new(),
+            reward: QuestReward {
+                gold: 50,
+                experience: 25,
+                ..QuestReward::default()
+            },
         });
         self.quests.len() - 1
     }
 
-    pub(crate) fn add_switch(&mut self) -> usize {
+    fn add_switch(&mut self) -> usize {
         let id = next_id(self.switches.iter().map(|entry| entry.id));
-        self.switches.push(SwitchEntry {
+        self.switches.push(SwitchDef {
             id,
             name: format!("Switch {id}"),
-            initial_value: false,
+            default: false,
         });
         self.switches.len() - 1
     }
 
-    pub(crate) fn add_variable(&mut self) -> usize {
+    fn add_variable(&mut self) -> usize {
         let id = next_id(self.variables.iter().map(|entry| entry.id));
-        self.variables.push(VariableEntry {
+        self.variables.push(VariableDef {
             id,
             name: format!("Variable {id}"),
-            initial_value: 0,
+            default: 0,
         });
         self.variables.len() - 1
     }
 
-    pub(crate) fn add_dialogue(&mut self) -> usize {
-        let id = next_id(self.dialogues.iter().map(|entry| entry.id));
-        self.dialogues.push(DialogueEntry {
+    fn add_dialogue(&mut self) -> usize {
+        let id = next_id(self.dialogue_trees.iter().map(|entry| entry.id));
+        self.dialogue_trees.push(DialogueTree {
             id,
-            speaker: format!("NPC {id}"),
-            lines: vec![String::new()],
-            choices: Vec::new(),
+            name: format!("Dialogue {id}"),
+            start_node_id: 1,
+            nodes: vec![new_dialogue_node(1)],
         });
-        self.dialogues.len() - 1
+        self.dialogue_trees.len() - 1
     }
 
-    pub(crate) fn remove_class(&mut self, idx: usize) {
+    fn remove_class(&mut self, idx: usize) {
         if idx >= self.classes.len() {
             return;
         }
@@ -409,55 +225,39 @@ impl RpgDatabase {
         }
     }
 
-    pub(crate) fn remove_switch(&mut self, idx: usize) {
+    fn remove_switch(&mut self, idx: usize) {
         if idx >= self.switches.len() {
             return;
         }
         let removed_id = self.switches.remove(idx).id;
         for quest in &mut self.quests {
-            if quest.required_switch == Some(removed_id) {
-                quest.required_switch = None;
+            quest.objectives.retain(|objective| !matches!(objective, QuestObjective::SetSwitch { switch_id, .. } if *switch_id == removed_id));
+        }
+        for node in self
+            .dialogue_trees
+            .iter_mut()
+            .flat_map(|tree| &mut tree.nodes)
+        {
+            for choice in &mut node.choices {
+                choice.conditions.retain(|condition| !matches!(condition, nova_core::DialogueCondition::SwitchEquals { switch_id, .. } if *switch_id == removed_id));
+                choice.actions.retain(|action| !matches!(action, nova_core::DialogueAction::SetSwitch { switch_id, .. } if *switch_id == removed_id));
             }
         }
     }
+}
 
-    pub(crate) fn remove_dialogue(&mut self, idx: usize) {
-        if idx >= self.dialogues.len() {
-            return;
-        }
-        let removed_id = self.dialogues.remove(idx).id;
-        for dialogue in &mut self.dialogues {
-            for choice in &mut dialogue.choices {
-                if choice.next_dialogue_id == Some(removed_id) {
-                    choice.next_dialogue_id = None;
-                }
-            }
-        }
-    }
-
-    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let pretty = ron::ser::PrettyConfig::new()
-            .depth_limit(6)
-            .separate_tuple_members(true);
-        let text = ron::ser::to_string_pretty(&SavedDatabase::V1(self.clone()), pretty)
-            .map_err(io::Error::other)?;
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        file.write_all(text.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
-        Ok(())
-    }
-
-    pub(crate) fn load(path: &Path) -> io::Result<Self> {
-        let text = fs::read_to_string(path)?;
-        let SavedDatabase::V1(db) = ron::from_str(&text).map_err(io::Error::other)?;
-        Ok(db)
-    }
+fn save_database(db: &RpgDatabase, path: &Path) -> io::Result<()> {
+    let text = db.to_ron().map_err(io::Error::other)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 pub(crate) struct DatabaseEditor {
@@ -472,7 +272,7 @@ pub(crate) struct DatabaseEditor {
 
 impl Default for DatabaseEditor {
     fn default() -> Self {
-        let db = RpgDatabase::starter();
+        let db = RpgDatabase::starter_defaults();
         Self {
             saved: db.clone(),
             db,
@@ -505,7 +305,7 @@ impl DatabaseEditor {
                     self.clamp_selection();
                 }
                 Err(error) => {
-                    let starter = RpgDatabase::starter();
+                    let starter = RpgDatabase::starter_defaults();
                     self.saved = starter.clone();
                     self.db = starter;
                     self.clamp_selection();
@@ -515,7 +315,7 @@ impl DatabaseEditor {
             return;
         }
         self.load_error = None;
-        let starter = RpgDatabase::starter();
+        let starter = RpgDatabase::starter_defaults();
         self.saved = starter.clone();
         self.db = starter;
         self.clamp_selection();
@@ -526,8 +326,7 @@ impl DatabaseEditor {
             return Err(err.clone());
         }
         let path = root.join(DATABASE_FILENAME);
-        self.db
-            .save(&path)
+        save_database(&self.db, &path)
             .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
         self.saved = self.db.clone();
         self.loaded_root = Some(root.to_path_buf());
@@ -538,7 +337,7 @@ impl DatabaseEditor {
         let path = root.join(DATABASE_FILENAME);
         if !path.exists() {
             if self.load_error.is_some() {
-                let starter = RpgDatabase::starter();
+                let starter = RpgDatabase::starter_defaults();
                 self.saved = starter.clone();
                 self.db = starter;
                 self.clamp_selection();
@@ -564,7 +363,7 @@ impl DatabaseEditor {
             DatabaseSection::Enemies => self.db.enemies.len(),
             DatabaseSection::Quests => self.db.quests.len(),
             DatabaseSection::SwitchesAndVariables => self.db.switches.len(),
-            DatabaseSection::Dialogues => self.db.dialogues.len(),
+            DatabaseSection::Dialogues => self.db.dialogue_trees.len(),
         }
     }
 
@@ -750,7 +549,7 @@ impl DatabaseEditor {
                     }
                 }
                 DatabaseSection::Dialogues => {
-                    if let Some(entry) = self.db.dialogues.get_mut(idx) {
+                    if let Some(entry) = self.db.dialogue_trees.get_mut(idx) {
                         show_dialogue_editor(ui, entry, locale);
                     }
                 }
@@ -780,7 +579,7 @@ impl DatabaseEditor {
                         ui.horizontal(|ui| {
                             ui.label(format!("#{:03}", sw.id));
                             ui.add(egui::TextEdit::singleline(&mut sw.name).desired_width(140.0));
-                            ui.checkbox(&mut sw.initial_value, t(TextKey::DbInitialValue));
+                            ui.checkbox(&mut sw.default, t(TextKey::DbInitialValue));
                             if ui.small_button(t(TextKey::Delete)).clicked() {
                                 remove_switch = Some(idx);
                             }
@@ -809,7 +608,7 @@ impl DatabaseEditor {
                         ui.horizontal(|ui| {
                             ui.label(format!("#{:03}", var.id));
                             ui.add(egui::TextEdit::singleline(&mut var.name).desired_width(140.0));
-                            ui.add(egui::DragValue::new(&mut var.initial_value));
+                            ui.add(egui::DragValue::new(&mut var.default));
                             if ui.small_button(t(TextKey::Delete)).clicked() {
                                 remove_var = Some(idx);
                             }
@@ -858,13 +657,13 @@ impl DatabaseEditor {
                 .db
                 .quests
                 .iter()
-                .map(|e| (e.id, e.title.clone()))
+                .map(|e| (e.id, e.name.clone()))
                 .collect(),
             DatabaseSection::Dialogues => self
                 .db
-                .dialogues
+                .dialogue_trees
                 .iter()
-                .map(|e| (e.id, e.speaker.clone()))
+                .map(|e| (e.id, e.name.clone()))
                 .collect(),
             DatabaseSection::SwitchesAndVariables => Vec::new(),
         }
@@ -922,10 +721,10 @@ impl DatabaseEditor {
                 self.db.quests.len() - 1
             }
             DatabaseSection::Dialogues => {
-                let mut copy = self.db.dialogues[idx].clone();
-                copy.id = next_id(self.db.dialogues.iter().map(|e| e.id));
-                self.db.dialogues.push(copy);
-                self.db.dialogues.len() - 1
+                let mut copy = self.db.dialogue_trees[idx].clone();
+                copy.id = next_id(self.db.dialogue_trees.iter().map(|e| e.id));
+                self.db.dialogue_trees.push(copy);
+                self.db.dialogue_trees.len() - 1
             }
             DatabaseSection::SwitchesAndVariables => idx,
         }
@@ -962,288 +761,230 @@ impl DatabaseEditor {
                 }
             }
             DatabaseSection::Dialogues => {
-                self.db.remove_dialogue(idx);
+                self.db.dialogue_trees.remove(idx);
             }
             DatabaseSection::SwitchesAndVariables => {}
         }
     }
 }
 
-fn show_actor_editor(ui: &mut Ui, entry: &mut ActorEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
+fn edit_stat(ui: &mut Ui, locale: Locale, key: TextKey, value: &mut u32) {
+    ui.label(tr(locale, key));
+    ui.add(egui::DragValue::new(value));
+    ui.end_row();
+}
+
+fn edit_name(ui: &mut Ui, locale: Locale, id: u32, name: &mut String) {
+    ui.label(tr(locale, TextKey::DbId));
+    ui.label(format!("#{id}"));
+    ui.end_row();
+    ui.label(tr(locale, TextKey::Name));
+    ui.text_edit_singleline(name);
+    ui.end_row();
+}
+
+fn edit_stats(ui: &mut Ui, stats: &mut Stats, locale: Locale) {
+    for (key, value) in [
+        (TextKey::DbMaxHp, &mut stats.max_hp),
+        (TextKey::DbMaxMp, &mut stats.max_mp),
+        (TextKey::DbAttack, &mut stats.attack),
+        (TextKey::DbDefense, &mut stats.defense),
+        (TextKey::DbSpeed, &mut stats.agility),
+    ] {
+        edit_stat(ui, locale, key, value);
+    }
+}
+
+fn show_actor_editor(ui: &mut Ui, entry: &mut Actor, locale: Locale) {
     egui::Grid::new("db_actor_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::Name));
-            ui.text_edit_singleline(&mut entry.name);
-            ui.end_row();
-            ui.label(t(TextKey::DbClassId));
-            ui.add(egui::DragValue::new(&mut entry.class_id).range(0..=u32::MAX));
-            ui.end_row();
-            ui.label(t(TextKey::DbLevel));
-            ui.add(egui::DragValue::new(&mut entry.level).range(1..=999));
-            ui.end_row();
-            ui.label(t(TextKey::DbMaxHp));
-            ui.add(egui::DragValue::new(&mut entry.max_hp));
-            ui.end_row();
-            ui.label(t(TextKey::DbMaxMp));
-            ui.add(egui::DragValue::new(&mut entry.max_mp));
-            ui.end_row();
-            ui.label(t(TextKey::DbAttack));
-            ui.add(egui::DragValue::new(&mut entry.attack));
-            ui.end_row();
-            ui.label(t(TextKey::DbDefense));
-            ui.add(egui::DragValue::new(&mut entry.defense));
-            ui.end_row();
-            ui.label(t(TextKey::DbSpeed));
-            ui.add(egui::DragValue::new(&mut entry.speed));
-            ui.end_row();
-            ui.label(t(TextKey::DbSpritePath));
-            ui.text_edit_singleline(&mut entry.sprite_path);
-            ui.end_row();
-            ui.label(t(TextKey::DbNotes));
-            ui.text_edit_multiline(&mut entry.notes);
-            ui.end_row();
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stat(ui, locale, TextKey::DbClassId, &mut entry.class_id);
+            edit_stat(ui, locale, TextKey::DbLevel, &mut entry.starting_level);
+            edit_stats(ui, &mut entry.stats, locale);
         });
 }
 
-fn show_class_editor(ui: &mut Ui, entry: &mut ClassEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
+fn show_class_editor(ui: &mut Ui, entry: &mut Class, locale: Locale) {
     egui::Grid::new("db_class_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::Name));
-            ui.text_edit_singleline(&mut entry.name);
-            ui.end_row();
-            ui.label(t(TextKey::DbHpGrowth));
-            ui.add(egui::DragValue::new(&mut entry.hp_growth));
-            ui.end_row();
-            ui.label(t(TextKey::DbMpGrowth));
-            ui.add(egui::DragValue::new(&mut entry.mp_growth));
-            ui.end_row();
-            ui.label(t(TextKey::DbAtkGrowth));
-            ui.add(egui::DragValue::new(&mut entry.attack_growth));
-            ui.end_row();
-            ui.label(t(TextKey::DbDefGrowth));
-            ui.add(egui::DragValue::new(&mut entry.defense_growth));
-            ui.end_row();
-            ui.label(t(TextKey::DbSpdGrowth));
-            ui.add(egui::DragValue::new(&mut entry.speed_growth));
-            ui.end_row();
-            ui.label(t(TextKey::DbDescription));
-            ui.text_edit_multiline(&mut entry.description);
-            ui.end_row();
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stats(ui, &mut entry.stat_growth, locale);
         });
 }
 
-fn show_skill_editor(ui: &mut Ui, entry: &mut SkillEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
+fn show_skill_editor(ui: &mut Ui, entry: &mut Skill, locale: Locale) {
+    let targets = [
+        TargetScope::User,
+        TargetScope::OneAlly,
+        TargetScope::AllAllies,
+        TargetScope::OneEnemy,
+        TargetScope::AllEnemies,
+    ];
     egui::Grid::new("db_skill_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stat(ui, locale, TextKey::DbMpCost, &mut entry.mp_cost);
+            ui.label(tr(locale, TextKey::DbPower));
+            ui.text_edit_singleline(&mut entry.formula);
             ui.end_row();
-            ui.label(t(TextKey::Name));
-            ui.text_edit_singleline(&mut entry.name);
-            ui.end_row();
-            ui.label(t(TextKey::DbMpCost));
-            ui.add(egui::DragValue::new(&mut entry.mp_cost));
-            ui.end_row();
-            ui.label(t(TextKey::DbPower));
-            ui.add(egui::DragValue::new(&mut entry.power));
-            ui.end_row();
-            ui.label(t(TextKey::DbElement));
-            ui.text_edit_singleline(&mut entry.element);
-            ui.end_row();
-            ui.label(t(TextKey::DbTargetScope));
-            ui.text_edit_singleline(&mut entry.target_scope);
-            ui.end_row();
-            ui.label(t(TextKey::DbDescription));
-            ui.text_edit_multiline(&mut entry.description);
+            ui.label(tr(locale, TextKey::DbTargetScope));
+            egui::ComboBox::from_id_salt("target")
+                .selected_text(format!("{:?}", entry.target))
+                .show_ui(ui, |ui| {
+                    for target in targets {
+                        ui.selectable_value(&mut entry.target, target, format!("{target:?}"));
+                    }
+                });
             ui.end_row();
         });
 }
 
-fn show_item_editor(ui: &mut Ui, entry: &mut ItemEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
+fn show_item_editor(ui: &mut Ui, entry: &mut Item, locale: Locale) {
     egui::Grid::new("db_item_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::Name));
-            ui.text_edit_singleline(&mut entry.name);
-            ui.end_row();
-            ui.label(t(TextKey::DbCategory));
-            ui.text_edit_singleline(&mut entry.category);
-            ui.end_row();
-            ui.label(t(TextKey::DbPrice));
-            ui.add(egui::DragValue::new(&mut entry.price));
-            ui.end_row();
-            ui.label(t(TextKey::DbConsumable));
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stat(ui, locale, TextKey::DbPrice, &mut entry.price);
+            ui.label(tr(locale, TextKey::DbConsumable));
             ui.checkbox(&mut entry.consumable, "");
             ui.end_row();
-            ui.label(t(TextKey::DbEffectValue));
-            ui.add(egui::DragValue::new(&mut entry.effect_value));
-            ui.end_row();
-            ui.label(t(TextKey::DbDescription));
-            ui.text_edit_multiline(&mut entry.description);
-            ui.end_row();
-        });
-}
-
-fn show_enemy_editor(ui: &mut Ui, entry: &mut EnemyEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
-    egui::Grid::new("db_enemy_grid")
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::Name));
-            ui.text_edit_singleline(&mut entry.name);
-            ui.end_row();
-            ui.label(t(TextKey::DbMaxHp));
-            ui.add(egui::DragValue::new(&mut entry.max_hp));
-            ui.end_row();
-            ui.label(t(TextKey::DbAttack));
-            ui.add(egui::DragValue::new(&mut entry.attack));
-            ui.end_row();
-            ui.label(t(TextKey::DbDefense));
-            ui.add(egui::DragValue::new(&mut entry.defense));
-            ui.end_row();
-            ui.label(t(TextKey::DbExpReward));
-            ui.add(egui::DragValue::new(&mut entry.exp_reward));
-            ui.end_row();
-            ui.label(t(TextKey::DbGoldReward));
-            ui.add(egui::DragValue::new(&mut entry.gold_reward));
-            ui.end_row();
-            ui.label(t(TextKey::DbSpritePath));
-            ui.text_edit_singleline(&mut entry.sprite_path);
-            ui.end_row();
-        });
-}
-
-fn show_quest_editor(ui: &mut Ui, entry: &mut QuestEntry, locale: Locale) {
-    let t = |key| tr(locale, key);
-    egui::Grid::new("db_quest_grid")
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::DbTitle));
-            ui.text_edit_singleline(&mut entry.title);
-            ui.end_row();
-            ui.label(t(TextKey::DbGiver));
-            ui.text_edit_singleline(&mut entry.giver);
-            ui.end_row();
-            ui.label(t(TextKey::DbObjective));
-            ui.text_edit_singleline(&mut entry.objective);
-            ui.end_row();
-            ui.label(t(TextKey::DbGoldReward));
-            ui.add(egui::DragValue::new(&mut entry.reward_gold));
-            ui.end_row();
-            ui.label(t(TextKey::DbExpReward));
-            ui.add(egui::DragValue::new(&mut entry.reward_exp));
-            ui.end_row();
-            ui.label(t(TextKey::DbRequiredSwitch));
+            ui.label(tr(locale, TextKey::DbEffectValue));
             ui.horizontal(|ui| {
-                let mut has_switch = entry.required_switch.is_some();
-                if ui.checkbox(&mut has_switch, "").changed() {
-                    entry.required_switch = has_switch.then_some(1);
+                let previous_kind = match entry.effect {
+                    None => 0,
+                    Some(ItemEffect::RestoreHp(_)) => 1,
+                    Some(ItemEffect::RestoreMp(_)) => 2,
+                };
+                let mut kind = previous_kind;
+                for (id, label) in [(0, "—"), (1, "HP"), (2, "MP")] {
+                    ui.selectable_value(&mut kind, id, label);
                 }
-                if let Some(switch_id) = &mut entry.required_switch {
-                    ui.add(egui::DragValue::new(switch_id).range(1..=u32::MAX));
+                if previous_kind != kind {
+                    entry.effect = match kind {
+                        1 => Some(ItemEffect::RestoreHp(1)),
+                        2 => Some(ItemEffect::RestoreMp(1)),
+                        _ => None,
+                    };
+                }
+                if let Some(ItemEffect::RestoreHp(value) | ItemEffect::RestoreMp(value)) =
+                    &mut entry.effect
+                {
+                    ui.add(egui::DragValue::new(value));
                 }
             });
             ui.end_row();
-            ui.label(t(TextKey::DbDescription));
-            ui.text_edit_multiline(&mut entry.description);
-            ui.end_row();
         });
 }
 
-fn show_dialogue_editor(ui: &mut Ui, entry: &mut DialogueEntry, locale: Locale) {
+fn show_enemy_editor(ui: &mut Ui, entry: &mut Enemy, locale: Locale) {
+    egui::Grid::new("db_enemy_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stats(ui, &mut entry.stats, locale);
+            edit_stat(ui, locale, TextKey::DbExpReward, &mut entry.experience);
+            edit_stat(ui, locale, TextKey::DbGoldReward, &mut entry.gold);
+        });
+}
+
+fn show_quest_editor(ui: &mut Ui, entry: &mut Quest, locale: Locale) {
+    egui::Grid::new("db_quest_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            ui.label(tr(locale, TextKey::DbDescription));
+            ui.text_edit_multiline(&mut entry.description);
+            ui.end_row();
+            edit_stat(
+                ui,
+                locale,
+                TextKey::DbExpReward,
+                &mut entry.reward.experience,
+            );
+            edit_stat(ui, locale, TextKey::DbGoldReward, &mut entry.reward.gold);
+        });
+}
+
+fn new_dialogue_node(id: u32) -> DialogueNode {
+    DialogueNode {
+        id,
+        speaker: String::new(),
+        text: String::new(),
+        portrait: None,
+        choices: Vec::new(),
+    }
+}
+
+fn show_dialogue_editor(ui: &mut Ui, entry: &mut DialogueTree, locale: Locale) {
     let t = |key| tr(locale, key);
     egui::Grid::new("db_dialogue_grid")
         .num_columns(2)
-        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.label(t(TextKey::DbId));
-            ui.label(format!("#{}", entry.id));
-            ui.end_row();
-            ui.label(t(TextKey::DbSpeaker));
-            ui.text_edit_singleline(&mut entry.speaker);
-            ui.end_row();
+            edit_name(ui, locale, entry.id, &mut entry.name);
+            edit_stat(ui, locale, TextKey::NodeOnStart, &mut entry.start_node_id);
         });
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong(t(TextKey::DbLines));
-        if ui.button(t(TextKey::DbAddLine)).clicked() {
-            entry.lines.push(String::new());
-        }
-    });
-    let mut remove_line = None;
-    for (idx, line) in entry.lines.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(format!("{}.", idx + 1));
-            ui.text_edit_singleline(line);
-            if ui.small_button(t(TextKey::Delete)).clicked() {
-                remove_line = Some(idx);
-            }
-        });
+    if ui.button(t(TextKey::DbAddLine)).clicked() {
+        entry.nodes.push(new_dialogue_node(next_id(
+            entry.nodes.iter().map(|node| node.id),
+        )));
     }
-    if let Some(idx) = remove_line {
-        entry.lines.remove(idx);
-    }
-
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong(t(TextKey::DbChoices));
-        if ui.button(t(TextKey::DbAddChoice)).clicked() {
-            entry.choices.push(DialogueChoice {
-                text: String::new(),
-                next_dialogue_id: None,
+    let mut removed = None;
+    for node in &mut entry.nodes {
+        ui.push_id(node.id, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(format!("#{}", node.id));
+                ui.label(t(TextKey::DbSpeaker));
+                ui.text_edit_singleline(&mut node.speaker);
+                if node.id != entry.start_node_id && ui.button(t(TextKey::Delete)).clicked() {
+                    removed = Some(node.id);
+                }
             });
-        }
-    });
-    let mut remove_choice = None;
-    for (idx, choice) in entry.choices.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(t(TextKey::DbChoiceText));
-            ui.text_edit_singleline(&mut choice.text);
-            let mut has_next = choice.next_dialogue_id.is_some();
-            if ui
-                .checkbox(&mut has_next, t(TextKey::DbNextDialogue))
-                .changed()
-            {
-                choice.next_dialogue_id = has_next.then_some(1);
+            ui.text_edit_multiline(&mut node.text);
+            if ui.button(t(TextKey::DbAddChoice)).clicked() {
+                node.choices.push(DialogueChoice {
+                    text: String::new(),
+                    target_node_id: None,
+                    conditions: Vec::new(),
+                    actions: Vec::new(),
+                });
             }
-            if let Some(next_id) = &mut choice.next_dialogue_id {
-                ui.add(egui::DragValue::new(next_id).range(1..=u32::MAX));
+            let mut remove_choice = None;
+            for (index, choice) in node.choices.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut choice.text);
+                        let mut linked = choice.target_node_id.is_some();
+                        if ui
+                            .checkbox(&mut linked, t(TextKey::DbNextDialogue))
+                            .changed()
+                        {
+                            choice.target_node_id = linked.then_some(entry.start_node_id);
+                        }
+                        if let Some(id) = &mut choice.target_node_id {
+                            ui.add(egui::DragValue::new(id).range(1..=u32::MAX));
+                        }
+                        if ui.small_button(t(TextKey::Delete)).clicked() {
+                            remove_choice = Some(index);
+                        }
+                    });
+                });
             }
-            if ui.small_button(t(TextKey::Delete)).clicked() {
-                remove_choice = Some(idx);
+            if let Some(index) = remove_choice {
+                node.choices.remove(index);
             }
         });
     }
-    if let Some(idx) = remove_choice {
-        entry.choices.remove(idx);
+    if let Some(id) = removed {
+        entry.nodes.retain(|node| node.id != id);
+        for choice in entry.nodes.iter_mut().flat_map(|node| &mut node.choices) {
+            if choice.target_node_id == Some(id) {
+                choice.target_node_id = None;
+            }
+        }
     }
 }
 
@@ -1254,7 +995,7 @@ mod tests {
     #[test]
     fn crud_across_all_eight_rpg_database_sections() {
         let mut editor = DatabaseEditor {
-            db: RpgDatabase::default(),
+            db: RpgDatabase::from_ron("(version: 1)").unwrap(),
             ..Default::default()
         };
 
@@ -1263,10 +1004,10 @@ mod tests {
             if section == DatabaseSection::SwitchesAndVariables {
                 let sw = editor.db.add_switch();
                 editor.db.switches[sw].name = "DoorOpen".into();
-                editor.db.switches[sw].initial_value = true;
+                editor.db.switches[sw].default = true;
                 let var = editor.db.add_variable();
                 editor.db.variables[var].name = "Score".into();
-                editor.db.variables[var].initial_value = 42;
+                editor.db.variables[var].default = 42;
                 assert_eq!(editor.db.switches.len(), 1);
                 assert_eq!(editor.db.variables.len(), 1);
             } else {
@@ -1287,7 +1028,7 @@ mod tests {
         let mut editor = DatabaseEditor::default();
         let idx = editor.db.add_actor();
         editor.db.actors[idx].name = "Mage".into();
-        editor.db.actors[idx].max_mp = 90;
+        editor.db.actors[idx].stats.max_mp = 90;
         assert!(editor.dirty());
 
         let saved_path = editor.save_in_root(dir.path()).unwrap();
@@ -1301,9 +1042,9 @@ mod tests {
     #[test]
     fn sync_project_root_loads_existing_database_ron() {
         let dir = tempfile::tempdir().unwrap();
-        let mut custom = RpgDatabase::starter();
+        let mut custom = RpgDatabase::starter_defaults();
         custom.enemies[0].name = "Goblin King".into();
-        custom.save(&dir.path().join(DATABASE_FILENAME)).unwrap();
+        custom.save(dir.path().join(DATABASE_FILENAME)).unwrap();
 
         let mut editor = DatabaseEditor::default();
         editor.sync_project_root(dir.path());
@@ -1313,20 +1054,16 @@ mod tests {
 
     #[test]
     fn deleting_referenced_entries_clears_or_rebinds_links() {
-        let mut db = RpgDatabase::starter();
+        let mut db = RpgDatabase::starter_defaults();
         let second_class_idx = db.add_class();
         let second_class_id = db.classes[second_class_idx].id;
         db.actors[0].class_id = second_class_id;
 
-        let second_dialogue_idx = db.add_dialogue();
-        let second_dialogue_id = db.dialogues[second_dialogue_idx].id;
-        db.dialogues[0].choices.push(DialogueChoice {
-            text: "Follow up".to_owned(),
-            next_dialogue_id: Some(second_dialogue_id),
-        });
-
         let switch_id = db.switches[0].id;
-        db.quests[0].required_switch = Some(switch_id);
+        db.quests[0].objectives.push(QuestObjective::SetSwitch {
+            switch_id,
+            value: true,
+        });
 
         db.remove_class(second_class_idx);
         assert_eq!(db.actors[0].class_id, db.classes[0].id);
@@ -1338,10 +1075,8 @@ mod tests {
         assert_eq!(db.actors[0].class_id, db.classes[replacement_idx].id);
 
         db.remove_switch(0);
-        assert_eq!(db.quests[0].required_switch, None);
-
-        db.remove_dialogue(second_dialogue_idx);
-        assert_eq!(db.dialogues[0].choices[0].next_dialogue_id, None);
+        assert!(db.quests[0].objectives.iter().all(|objective| !matches!(objective, QuestObjective::SetSwitch { switch_id: id, .. } if *id == switch_id)));
+        db.validate().unwrap();
     }
 
     #[test]

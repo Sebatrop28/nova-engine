@@ -46,7 +46,8 @@ pub(super) fn write(
             "        .register_asset_source(None::<&str>, android::file_source(AssetSource::build(), &file_path))\n        .add_plugins(\n            DefaultPlugins",
             1,
         );
-    let runtime = format!("mod android;\n{runtime}");
+    let runtime =
+        format!("extern crate self as nova_runtime;\npub mod rpg;\nmod android;\n{runtime}");
     let content = format!(
         "const ENTRY_SCENE: &str = {:?};\nconst ASSETS_DIR: &str = {:?};\nconst FILES: &[&str] = &{files:#?};\n",
         manifest.entry_scene, manifest.assets_dir,

@@ -21,8 +21,14 @@ pub(super) fn script_source(path: &Path) -> Option<&'static str> {
 
 #[wasm_bindgen]
 pub fn start_game() -> Result<(), JsError> {
-    let scene =
+    let mut scene =
         Scene::from_ron(content::SCENE).map_err(|error| JsError::new(&error.to_string()))?;
+    if scene.tilemap.is_none() {
+        scene.tilemap = content::TILEMAP
+            .map(nova_core::Tilemap::from_ron)
+            .transpose()
+            .map_err(|error| JsError::new(&error.to_string()))?;
+    }
     validate_sprite_paths(&scene, |path| {
         !path.contains(['\\', ':']) && is_legacy_texture_path(path)
     })
@@ -32,7 +38,12 @@ pub fn start_game() -> Result<(), JsError> {
     let audio =
         AudioAssets::resolve_with(&scene, imported_path).map_err(|error| JsError::new(&error))?;
     let title = scene.name.clone();
+    let database = nova_core::RpgDatabase::from_ron(content::DATABASE.unwrap_or("(version: 1)"))
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    let (database, state) = super::rpg_runtime::database_state(database);
     runtime_app(scene, content::SCENE_DIR.into())
+        .insert_resource(database)
+        .insert_resource(state)
         .insert_resource(textures)
         .insert_resource(audio)
         .register_asset_source(

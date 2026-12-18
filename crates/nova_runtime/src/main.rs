@@ -7,6 +7,7 @@ mod playback_tests;
 #[cfg(nova_runtime_rpg)]
 mod rpg_runtime;
 mod scripting;
+mod tiles;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -227,6 +228,13 @@ fn validate_sprite_paths(scene: &Scene, is_valid: impl Fn(&str) -> bool) -> Resu
             }
         }
     }
+    for set in scene.tilemap.iter().flat_map(|map| &map.tilesets) {
+        if let Some(path) = set.asset_path.as_deref().filter(|_| set.asset_id.is_none()) {
+            if !is_valid(path) {
+                return Err(format!("tileset texture path {path:?} for tileset {} must stay inside the scene directory", set.id));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -260,7 +268,10 @@ fn initial_health(health: Health) -> HealthState {
 }
 
 #[derive(Default, Resource)]
-struct SpriteTextures(HashMap<EntityId, AssetPath<'static>>);
+struct SpriteTextures(
+    HashMap<EntityId, AssetPath<'static>>,
+    HashMap<u32, AssetPath<'static>>,
+);
 
 impl SpriteTextures {
     #[cfg(not(target_arch = "wasm32"))]
@@ -293,7 +304,19 @@ impl SpriteTextures {
             };
             paths.insert(entity.id(), path);
         }
-        Ok(Self(paths))
+        let mut tilesets = HashMap::new();
+        for set in scene.tilemap.iter().flat_map(|map| &map.tilesets) {
+            let path = if let Some(id) = &set.asset_id {
+                imported(id, AssetKind::Texture2d)
+                    .map_err(|error| format!("tileset {} {error}", set.id))?
+            } else if let Some(path) = &set.asset_path {
+                legacy(path)
+            } else {
+                continue;
+            };
+            tilesets.insert(set.id, path);
+        }
+        Ok(Self(paths, tilesets))
     }
 }
 
@@ -351,7 +374,37 @@ fn run(args: Args) -> Result<AppExit, String> {
         None
     };
     let scene_path = args.scene.as_deref().or(entry_path.as_deref());
-    let (scene, file_path) = load_scene(scene_path, project.as_mut())?;
+    let (mut scene, file_path) = load_scene(scene_path, project.as_mut())?;
+    let game_root = project
+        .as_ref()
+        .map_or_else(
+            || {
+                file_path
+                    .ancestors()
+                    .find(|path| path.join("project.ron").is_file())
+                    .unwrap_or(&file_path)
+            },
+            |(root, _)| root,
+        )
+        .to_path_buf();
+    if scene.tilemap.is_none() {
+        let path = game_root.join("tilemap.ron");
+        match fs::read_to_string(&path) {
+            Ok(source) => {
+                scene.tilemap = Some(
+                    nova_core::Tilemap::from_ron(&source)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                );
+                validate_sprite_paths(&scene, |path| {
+                    resolve_legacy_texture_path(&file_path, path).is_ok()
+                })?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    #[cfg(nova_runtime_rpg)]
+    let (rpg_database, rpg_state) = rpg_runtime::load_database(&game_root)?;
     let root = asset_root(
         args.assets.as_deref(),
         project.as_ref(),
@@ -368,7 +421,10 @@ fn run(args: Args) -> Result<AppExit, String> {
             .insert_resource(audio)
             .insert_resource(input_map);
         #[cfg(nova_runtime_rpg)]
-        app.insert_resource(rpg_runtime::native_map_loader(file_path, root));
+        app.insert_resource(rpg_runtime::native_map_loader(file_path, root))
+            .insert_resource(rpg_runtime::SaveRoot(game_root))
+            .insert_resource(rpg_database)
+            .insert_resource(rpg_state);
         if let Some(ticks) = args.ticks {
             let replay = args.load_input_replay()?;
             let tick = app.world().resource::<Time<Fixed>>().timestep();
@@ -409,7 +465,10 @@ fn run(args: Args) -> Result<AppExit, String> {
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
     let mut app = runtime_app(scene, script_root);
     #[cfg(nova_runtime_rpg)]
-    app.insert_resource(map_loader);
+    app.insert_resource(map_loader)
+        .insert_resource(rpg_runtime::SaveRoot(game_root))
+        .insert_resource(rpg_database)
+        .insert_resource(rpg_state);
     Ok(app
         .insert_resource(textures)
         .insert_resource(audio)
@@ -497,11 +556,11 @@ fn headless_app(scene: Scene) -> App {
 fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
-    textures: Res<SpriteTextures>,
-    audio: Res<AudioAssets>,
+    (textures, audio): (Res<SpriteTextures>, Res<AudioAssets>),
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
     mut scripts: NonSendMut<scripting::GameScripts>,
+    #[cfg(nova_runtime_rpg)] rpg_state: Res<nova_runtime::rpg::RpgState>,
 ) {
     info!("Starting scene: {}", scene.0.name);
     let mut entities = HashMap::new();
@@ -568,6 +627,11 @@ fn spawn_scene(
         commands.spawn(Camera2d);
     }
     physics.attach(&scene.0, &entities);
+    if let Some(map) = &scene.0.tilemap {
+        tiles::spawn(&mut commands, map, &textures.1, asset_server.as_deref());
+    }
+    #[cfg(nova_runtime_rpg)]
+    scripts.sync_rpg_state(rpg_runtime::script_state(&rpg_state));
     scripts.attach(&scene.0, &entities);
 }
 
@@ -656,6 +720,7 @@ impl GamePhysics {
 }
 
 fn step_physics(
+    scene: Res<GameScene>,
     mut physics: ResMut<GamePhysics>,
     mut transforms: Query<&mut Transform>,
     mut health: Query<&mut Vitality>,
@@ -679,7 +744,7 @@ fn step_physics(
             }
         }
     }
-    let contacts = physics::step(bodies);
+    let contacts = physics::step_with_tilemap(bodies, scene.0.tilemap.as_ref());
     for i in 0..bodies.len() {
         let binding = &bindings[i];
         let ancestor_delta = binding.ancestor_body.map_or(Vec2::ZERO, |index| {
