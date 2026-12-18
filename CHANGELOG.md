@@ -2,15 +2,31 @@
 
 ## Unreleased
 
-- Run animation and audio playback commands from Rhai and Visual Scripts in
-  the standalone runtime on native and WebAssembly targets.
+- Guard the standalone runtime against editor and egui dependencies in CI
+  and smoke-test it without Cargo on Linux and Windows (#29).
+- Load standalone projects from `project.ron` or `--project DIR`, with
+  project-relative scene and asset paths, inline input maps, and CLI
+  overrides (#31).
+- Add an editor Project Manager for creating and opening projects, switching
+  with unsaved-change confirmation, and reopening recent projects. Editor
+  Play and export can use bundled sibling executables without Cargo (#32).
+- Add bounded Rhai and Visual Script animation and audio commands and
+  apply them to entity playback in the native and WebAssembly runtime
+  (#30, #33).
+- Package custom project asset roots under bundled `assets/` and preserve
+  input maps in Desktop, Android, and WebAssembly exports (#34).
+- Add persistent English, Spanish, Portuguese, French, and German editor
+  UI preferences via View → Language (#35).
+- Record the [Dynamic Workflow integration run](TEST_REPORT.md#dynamic-workflow-milestone-integration):
+  226 workspace tests passed on Linux, with no failures or ignored tests.
 - Publish standalone Windows and Linux x86-64 archives containing the editor,
   runtime, exporter, samples, and SHA-256 checksums on GitHub Releases.
 
 ## v0.1.0-alpha — 2026-12-18 (prerelease)
 
 This is the first NOVA alpha, not a stable release. The Linux QA audit
-recorded 192 passing workspace tests; desktop CI covers Linux and Windows.
+recorded 192 passing workspace tests at the time; desktop CI covers Linux
+and Windows.
 The standalone runtime does not depend on the editor or egui, so desktop
 game bundles do not ship the editor.
 
@@ -22,7 +38,7 @@ See the [test report](TEST_REPORT.md) for the scope of the checks.
 - Reject link and parent traversal in legacy scene texture references and
   use the same relative path rules in runtime, editor preview, and export.
 - Reconcile release-readiness evidence after PRs #1–#25; see the
-  [test report](TEST_REPORT.md) for current checks and unverified platforms.
+  [historical audit](TEST_REPORT.md#workspace-audit-after-prs-125).
 - Add [Star Collector](examples/star_collector/), a playable 2D demo that
   combines sprite-sheet animation, keyboard actions, physics, pickups,
   damage cooldowns, looping WAV audio, Rhai, and a visual-scripted exit.

@@ -8,7 +8,8 @@ visual scripts, and Desktop, Android project, and WebAssembly bundle exports.
 The runtime has no dependency on the editor or egui; editor Play launches it
 as a separate process.
 
-The [Linux workspace audit](TEST_REPORT.md) recorded 192 passing tests.
+The [Dynamic Workflow integration run](TEST_REPORT.md#dynamic-workflow-milestone-integration)
+recorded 226 passing workspace tests on Linux, with none failed or ignored.
 CI covers Linux and Windows, including headless runtime smoke checks on
 both and an editor startup/close check under Xvfb on Linux.
 
@@ -42,7 +43,10 @@ targets. This is an alpha, not a stable release.
   It also simulates authored 2D rigid bodies and colliders at a fixed
   rate; the Physics Lab scene demonstrates them. The animated scene
   demonstrates fixed-step sprite-sheet clips with looping and one-shot
-  playback. The runtime does not yet load projects.
+  playback. The standalone runtime loads `project.ron` from the working
+  directory or a directory selected with `--project`. It supports an entry
+  scene, a custom asset root, and an inline input map while preserving
+  standalone scene launches and legacy projects with embedded scenes.
 - The [Combat Lab](assets/scenes/combat.ron) demonstrates trigger overlaps,
   solid contacts, and health reduction. Optional health and contact damage
   use fixed-tick invulnerability and knockback without editor dependencies.
@@ -61,10 +65,17 @@ targets. This is an alpha, not a stable release.
 - The Asset Browser imports and refreshes project PNGs and audio, displays
   stable IDs, and can assign imported assets to the selected Sprite or
   AudioSource with undo. The Inspector can add, edit, or remove AudioSource.
+- File → Project Manager opens, creates, and switches projects, remembers
+  recent projects, and asks before discarding unsaved changes. Editor Play
+  and export prefer bundled sibling executables before searching `PATH`.
+  Editor asset browsing and Play still use the conventional project
+  `assets/` directory; Play does not explicitly pass the open project to
+  the runtime for input-map resolution.
+- View → Language changes the editor UI between English, Spanish,
+  Portuguese, French, and German and saves the preference.
 - File → Export Desktop Bundle, Export Android Project, and Export WebAssembly
   Bundle run the exporter in the background for a saved scene in a
   `project.ron` layout and report to the Console.
-  A dedicated project-opening UI remains open.
 
 ## Scripting foundation (P3)
 
@@ -81,7 +92,8 @@ targets. This is an alpha, not a stable release.
 - The Visual Script tab authors `.vscript.ron` graphs with typed connections,
   undoable edits, live validation, a read-only Rhai preview, and optional `.rhai`
   export. Saved `.vscript.ron` graphs can also be attached directly through the
-  Script component for runtime execution and export.
+  Script component for runtime execution and export. Playback nodes work in
+  saved graphs but are not available in the editor's add-node palette.
 
 ## Export (P5)
 
@@ -96,11 +108,16 @@ targets. This is an alpha, not a stable release.
 - The web target generates a relocatable WebAssembly build with a browser
   bootstrap and validated project content. See the test report for browser
   coverage and technical debt for platform limitations.
+- Desktop, Android, and WebAssembly exports package files from the
+  configured `asset_root` under bundled `assets/` and preserve the
+  project's `input_map`. A custom binding is tested in a relocated desktop
+  bundle; Android and browser execution are not covered by that test.
 
 ## Work and health
 
-- [Test Report](TEST_REPORT.md) records the workspace audit after PRs #1–#25,
-  with current counts and historical verification separated.
+- The [test report](TEST_REPORT.md) records the milestone integration run
+  after PRs #29–#35. CI also checks the runtime dependency tree and
+  smoke-tests the standalone runtime without Cargo on Linux and Windows.
 - [Technical Debt](TECHNICAL_DEBT.md) tracks implementation and portability gaps.
 - The [Task Board](TASK_BOARD.md) contains the next tasks; it does not claim
   that the work is assigned or underway.
