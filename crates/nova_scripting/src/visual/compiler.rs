@@ -5,6 +5,21 @@ use std::{
     fmt::{self, Write},
 };
 
+const COMPARE_NUMBERS: &str = r#"fn compare_numbers(a, b) {
+    // -1: less, 0: equal, 1: greater, 2: unordered.
+    if is_nan(a) || is_nan(b) {
+        return 2;
+    }
+    if is_infinite(a) || is_infinite(b) {
+        let a_rank = if is_infinite(a) { sign(a) } else { 0 };
+        let b_rank = if is_infinite(b) { sign(b) } else { 0 };
+        return sign(a_rank - b_rank);
+    }
+    if a < b { return -1; }
+    if a > b { return 1; }
+    0
+}"#;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphCompileError {
     Invalid(GraphError),
@@ -41,28 +56,31 @@ impl std::error::Error for GraphCompileError {
 }
 
 pub(super) fn compile(graph: &ValidatedGraph<'_>) -> Result<String, GraphCompileError> {
-    let mut source = String::new();
+    let mut source = Source::default();
     for (signature, entry, parameters) in [
         ("on_start()", graph.start, 0),
         ("on_update(dt)", graph.update, 1),
     ] {
         let Some(entry) = entry else { continue };
-        if !source.is_empty() {
-            source.push('\n');
+        if !source.text.is_empty() {
+            source.line("")?;
         }
         hook(&mut source, graph, signature, entry, parameters)?;
     }
-    Ok(source)
+    if source.uses_comparison {
+        source.line("")?;
+        source.line(COMPARE_NUMBERS)?;
+    }
+    Ok(source.text)
 }
 
 fn hook(
-    source: &mut String,
+    source: &mut Source,
     graph: &ValidatedGraph<'_>,
     signature: &str,
     entry: NodeId,
     parameters: usize,
 ) -> Result<(), GraphCompileError> {
-    let mut source = Source(source);
     source.line(&format!("fn {signature} {{"))?;
     let Some(&first) = graph.flow.get(&(entry, "out")) else {
         return source.line("}");
@@ -86,7 +104,7 @@ fn hook(
 
     for node in reachable {
         source.line(&format!("            {node} => {{"))?;
-        action(&mut source, graph, node, parameters)?;
+        action(source, graph, node, parameters)?;
         source.line("            },")?;
     }
     source.line("        }")?;
@@ -95,7 +113,7 @@ fn hook(
 }
 
 fn action(
-    source: &mut Source<'_>,
+    source: &mut Source,
     graph: &ValidatedGraph<'_>,
     node: NodeId,
     parameters: usize,
@@ -149,7 +167,7 @@ fn action(
 }
 
 fn bind_value(
-    source: &mut Source<'_>,
+    source: &mut Source,
     graph: &ValidatedGraph<'_>,
     root: NodeId,
     bound: &mut BTreeSet<NodeId>,
@@ -193,20 +211,20 @@ fn bind_value(
             NodeKind::Add => format!("{} + {}", operand("a"), operand("b")),
             NodeKind::Mul => format!("{} * {}", operand("a"), operand("b")),
             NodeKind::Compare(comparison) => {
-                let (operator, negate) = match comparison {
-                    Comparison::Equal => ("==", false),
-                    Comparison::NotEqual => ("==", true),
-                    Comparison::Less => ("<", false),
-                    Comparison::LessOrEqual => (">", true),
-                    Comparison::Greater => (">", false),
-                    Comparison::GreaterOrEqual => ("<", true),
+                source.uses_comparison = true;
+                let predicate = match comparison {
+                    Comparison::Equal => "== 0",
+                    Comparison::NotEqual => "!= 0",
+                    Comparison::Less => "== -1",
+                    Comparison::LessOrEqual => "in [-1, 0]",
+                    Comparison::Greater => "== 1",
+                    Comparison::GreaterOrEqual => "in [0, 1]",
                 };
-                let expression = format!("{} {operator} {}", operand("a"), operand("b"));
-                if negate {
-                    format!("!({expression})")
-                } else {
-                    expression
-                }
+                format!(
+                    "compare_numbers({}, {}) {predicate}",
+                    operand("a"),
+                    operand("b")
+                )
             }
             _ => continue,
         };
@@ -245,15 +263,19 @@ fn literal(value: &str, node: NodeId) -> Result<String, GraphCompileError> {
     Ok(escaped)
 }
 
-struct Source<'a>(&'a mut String);
+#[derive(Default)]
+struct Source {
+    text: String,
+    uses_comparison: bool,
+}
 
-impl Source<'_> {
+impl Source {
     fn line(&mut self, line: &str) -> Result<(), GraphCompileError> {
-        if self.0.len() + line.len() + 1 > MAX_SOURCE_BYTES {
+        if self.text.len() + line.len() + 1 > MAX_SOURCE_BYTES {
             return Err(GraphCompileError::SourceTooLarge);
         }
-        self.0.push_str(line);
-        self.0.push('\n');
+        self.text.push_str(line);
+        self.text.push('\n');
         Ok(())
     }
 }

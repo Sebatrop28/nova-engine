@@ -153,7 +153,9 @@ node kinds, and directional connections between named ports:
   be used by update flow. Input query nodes use the same snapshot and
   neutral defaults as handwritten Rhai.
 - `Number`, `Add` and `Mul` supply numeric values; `Compare` compares
-  two numbers and feeds a `Branch` condition. `Translate` adds to local
+  two numbers and feeds a `Branch` condition. Finite numbers use Rhai's
+  strict ordering tolerance; infinities sort outside finite values, and
+  NaN is unordered and unequal to every value. `Translate` adds to local
   position; `SetPosition` replaces it; `Rotate` adds local radians.
   `Log` emits its configured message at info level.
 - `from_ron` and `to_ron` validate persisted graphs, including versions,

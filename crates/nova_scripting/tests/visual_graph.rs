@@ -257,6 +257,110 @@ fn compare_operators_are_complementary_at_the_rhai_float_tolerance_boundary() {
 }
 
 #[test]
+fn rhai_float_operators_have_gaps_at_the_tolerance_boundary_and_on_nonfinite_values() {
+    let source = r#"
+        fn on_start() {
+            let a = 1.0;
+            let b = 0.9999999999999998;
+            let inf = 1.7976931348623157e308 * 2.0;
+            let nan = inf * 0.0;
+            if a == b && !(a > b) && !(a <= b) {
+                log_info("tolerance boundary");
+            }
+            if is_infinite(inf) && !(inf > a) && !(-inf < a) {
+                log_info("infinities");
+            }
+            if is_nan(nan) && !(nan == a) && !(nan != a) {
+                log_info("NaN");
+            }
+        }
+    "#;
+    let mut script =
+        ScriptInstance::from_source("raw Rhai comparisons", source, Transform2d::default())
+            .unwrap();
+    script.on_start().unwrap();
+    assert_eq!(
+        script
+            .drain_logs()
+            .into_iter()
+            .map(|log| log.message)
+            .collect::<Vec<_>>(),
+        ["tolerance boundary", "infinities", "NaN"]
+    );
+}
+
+#[test]
+fn compare_operators_order_overflowed_values_and_treat_nan_as_unordered() {
+    use NodeKind::*;
+    let operators = [
+        Comparison::Equal,
+        Comparison::NotEqual,
+        Comparison::Less,
+        Comparison::LessOrEqual,
+        Comparison::Greater,
+        Comparison::GreaterOrEqual,
+    ];
+    for (a, b, outcomes) in [
+        (7, 2, [false, true, false, false, true, true]),
+        (8, 2, [false, true, true, true, false, false]),
+        (2, 7, [false, true, true, true, false, false]),
+        (2, 8, [false, true, false, false, true, true]),
+        (7, 8, [false, true, false, false, true, true]),
+        (7, 7, [true, false, false, true, false, true]),
+        (8, 8, [true, false, false, true, false, true]),
+        (9, 2, [false, true, false, false, false, false]),
+        (2, 9, [false, true, false, false, false, false]),
+        (9, 9, [false, true, false, false, false, false]),
+    ] {
+        for (comparison, expected) in operators.into_iter().zip(outcomes) {
+            let program = graph(
+                vec![
+                    (1, OnStart),
+                    (2, Number(1.0)),
+                    (3, Number(f64::MAX)),
+                    (4, Number(2.0)),
+                    (5, Number(-2.0)),
+                    (6, Number(0.0)),
+                    (7, Mul),
+                    (8, Mul),
+                    (9, Mul),
+                    (10, Compare(comparison)),
+                    (11, Branch),
+                    (
+                        12,
+                        Log {
+                            message: "true".into(),
+                        },
+                    ),
+                ],
+                &[
+                    (1, "out", 11, "in"),
+                    (3, "value", 7, "a"),
+                    (4, "value", 7, "b"),
+                    (3, "value", 8, "a"),
+                    (5, "value", 8, "b"),
+                    (7, "value", 9, "a"),
+                    (6, "value", 9, "b"),
+                    (a, "value", 10, "a"),
+                    (b, "value", 10, "b"),
+                    (10, "value", 11, "condition"),
+                    (11, "true", 12, "in"),
+                ],
+            );
+            let source = program.compile_rhai().unwrap();
+            let mut script =
+                ScriptInstance::from_source("compare", &source, Transform2d::default()).unwrap();
+            script.on_start().unwrap();
+            assert_eq!(
+                !script.drain_logs().is_empty(),
+                expected,
+                "{comparison:?} for nodes {a} and {b}"
+            );
+        }
+    }
+}
+
+#[test]
 fn validates_ports_types_and_connection_cardinality() {
     use NodeKind::*;
     let make = |edges: &[(NodeId, &str, NodeId, &str)]| {
