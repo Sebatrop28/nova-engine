@@ -20,9 +20,26 @@ Add a `script` component to an entity in your scene `.ron` file:
 
 Script paths are resolved relative to the scene file's directory and must satisfy `Script::is_valid_path`:
 
-- Relative forward-slash path ending in `.rhai` (non-empty file stem).
+- Relative forward-slash path ending in `.rhai` or `.vscript.ron` (non-empty file stem).
 - No empty segments, `.` or `..` segments, `\`, `:`, or NUL bytes.
 - Must refer to a regular file and cannot traverse symbolic links.
+
+## Visual Scripts (`.vscript.ron`)
+
+Entities can attach a versioned RON visual script graph (`VisualScriptGraph`) directly via `Script.path`:
+
+```ron
+script: Some((path: "visual_scripted.vscript.ron")),
+```
+
+At startup (on desktop, Android, and WebAssembly), `nova_runtime` parses the `.vscript.ron` file with `VisualScriptGraph::from_ron`, validates and compiles it to Rhai via `compile_rhai()`, and executes the generated script inside `ScriptInstance` under the same sandbox limits and error isolation as handwritten `.rhai` scripts.
+
+Run the checked-in visual script sample headlessly or windowed:
+
+```sh
+cargo run --locked -p nova_runtime -- --headless --ticks 3 assets/scenes/visual_scripted.ron
+cargo run --locked -p nova_runtime -- assets/scenes/visual_scripted.ron
+```
 
 ## Sandbox Limits
 
@@ -46,7 +63,7 @@ Every scripted entity runs in its own isolated `ScriptInstance` with strict reso
 
 ## Script Lifecycle
 
-1. **Load & top-level initialization**: When the scene spawns, `nova_runtime` compiles each `.rhai` file and executes its top-level statements once. Top-level `let` variables persist in the script's scope across frames; top-level `const` bindings are exposed inside functions via the `global::` module (for example, `global::SPEED`).
+1. **Load & top-level initialization**: When the scene spawns, `nova_runtime` compiles each `.rhai` file (or parses and compiles each `.vscript.ron` graph via `compile_rhai()`) and executes its top-level statements once. Top-level `let` variables persist in the script's scope across frames; top-level `const` bindings are exposed inside functions via the `global::` module (for example, `global::SPEED`).
 2. **`fn on_start()`** *(optional, 0 parameters)*: Called once during Bevy `Startup` right after the scene spawns.
 3. **`fn on_update(dt)`** *(optional, 1 parameter)*: Called every `Update` frame with `dt` as the elapsed frame time in seconds (`f64`), alongside a read-only snapshot of the current frame's input actions.
 4. **`fn on_collision(other_name)` / `fn on_trigger(other_name)`** *(optional, 1 parameter each)*: Called for both entities on the first fixed tick of a contact, with the other entity's scene name as a string. If either collider is a trigger, only `on_trigger` runs; otherwise only `on_collision` runs. The callback can fire again after a tick with no contact. Contact damage for the tick is applied before either callback.

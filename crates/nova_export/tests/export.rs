@@ -494,6 +494,138 @@ fn cli_exports_a_relocatable_desktop_bundle_that_runs_headlessly() {
     );
 }
 
+#[test]
+fn exports_visual_scripted_scene_to_desktop_android_and_wasm() {
+    let sample = Sample::new();
+    let visual_graph = include_str!("../../../assets/scenes/visual_scripted.vscript.ron");
+    sample.write("scenes/Relay Area/scripts/relay.vscript.ron", visual_graph);
+    let mut entry_scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = entry_scene.entities()[0].id();
+    *entry_scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "scripts/relay.vscript.ron".into(),
+    });
+    sample.write(ENTRY, entry_scene.to_ron().unwrap());
+
+    // Desktop export + headless verification + relocated launch
+    let desktop_bundle = sample.dir.path().join("desktop visual bundle");
+    let desktop_manifest = export(&sample.manifest, &runtime_binary(), &desktop_bundle).unwrap();
+    assert_eq!(
+        fs::read_to_string(desktop_bundle.join("scenes/Relay Area/scripts/relay.vscript.ron"))
+            .unwrap(),
+        visual_graph
+    );
+    assert_success(launch_headless(&desktop_bundle, &desktop_manifest.launcher));
+
+    // Android export
+    let android_bundle = sample.dir.path().join("android visual bundle");
+    let config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();
+    export_android(&sample.manifest, &config, &android_bundle).unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            android_bundle.join("src/main/assets/scenes/Relay Area/scripts/relay.vscript.ron")
+        )
+        .unwrap(),
+        visual_graph
+    );
+    let packaged =
+        fs::read_to_string(android_bundle.join("crates/nova_runtime/src/packaged.rs")).unwrap();
+    assert!(
+        packaged.contains("scenes/Relay Area/scripts/relay.vscript.ron"),
+        "{packaged}"
+    );
+
+    // WebAssembly export
+    let wasm_bundle = sample.dir.path().join("wasm visual bundle");
+    export_wasm(&sample.manifest, &wasm_bundle).unwrap();
+    assert_eq!(
+        fs::read_to_string(wasm_bundle.join("scenes/Relay Area/scripts/relay.vscript.ron"))
+            .unwrap(),
+        visual_graph
+    );
+    let web_content =
+        fs::read_to_string(wasm_bundle.join("build/crates/nova_runtime/src/web_content.rs"))
+            .unwrap();
+    assert!(
+        web_content.contains("scenes/Relay Area/scripts/relay.vscript.ron"),
+        "{web_content}"
+    );
+}
+
+#[test]
+fn rejects_missing_and_invalid_visual_scripts_before_packaging() {
+    let sample = Sample::new();
+    let config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();
+    let mut entry_scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = entry_scene.entities()[0].id();
+    *entry_scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "scripts/bad.vscript.ron".into(),
+    });
+    sample.write(ENTRY, entry_scene.to_ron().unwrap());
+
+    let assert_all_targets_fail = |expected: &str| {
+        let desktop_err = export(
+            &sample.manifest,
+            &sample.dir.path().join("missing-runtime"),
+            &sample.bundle,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(desktop_err.contains(expected), "desktop: {desktop_err}");
+        assert!(!sample.bundle.exists());
+
+        let android_err = export_android(&sample.manifest, &config, &sample.bundle)
+            .unwrap_err()
+            .to_string();
+        assert!(android_err.contains(expected), "android: {android_err}");
+        assert!(!sample.bundle.exists());
+
+        let wasm_err = export_wasm(&sample.manifest, &sample.bundle)
+            .unwrap_err()
+            .to_string();
+        assert!(wasm_err.contains(expected), "wasm: {wasm_err}");
+        assert!(!sample.bundle.exists());
+    };
+
+    // Missing file
+    assert_all_targets_fail("bad.vscript.ron");
+
+    // Malformed RON
+    sample.write("scenes/Relay Area/scripts/bad.vscript.ron", "(version: 1,");
+    assert_all_targets_fail("invalid visual script");
+
+    // Invalid graph (cycle)
+    sample.write(
+        "scenes/Relay Area/scripts/bad.vscript.ron",
+        r#"(
+            version: 1,
+            nodes: [(id: 1, kind: Log(message: "loop"))],
+            connections: [(from: (node: 1, port: "out"), to: (node: 1, port: "in"))],
+        )"#,
+    );
+    assert_all_targets_fail("cycle");
+
+    // Uncompilable graph (string exceeds sandbox limit)
+    sample.write(
+        "scenes/Relay Area/scripts/bad.vscript.ron",
+        format!(
+            r#"(
+                version: 1,
+                nodes: [(id: 1, kind: OnStart), (id: 2, kind: Log(message: {:?}))],
+                connections: [(from: (node: 1, port: "out"), to: (node: 2, port: "in"))],
+            )"#,
+            "x".repeat(4097)
+        ),
+    );
+    assert_all_targets_fail("could not compile visual script");
+
+    // Manifest entry_scene cannot point to a .vscript.ron file
+    sample.write(
+        "project.ron",
+        r#"(version: 1, name: "Bad Entry", entry_scene: "scenes/Relay Area/scripts/bad.vscript.ron")"#,
+    );
+    assert_all_targets_fail("invalid entry scene");
+}
+
 fn runtime_binary() -> PathBuf {
     let profile_dir = Path::new(EXPORTER).parent().unwrap();
     let name = format!("nova_runtime{}", std::env::consts::EXE_SUFFIX);

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Run `.vscript.ron` visual scripts directly on scene entities in `nova_runtime`
+  (native desktop, Android, and `wasm32`) by parsing `VisualScriptGraph::from_ron`,
+  compiling via `compile_rhai()`, and executing inside `ScriptInstance` with full
+  error isolation. Extend `Script::is_valid_path` in `nova_core` for `.vscript.ron`,
+  validate and bundle `.vscript.ron` graphs across desktop, Android, and WebAssembly
+  in `nova_export`, and add the `assets/scenes/visual_scripted.ron` +
+  `assets/scenes/visual_scripted.vscript.ron` sample.
 - Add trigger colliders, Rhai `on_collision(other_name)` and
   `on_trigger(other_name)` hooks, optional Health/Damage components, and Rhai
   self-health and damage APIs. Add the Combat Lab and `--headless --ticks N`

@@ -1,10 +1,8 @@
 use crate::input::ActionFrame;
 use crate::Vitality;
 use bevy::prelude::*;
-#[cfg(not(target_arch = "wasm32"))]
-use nova_core::Script;
-use nova_core::{EntityId, HealthState, Scene, Transform2D};
-use nova_scripting::{LogLevel, ScriptInstance};
+use nova_core::{EntityId, HealthState, Scene, Script, Transform2D};
+use nova_scripting::{visual::VisualScriptGraph, LogLevel, ScriptInstance};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, io::ErrorKind, path::Path};
@@ -292,6 +290,11 @@ fn load_script(
     health: Option<HealthState>,
 ) -> Result<ScriptInstance, String> {
     let path = resolve_script_path(root, relative)?;
+    if Script::is_visual_script_path(relative) {
+        let source =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        return load_visual_script(&path.to_string_lossy(), &source, transform, health);
+    }
     ScriptInstance::from_file_with_health(path, to_script_transform(transform), health)
         .map_err(|error| error.to_string())
 }
@@ -303,9 +306,17 @@ fn load_script(
     transform: Transform2D,
     health: Option<HealthState>,
 ) -> Result<ScriptInstance, String> {
+    if !Script::is_valid_path(relative) {
+        return Err(format!(
+            "script path {relative:?} must be a relative .rhai or .vscript.ron path inside the scene directory"
+        ));
+    }
     let path = root.join(relative);
     let source = crate::web::script_source(&path)
         .ok_or_else(|| format!("could not find bundled script {}", path.display()))?;
+    if Script::is_visual_script_path(relative) {
+        return load_visual_script(&path.to_string_lossy(), source, transform, health);
+    }
     ScriptInstance::from_source_with_health(
         path.to_string_lossy(),
         source,
@@ -315,11 +326,26 @@ fn load_script(
     .map_err(|error| error.to_string())
 }
 
+fn load_visual_script(
+    name: &str,
+    source: &str,
+    transform: Transform2D,
+    health: Option<HealthState>,
+) -> Result<ScriptInstance, String> {
+    let graph = VisualScriptGraph::from_ron(source)
+        .map_err(|error| format!("{name}: invalid visual script: {error}"))?;
+    let compiled = graph
+        .compile_rhai()
+        .map_err(|error| format!("{name}: could not compile visual script: {error}"))?;
+    ScriptInstance::from_source_with_health(name, &compiled, to_script_transform(transform), health)
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_script_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !Script::is_valid_path(relative) {
         return Err(format!(
-            "script path {relative:?} must be a relative .rhai path inside the scene directory"
+            "script path {relative:?} must be a relative .rhai or .vscript.ron path inside the scene directory"
         ));
     }
     let mut path = root.to_path_buf();

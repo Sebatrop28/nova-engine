@@ -9,7 +9,8 @@ pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{AssetId, AssetKind, AssetRegistry};
-use nova_core::Scene;
+use nova_core::{Scene, Script};
+use nova_scripting::visual::VisualScriptGraph;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -262,7 +263,12 @@ fn is_scene(path: &Path) -> bool {
         && path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(".ron") && !name.ends_with(".meta.ron"))
+            .is_some_and(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".ron")
+                    && !lower.ends_with(".meta.ron")
+                    && !lower.ends_with(".vscript.ron")
+            })
 }
 
 fn validate_scene(
@@ -276,11 +282,27 @@ fn validate_scene(
     for entity in scene.entities() {
         if let Some(script) = &entity.script {
             let context = format!("scene {}, script on entity {}", path.display(), entity.id());
-            let script = directory.join(&script.path);
-            require_file(&script, &context)?;
+            let script_path = directory.join(&script.path);
+            require_file(&script_path, &context)?;
             if let Some(paths) = packaged {
-                paths.require_exact_path(&script, &context)?;
-                at(&script, fs::read_to_string(&script))?;
+                paths.require_exact_path(&script_path, &context)?;
+            }
+            if Script::is_visual_script_path(&script.path) {
+                let source = at(&script_path, fs::read_to_string(&script_path))?;
+                let graph = VisualScriptGraph::from_ron(&source).map_err(|error| {
+                    ExportError(format!(
+                        "{context}: invalid visual script {}: {error}",
+                        script_path.display()
+                    ))
+                })?;
+                graph.compile_rhai().map_err(|error| {
+                    ExportError(format!(
+                        "{context}: could not compile visual script {}: {error}",
+                        script_path.display()
+                    ))
+                })?;
+            } else if packaged.is_some() {
+                at(&script_path, fs::read_to_string(&script_path))?;
             }
         }
         if let Some(audio) = &entity.audio_source {
