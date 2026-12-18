@@ -5,6 +5,7 @@ mod export;
 mod hierarchy;
 mod inspector;
 mod layout;
+mod project;
 mod viewport;
 mod visual_script;
 mod visual_script_document;
@@ -31,6 +32,7 @@ use export::{ExportResult, Target};
 use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
+use project::{ProjectManager, ProjectSection};
 use viewport::Viewport;
 use visual_script::VisualScriptEditor;
 
@@ -61,7 +63,9 @@ fn main() -> AppExit {
         .add_plugins(EguiPlugin::default())
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn(Camera2d);
-            commands.insert_resource(Document::startup());
+            let document = Document::startup();
+            commands.insert_resource(ProjectManager::load(&document));
+            commands.insert_resource(document);
             info!("NOVA Editor started");
         })
         .add_systems(EguiPrimaryContextPass, editor_ui)
@@ -71,7 +75,7 @@ fn main() -> AppExit {
 
 fn editor_ui(
     mut contexts: EguiContexts,
-    mut document: ResMut<Document>,
+    (mut document, mut projects): (ResMut<Document>, ResMut<ProjectManager>),
     mut layout: ResMut<EditorLayout>,
     logs: Res<LogBuffer>,
     mut editor: Local<Editor>,
@@ -81,17 +85,28 @@ fn editor_ui(
     let ctx = contexts.ctx_mut()?;
     editor.poll_playback(ctx);
     editor.poll_export(ctx);
-    if close.read().last().is_some()
-        && editor.request_quit(&document)
-        && editor.visual_script.confirm_quit()
-    {
-        exit.write(AppExit::Success);
-        return Ok(());
+    if close.read().last().is_some() {
+        projects.close();
+        if editor.request_quit(&document) && editor.visual_script.confirm_quit() {
+            exit.write(AppExit::Success);
+            return Ok(());
+        }
     }
 
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                for (label, section) in [
+                    ("Project Manager…", ProjectSection::Overview),
+                    ("New Project…", ProjectSection::New),
+                    ("Open Project…", ProjectSection::Open),
+                ] {
+                    if ui.button(label).clicked() {
+                        projects.show(section);
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 editor.file_menu(ui, &mut document);
                 ui.separator();
                 if ui.button("Quit").clicked() {
@@ -127,6 +142,8 @@ fn editor_ui(
                 .map_or_else(|| "Unsaved scene".into(), |path| path.display().to_string());
             ui.label(format!("{}{}", document.scene().name, dirty))
                 .on_hover_text(path);
+            projects.sync_document(&document);
+            projects.status(ui);
         });
     });
 
@@ -158,12 +175,21 @@ fn editor_ui(
         layout.focus_visual_script();
     }
     editor.file_dialog(ctx, &mut document, &mut exit);
-    if editor.dialog.is_none() && editor.visual_script.file_dialog(ctx) {
-        exit.write(AppExit::Success);
+    if editor.dialog.is_none() {
+        if let Some(replacement) = projects.modal(ctx, document.dirty()) {
+            editor.replace(&mut document, replacement);
+        }
+        if !projects.is_open() && editor.visual_script.file_dialog(ctx) {
+            exit.write(AppExit::Success);
+        }
     }
     let focus = ctx.memory(|memory| memory.focused());
     let editing_text = focus.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-    if editor.dialog.is_none() && !editor.visual_script.has_dialog() && !editing_text {
+    if editor.dialog.is_none()
+        && !projects.is_open()
+        && !editor.visual_script.has_dialog()
+        && !editing_text
+    {
         if layout.visual_script_focused() {
             editor.visual_script.shortcuts(ctx);
         } else {

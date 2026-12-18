@@ -12,6 +12,7 @@ use nova_editor::command::{Command, CommandStack};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::console::LogBuffer;
+use crate::project::resolve_sibling_binary;
 
 const SAMPLE: &str = "assets/scenes/sample.ron";
 const SAMPLE_SOURCE: &str = include_str!("../../../assets/scenes/sample.ron");
@@ -315,9 +316,9 @@ impl Playback {
         logs: &LogBuffer,
         ctx: &egui::Context,
     ) -> Result<Self, String> {
-        let runtime = env::current_exe()
-            .map_err(|error| error.to_string())?
-            .with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
+        let editor = env::current_exe().map_err(|error| error.to_string())?;
+        let search_path = env::var_os("PATH");
+        let runtime = resolve_sibling_binary(&editor, "nova_runtime", search_path.as_deref())?;
         let source = document.play_source()?;
         let child = Process::new(&runtime)
             .arg("--assets")
@@ -327,12 +328,7 @@ impl Playback {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| {
-                format!(
-                    "Could not launch {}: {error}. Build nova_runtime first.",
-                    runtime.display()
-                )
-            })?;
+            .map_err(|error| format!("Could not launch {}: {error}", runtime.display()))?;
         let mut playback = Self { child, source };
         let stdout = playback
             .child

@@ -1,0 +1,708 @@
+use std::{
+    env,
+    ffi::OsStr,
+    fs, io,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+use nova_core::Scene;
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::document::Document;
+use crate::layout::config_dir;
+
+const MANIFEST: &str = "project.ron";
+const VERSION: u32 = 1;
+const MAIN_SCENE: &str = "scenes/main.ron";
+const RECENT_LIMIT: usize = 10;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectManifest {
+    pub(crate) version: u32,
+    pub(crate) name: String,
+    pub(crate) entry_scene: String,
+}
+
+impl ProjectManifest {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        let source = fs::read_to_string(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        ron::from_str(&source)
+            .map_err(|error| format!("Invalid project manifest {}: {error}", path.display()))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ActiveProject {
+    root: PathBuf,
+    manifest: ProjectManifest,
+}
+
+impl ActiveProject {
+    fn from_document(document: &Document) -> Option<Self> {
+        document.path.as_ref()?;
+        open_project(&document.project_root()?)
+            .ok()
+            .map(|(project, _)| project)
+    }
+}
+
+pub(crate) fn create_project(root: &Path, name: &str) -> Result<(ActiveProject, PathBuf), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Project name cannot be blank.".into());
+    }
+    if root.as_os_str().is_empty() {
+        return Err("Enter a directory for the project.".into());
+    }
+    fs::create_dir_all(root)
+        .map_err(|error| format!("Could not create {}: {error}", root.display()))?;
+    let root = fs::canonicalize(root)
+        .map_err(|error| format!("Could not resolve {}: {error}", root.display()))?;
+    let manifest_path = root.join(MANIFEST);
+    let entry = root.join(MAIN_SCENE);
+    for path in [&manifest_path, &entry] {
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Err(format!("{} already exists.", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("Could not check {}: {error}", path.display())),
+        }
+    }
+    for folder in ["scenes", "assets", "scripts"] {
+        let path = root.join(folder);
+        match fs::create_dir(&path) {
+            Ok(()) => (),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) => {}
+            Err(error) => return Err(format!("Could not create {}: {error}", path.display())),
+        }
+    }
+    let manifest = ProjectManifest {
+        version: VERSION,
+        name: name.into(),
+        entry_scene: MAIN_SCENE.into(),
+    };
+    let manifest_text = ron::to_string(&manifest).map_err(|error| error.to_string())?;
+    let scene_text = Scene::new(name)
+        .to_ron()
+        .map_err(|error| error.to_string())?;
+    write_file(&entry, &scene_text, false)
+        .map_err(|error| format!("Could not write {}: {error}", entry.display()))?;
+    write_file(&manifest_path, &manifest_text, false)
+        .map_err(|error| format!("Could not write {}: {error}", manifest_path.display()))?;
+    Ok((ActiveProject { root, manifest }, entry))
+}
+
+pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), String> {
+    if path.as_os_str().is_empty() {
+        return Err("Enter a project directory or project.ron path.".into());
+    }
+    let directory = if !path.is_dir() && path.file_name() == Some(OsStr::new(MANIFEST)) {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    } else {
+        path
+    };
+    if !directory.is_dir() {
+        return Err(format!(
+            "Project directory not found: {}",
+            directory.display()
+        ));
+    }
+    let root = fs::canonicalize(directory)
+        .map_err(|error| format!("Could not resolve {}: {error}", directory.display()))?;
+    let manifest = ProjectManifest::read(&root.join(MANIFEST))?;
+    if manifest.version != VERSION {
+        return Err(format!(
+            "Unsupported project version {}; expected {VERSION}.",
+            manifest.version
+        ));
+    }
+    if manifest.name.trim().is_empty() {
+        return Err("Project name cannot be blank.".into());
+    }
+    let entry = &manifest.entry_scene;
+    if !entry.starts_with("scenes/")
+        || entry.contains(['\\', ':', '\0'])
+        || entry.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(format!(
+            "Invalid entry scene {entry:?}: expected a relative path under scenes/."
+        ));
+    }
+    let entry = root.join(entry);
+    if !entry.is_file() {
+        return Err(format!("Entry scene not found: {}", entry.display()));
+    }
+    let resolved = fs::canonicalize(&entry)
+        .map_err(|error| format!("Could not resolve {}: {error}", entry.display()))?;
+    if !resolved.starts_with(root.join("scenes")) {
+        return Err(format!(
+            "Entry scene must stay under scenes/: {}",
+            entry.display()
+        ));
+    }
+    Ok((ActiveProject { root, manifest }, entry))
+}
+
+fn write_file(path: &Path, text: &str, replace: bool) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    if replace {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    }
+    .map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+struct RecentProject {
+    root: PathBuf,
+    name: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct RecentProjects {
+    entries: Vec<RecentProject>,
+}
+
+impl RecentProjects {
+    fn load_from(path: &Path) -> Self {
+        let result = fs::read_to_string(path)
+            .and_then(|text| ron::from_str::<Self>(&text).map_err(io::Error::other));
+        match result {
+            Ok(list) => {
+                let mut recents = Self::default();
+                for recent in list.entries.into_iter().rev() {
+                    recents.record(&recent.root, &recent.name);
+                }
+                recents
+            }
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    bevy::log::warn!(
+                        "Could not load recent projects at {}: {error}",
+                        path.display()
+                    );
+                }
+                Self::default()
+            }
+        }
+    }
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        let text = ron::to_string(self).map_err(io::Error::other)?;
+        write_file(path, &text, true)
+    }
+
+    fn record(&mut self, root: &Path, name: &str) {
+        let root = normalize_root(root);
+        self.remove(&root);
+        self.entries.insert(
+            0,
+            RecentProject {
+                root,
+                name: name.into(),
+            },
+        );
+        self.entries.truncate(RECENT_LIMIT);
+    }
+
+    fn remove(&mut self, root: &Path) {
+        let normalized = normalize_root(root);
+        self.entries.retain(|project| {
+            project.root != root
+                && project.root != normalized
+                && normalize_root(&project.root) != normalized
+        });
+    }
+}
+
+fn normalize_root(root: &Path) -> PathBuf {
+    if let Ok(path) = fs::canonicalize(root) {
+        return path;
+    }
+    let Ok(absolute) = std::path::absolute(root) else {
+        return root.to_path_buf();
+    };
+    let mut normalized = PathBuf::new();
+    for part in absolute.components() {
+        if part == Component::ParentDir {
+            normalized.pop();
+        } else {
+            normalized.push(part);
+        }
+    }
+    normalized
+}
+
+pub(crate) fn resolve_sibling_binary(
+    exe_path: &Path,
+    name: &str,
+    path_env: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let sibling = exe_path.with_file_name(&name);
+    let nested = exe_path.with_file_name("bin").join(&name);
+    [sibling, nested]
+        .into_iter()
+        .chain(
+            path_env
+                .into_iter()
+                .flat_map(env::split_paths)
+                .map(|dir| dir.join(&name)),
+        )
+        .find(|path| path.is_file())
+        .map(|path| std::path::absolute(&path).unwrap_or(path))
+        .ok_or_else(|| format!("Could not find {name}. Place it next to nova_editor or on PATH."))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectSection {
+    Overview,
+    New,
+    Open,
+}
+
+enum ProjectAction {
+    Create { root: PathBuf, name: String },
+    Open(PathBuf),
+}
+
+impl ProjectAction {
+    fn load(self) -> Result<(ActiveProject, Document), String> {
+        let (project, entry) = match self {
+            Self::Create { root, name } => create_project(&root, &name),
+            Self::Open(path) => open_project(&path),
+        }?;
+        let document = Document::open(&entry)
+            .map_err(|error| format!("Could not open {}: {error}", entry.display()))?;
+        Ok((project, document))
+    }
+}
+
+#[derive(bevy::prelude::Resource)]
+pub(crate) struct ProjectManager {
+    active: Option<ActiveProject>,
+    scene_path: Option<PathBuf>,
+    recents_path: Option<PathBuf>,
+    recents: RecentProjects,
+    dialog: Option<ProjectDialog>,
+}
+
+#[derive(Default)]
+struct ProjectDialog {
+    name: String,
+    directory: String,
+    open_path: String,
+    focus: Option<ProjectSection>,
+    pending: Option<ProjectAction>,
+    error: Option<String>,
+}
+
+impl ProjectManager {
+    pub(crate) fn load(document: &Document) -> Self {
+        let recents_path = config_dir().map(|dir| dir.join("recent_projects.ron"));
+        Self::load_from(document, recents_path)
+    }
+
+    fn load_from(document: &Document, recents_path: Option<PathBuf>) -> Self {
+        let mut manager = Self {
+            active: ActiveProject::from_document(document),
+            scene_path: document.path.clone(),
+            recents: recents_path
+                .as_deref()
+                .map_or_else(RecentProjects::default, RecentProjects::load_from),
+            recents_path,
+            dialog: None,
+        };
+        manager.record_active();
+        manager
+    }
+
+    pub(crate) fn sync_document(&mut self, document: &Document) {
+        if self.scene_path != document.path {
+            self.scene_path.clone_from(&document.path);
+            self.active = ActiveProject::from_document(document);
+        }
+    }
+
+    fn record_active(&mut self) {
+        if let Some(project) = &self.active {
+            self.recents.record(&project.root, &project.manifest.name);
+            if let Err(error) = self.save_recents() {
+                bevy::log::warn!("{error}");
+            }
+        }
+    }
+
+    fn save_recents(&self) -> Result<(), String> {
+        if let Some(path) = &self.recents_path {
+            self.recents.save_to(path).map_err(|error| {
+                format!(
+                    "Could not save recent projects at {}: {error}",
+                    path.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn status(&mut self, ui: &mut egui::Ui) {
+        let button = match &self.active {
+            Some(project) => ui
+                .button(format!("Project: {}", project.manifest.name))
+                .on_hover_text(project.root.display().to_string()),
+            None => ui.button("Project: None"),
+        };
+        if button.clicked() {
+            self.show(ProjectSection::Overview);
+        }
+    }
+
+    pub(crate) fn show(&mut self, section: ProjectSection) {
+        self.dialog = Some(ProjectDialog {
+            focus: Some(section),
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.dialog = None;
+    }
+
+    pub(crate) fn modal(&mut self, ctx: &egui::Context, dirty: bool) -> Option<Document> {
+        let mut dialog = self.dialog.take()?;
+        let mut action = None;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("project_manager")).show(ctx, |ui| {
+            ui.set_width(490.0);
+            ui.heading("Project Manager");
+            if dialog.pending.is_some() {
+                ui.label("Discard unsaved scene changes before switching projects?");
+                ui.horizontal(|ui| {
+                    if ui.button("Discard Changes").clicked() {
+                        action = dialog.pending.take();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        dialog.pending = None;
+                    }
+                });
+                return;
+            }
+
+            ui.strong("Active Project");
+            if let Some(project) = &self.active {
+                ui.label(&project.manifest.name);
+                ui.label(format!("Root: {}", project.root.display()));
+                ui.label(format!("Entry scene: {}", project.manifest.entry_scene));
+            } else {
+                ui.label("No active project");
+            }
+            ui.separator();
+            ui.strong("New Project");
+            ui.label("Project Name");
+            let name = ui.text_edit_singleline(&mut dialog.name);
+            if matches!(dialog.focus, Some(ProjectSection::New)) {
+                name.request_focus();
+            }
+            ui.label("Directory");
+            ui.text_edit_singleline(&mut dialog.directory);
+            if ui.button("Create Project").clicked() {
+                action = dialog.request(
+                    ProjectAction::Create {
+                        root: PathBuf::from(dialog.directory.trim()),
+                        name: dialog.name.clone(),
+                    },
+                    dirty,
+                );
+            }
+            ui.separator();
+            ui.strong("Open Project");
+            ui.label("Project directory or project.ron");
+            let path = ui.text_edit_singleline(&mut dialog.open_path);
+            if matches!(dialog.focus, Some(ProjectSection::Open)) {
+                path.request_focus();
+            }
+            dialog.focus = None;
+            if ui.button("Open Project").clicked() {
+                action = dialog.request(
+                    ProjectAction::Open(PathBuf::from(dialog.open_path.trim())),
+                    dirty,
+                );
+            }
+            ui.separator();
+            ui.strong("Recent Projects");
+            if self.recents.entries.is_empty() {
+                ui.label("No recent projects");
+            }
+            let mut remove = None;
+            egui::ScrollArea::vertical()
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for project in &self.recents.entries {
+                        ui.push_id(&project.root, |ui| {
+                            ui.horizontal(|ui| {
+                                let exists = project.root.join(MANIFEST).is_file();
+                                if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
+                                    action = dialog
+                                        .request(ProjectAction::Open(project.root.clone()), dirty);
+                                }
+                                if ui.button("Remove").clicked() {
+                                    remove = Some(project.root.clone());
+                                }
+                                ui.label(&project.name);
+                                if !exists {
+                                    ui.weak("(missing)");
+                                }
+                            });
+                            ui.weak(project.root.display().to_string());
+                        });
+                    }
+                });
+            if let Some(root) = remove {
+                self.recents.remove(&root);
+                dialog.error = self.save_recents().err();
+            }
+            if let Some(error) = &dialog.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            close = ui.button("Close").clicked();
+        });
+        if close || (modal.should_close() && dialog.pending.take().is_none()) {
+            return None;
+        }
+        if let Some(action) = action {
+            match action.load() {
+                Ok((project, document)) => {
+                    bevy::log::info!(
+                        "Opened project {} at {}",
+                        project.manifest.name,
+                        project.root.display()
+                    );
+                    self.scene_path.clone_from(&document.path);
+                    self.active = Some(project);
+                    self.record_active();
+                    return Some(document);
+                }
+                Err(error) => dialog.error = Some(error),
+            }
+        }
+        self.dialog = Some(dialog);
+        None
+    }
+}
+
+impl ProjectDialog {
+    fn request(&mut self, action: ProjectAction, dirty: bool) -> Option<ProjectAction> {
+        self.error = None;
+        if dirty {
+            self.pending = Some(action);
+            None
+        } else {
+            Some(action)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_records_the_active_project_and_unsaved_scenes_have_no_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, entry) = create_project(&dir.path().join("game"), "Game").unwrap();
+        let recents = dir.path().join("config").join("recent_projects.ron");
+        let document = Document::open(&entry).unwrap();
+        let mut manager = ProjectManager::load_from(&document, Some(recents.clone()));
+        assert_eq!(manager.active.as_ref().unwrap().root, project.root);
+        assert_eq!(RecentProjects::load_from(&recents).entries[0].name, "Game");
+        manager.sync_document(&Document::new(Scene::new("Standalone"), None));
+        assert!(manager.active.is_none());
+        manager.sync_document(&document);
+        assert_eq!(manager.active.unwrap().root, project.root);
+    }
+
+    #[test]
+    fn dirty_switch_waits_for_confirmation_before_touching_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        let mut dialog = ProjectDialog::default();
+        let action = || ProjectAction::Create {
+            root: root.clone(),
+            name: "Game".into(),
+        };
+        assert!(dialog.request(action(), true).is_none());
+        assert!(!root.exists());
+        dialog.pending = None;
+        assert!(!root.exists());
+        assert!(dialog.request(action(), true).is_none());
+        let (_, document) = dialog.pending.take().unwrap().load().unwrap();
+        assert_eq!(document.scene().name, "Game");
+        assert!(!document.dirty());
+        let (_, entry) = open_project(&root).unwrap();
+        fs::write(entry, "not a scene").unwrap();
+        let open = dialog.request(ProjectAction::Open(root), false).unwrap();
+        assert!(open.load().err().unwrap().contains("Could not open"));
+    }
+
+    #[test]
+    fn creates_a_project_without_overwriting_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("new");
+        assert!(create_project(&root, " ").unwrap_err().contains("blank"));
+        assert!(!root.exists());
+        assert!(create_project(Path::new(""), "Game").is_err());
+        let file = dir.path().join("file");
+        fs::write(&file, []).unwrap();
+        assert!(create_project(&file, "Game").is_err());
+        let (project, scene) = create_project(&root, " Game ").unwrap();
+        assert_eq!(project.root, root.canonicalize().unwrap());
+        for folder in ["scenes", "assets", "scripts"] {
+            assert!(root.join(folder).is_dir());
+        }
+        let manifest = ProjectManifest::read(&root.join(MANIFEST)).unwrap();
+        assert_eq!(manifest.version, VERSION);
+        assert_eq!(manifest.name, "Game");
+        assert_eq!(manifest.entry_scene, MAIN_SCENE);
+        assert_eq!(scene, project.root.join(MAIN_SCENE));
+        assert_eq!(Scene::load(scene).unwrap(), Scene::new("Game"));
+        assert!(create_project(&root, "Other")
+            .unwrap_err()
+            .contains("project.ron"));
+        fs::remove_file(root.join(MANIFEST)).unwrap();
+        assert!(create_project(&root, "Other")
+            .unwrap_err()
+            .contains("main.ron"));
+        assert_eq!(Scene::load(root.join(MAIN_SCENE)).unwrap().name, "Game");
+    }
+
+    #[test]
+    fn opens_a_directory_or_manifest_and_validates_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (created, scene) = create_project(dir.path(), "Game").unwrap();
+        let manifest_path = dir.path().join(MANIFEST);
+        for path in [dir.path(), manifest_path.as_path()] {
+            let (project, entry) = open_project(path).unwrap();
+            assert_eq!(project.root, created.root);
+            assert_eq!(project.manifest.name, "Game");
+            assert_eq!(entry, scene);
+        }
+        for (version, name, entry, message) in [
+            (2, "Game", MAIN_SCENE, "version"),
+            (1, " ", MAIN_SCENE, "blank"),
+            (1, "Game", "/scenes/main.ron", "Invalid entry"),
+            (1, "Game", "scenes/../main.ron", "Invalid entry"),
+            (1, "Game", "assets/main.ron", "Invalid entry"),
+            (1, "Game", "scenes/C:/main.ron", "Invalid entry"),
+            (1, "Game", "scenes/", "Invalid entry"),
+            (1, "Game", "scenes/missing.ron", "Entry scene not found"),
+        ] {
+            fs::write(
+                &manifest_path,
+                ron::to_string(&ProjectManifest {
+                    version,
+                    name: name.into(),
+                    entry_scene: entry.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(open_project(dir.path()).unwrap_err().contains(message));
+        }
+        fs::write(
+            &manifest_path,
+            "(version:1,name:\"Game\",entry_scene:\"scenes/main.ron\",extra:true)",
+        )
+        .unwrap();
+        assert!(open_project(dir.path())
+            .unwrap_err()
+            .contains("Invalid project manifest"));
+        assert!(open_project(Path::new("")).is_err());
+    }
+
+    #[test]
+    fn recents_are_deduplicated_capped_and_persisted_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join("recent_projects.ron");
+        let mut recents = RecentProjects::load_from(&path);
+        assert!(recents.entries.is_empty());
+        for index in 0..=RECENT_LIMIT {
+            recents.record(&dir.path().join(index.to_string()), &index.to_string());
+        }
+        let root = dir.path().join("2");
+        fs::create_dir(&root).unwrap();
+        recents.record(&root.join("..").join("2"), "Reopened");
+        assert_eq!(recents.entries.len(), RECENT_LIMIT);
+        assert_eq!(recents.entries[0].name, "Reopened");
+        assert_eq!(recents.entries[1].name, RECENT_LIMIT.to_string());
+        assert_eq!(recents.entries.last().unwrap().name, "1");
+        assert!(recents.entries.iter().all(|recent| recent.name != "2"));
+        recents.save_to(&path).unwrap();
+        let mut loaded = RecentProjects::load_from(&path);
+        assert_eq!(loaded.entries.len(), RECENT_LIMIT);
+        assert_eq!(loaded.entries[0].root, root.canonicalize().unwrap());
+        assert_eq!(loaded.entries[0].name, "Reopened");
+        loaded.remove(&root);
+        loaded.save_to(&path).unwrap();
+        assert_eq!(
+            RecentProjects::load_from(&path).entries.len(),
+            RECENT_LIMIT - 1
+        );
+        loaded.remove(&dir.path().join("missing").join("..").join("3"));
+        assert_eq!(loaded.entries.len(), RECENT_LIMIT - 2);
+        fs::write(&path, "not RON").unwrap();
+        assert!(RecentProjects::load_from(&path).entries.is_empty());
+        assert!(recents.save_to(&path.join("not-a-file")).is_err());
+    }
+
+    #[test]
+    fn prefers_the_sibling_then_bin_then_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("nova_editor");
+        let nested = dir.path().join("bin");
+        let on_path = dir.path().join("on-path");
+        let extra = dir.path().join("extra");
+        let path = env::join_paths([&extra, &on_path]).unwrap();
+        for folder in [&nested, &on_path, &extra] {
+            fs::create_dir(folder).unwrap();
+        }
+        let name = "nova_runtime";
+        let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+        fs::create_dir(extra.join(&filename)).unwrap();
+        for folder in [dir.path(), &nested, &on_path] {
+            fs::write(folder.join(&filename), []).unwrap();
+        }
+        for folder in [dir.path(), &nested, &on_path] {
+            let executable = folder.join(&filename);
+            assert_eq!(
+                resolve_sibling_binary(&editor, name, Some(&path)).unwrap(),
+                executable
+            );
+            fs::remove_file(executable).unwrap();
+        }
+        let error = resolve_sibling_binary(&editor, name, Some(&path)).unwrap_err();
+        for word in [&filename, "nova_editor", "PATH"] {
+            assert!(error.contains(word));
+        }
+        assert!(resolve_sibling_binary(&editor, name, None).is_err());
+    }
+}
