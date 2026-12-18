@@ -27,10 +27,17 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<RpgState>()
         .init_resource::<Dialogue>()
         .init_resource::<MapTransferQueue>()
-        .add_message::<DialogueEvent>();
+        .add_message::<DialogueEvent>()
+        .add_systems(
+            Update,
+            (advance_dialogue, apply_map_transfer)
+                .chain()
+                .after(super::input::sample_keyboard)
+                .before(super::update_scripts),
+        );
 }
 
-pub(super) fn advance_dialogue(
+fn advance_dialogue(
     input: Res<super::input::GameInput>,
     mut dialogue: ResMut<Dialogue>,
     mut events: MessageWriter<DialogueEvent>,
@@ -44,7 +51,7 @@ pub(super) fn advance_dialogue(
     }
 }
 
-pub(super) fn apply_map_transfer(world: &mut World) {
+fn apply_map_transfer(world: &mut World) {
     if !world.contains_resource::<MapLoader>() {
         return;
     }
