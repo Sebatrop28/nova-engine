@@ -197,7 +197,9 @@ impl Document {
     }
 
     fn play_source(&self) -> Result<PlaySource, String> {
-        if let Some(path) = self.path.as_ref().filter(|_| !self.dirty()) {
+        if let Some(path) = self.path.as_ref().filter(|path| {
+            !self.dirty() && Scene::load(path).is_ok_and(|on_disk| on_disk == self.scene)
+        }) {
             return Ok(PlaySource::Saved(path.clone()));
         }
         self.play_snapshot().map(PlaySource::Snapshot)
@@ -216,7 +218,7 @@ impl Document {
             .map_err(|error| {
                 if needs_scene_dir {
                     format!(
-                        "Could not write the Play snapshot beside the scene in {}: {error}. Relative scripts and textures require a writable scene directory for unsaved playback.",
+                        "Could not write the Play snapshot beside the scene in {}: {error}. Relative scripts and textures require a writable scene directory when Play cannot reuse the saved file.",
                         dir.display()
                     )
                 } else {
@@ -402,6 +404,25 @@ mod tests {
             panic!("expected a sibling snapshot error")
         };
         assert!(error.contains("Relative scripts and textures require a writable scene directory"));
+    }
+
+    #[test]
+    fn play_snapshots_the_open_scene_when_the_saved_file_has_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        scene.save(&path).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let replacement = Scene::new("Edited outside this window");
+        replacement.save(&path).unwrap();
+
+        assert!(!doc.dirty());
+        let source = doc.play_source().unwrap();
+        assert!(matches!(&source, PlaySource::Snapshot(_)));
+        assert_ne!(source.path(), path);
+        assert_eq!(source.path().parent(), path.parent());
+        assert_eq!(Scene::load(source.path()).unwrap(), scene);
+        assert_eq!(Scene::load(&path).unwrap(), replacement);
     }
 
     #[test]

@@ -66,12 +66,12 @@ PNGs or colored quads, collider outlines, and markers for other entities.
 Pan and zoom are editor state, not authored camera properties.
 
 Play runs the adjacent `nova_runtime` executable on the saved file when
-there are no unsaved changes. Otherwise it writes a temporary RON snapshot
-without saving over the scene and keeps it until the child exits or is
-stopped. Legacy textures and scripts resolve beside the scene, so their
-snapshots need a writable scene directory. Imported asset IDs use the scene
-directory, or its parent for an `assets/scenes/` directory, as the runtime's
-`--assets` root.
+there are no unsaved changes and the file still matches the open scene.
+Otherwise it writes a temporary RON snapshot without saving over the scene
+and keeps it until the child exits or is stopped. Legacy textures and
+scripts resolve beside the scene, so their snapshots need a writable scene
+directory. Imported asset IDs use the scene directory, or its parent for an
+`assets/scenes/` directory, as the runtime's `--assets` root.
 Relative asset paths follow the scene after Save As; assets are not copied.
 
 ## Script host contract
