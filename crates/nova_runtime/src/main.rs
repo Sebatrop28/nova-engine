@@ -366,6 +366,24 @@ fn main() -> AppExit {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_project_tilemap(scene: &mut Scene, game_root: &Path) -> Result<(), String> {
+    if scene.tilemap.is_none() {
+        let path = game_root.join("tilemap.ron");
+        match fs::read_to_string(&path) {
+            Ok(source) => {
+                scene.tilemap = Some(
+                    nova_core::Tilemap::from_ron(&source)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                );
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn run(args: Args) -> Result<AppExit, String> {
     let mut project = args.load_project()?;
     let entry_path = if args.scene.is_none() {
@@ -389,22 +407,12 @@ fn run(args: Args) -> Result<AppExit, String> {
             |(root, _)| root,
         )
         .to_path_buf();
-    if scene.tilemap.is_none() {
-        let path = game_root.join("tilemap.ron");
-        match fs::read_to_string(&path) {
-            Ok(source) => {
-                scene.tilemap = Some(
-                    nova_core::Tilemap::from_ron(&source)
-                        .map_err(|error| format!("{}: {error}", path.display()))?,
-                );
-                validate_sprite_paths(&scene, |path| {
-                    resolve_legacy_texture_path(&file_path, path).is_ok()
-                })?;
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
-    }
+    load_project_tilemap(&mut scene, &game_root)?;
+    validate_sprite_paths(&scene, |path| {
+        resolve_legacy_texture_path(&file_path, path).is_ok()
+    })?;
+    #[cfg(nova_runtime_rpg)]
+    let game_root_for_maps = game_root.clone();
     #[cfg(nova_runtime_rpg)]
     let (rpg_database, rpg_state) = rpg_runtime::load_database(&game_root)?;
     #[cfg(all(nova_runtime_rpg, target_os = "android"))]
@@ -416,6 +424,9 @@ fn run(args: Args) -> Result<AppExit, String> {
         project.as_ref(),
         args.scene.as_ref().map(|_| file_path.as_path()),
     )?;
+    #[cfg(nova_runtime_rpg)]
+    let map_loader =
+        rpg_runtime::native_map_loader(file_path.clone(), root.clone(), game_root_for_maps);
     let input_map = input::GameInputMap(
         args.load_input_map(project.and_then(|(_, project)| project.input_map))?,
     );
@@ -427,7 +438,7 @@ fn run(args: Args) -> Result<AppExit, String> {
             .insert_resource(audio)
             .insert_resource(input_map);
         #[cfg(nova_runtime_rpg)]
-        app.insert_resource(rpg_runtime::native_map_loader(file_path, root))
+        app.insert_resource(map_loader)
             .insert_resource(rpg_runtime::SaveRoot(save_root))
             .insert_resource(rpg_database)
             .insert_resource(rpg_state);
@@ -455,8 +466,6 @@ fn run(args: Args) -> Result<AppExit, String> {
 
     let title = scene.name.clone();
     let script_root = file_path.clone();
-    #[cfg(nova_runtime_rpg)]
-    let map_loader = rpg_runtime::native_map_loader(file_path.clone(), root.clone());
     let file_path = file_path
         .to_str()
         .ok_or_else(|| {

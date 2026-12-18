@@ -436,7 +436,11 @@ fn apply_map_transfer(world: &mut World) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn native_map_loader(scene_root: PathBuf, asset_root: PathBuf) -> MapLoader {
+pub(super) fn native_map_loader(
+    scene_root: PathBuf,
+    asset_root: PathBuf,
+    game_root: PathBuf,
+) -> MapLoader {
     use std::{fs, path::Component};
 
     MapLoader(Box::new(move |request| {
@@ -464,11 +468,12 @@ pub(super) fn native_map_loader(scene_root: PathBuf, asset_root: PathBuf) -> Map
             .iter()
             .find(|entity| entity.name == "Player")
             .map_or(request.player, |entity| entity.id());
-        let scene = MapTransfer {
+        let mut scene = MapTransfer {
             player,
             ..request.clone()
         }
         .place_player(scene)?;
+        super::load_project_tilemap(&mut scene, &game_root)?;
         super::validate_sprite_paths(&scene, |path| {
             nova_assets::resolve_legacy_texture_path(directory, path).is_ok()
         })?;
@@ -588,7 +593,13 @@ mod tests {
             .save(scene_root.join("destination.ron"))
             .unwrap();
         let mut app = crate::headless_app(origin);
-        app.insert_resource(native_map_loader(scene_root.clone(), scene_root.clone()));
+        let tilemap = nova_core::Tilemap::new([16, 16], 2, 2);
+        std::fs::write(scene_root.join("tilemap.ron"), tilemap.to_ron().unwrap()).unwrap();
+        app.insert_resource(native_map_loader(
+            scene_root.clone(),
+            scene_root.clone(),
+            scene_root.clone(),
+        ));
         app.world_mut()
             .resource_mut::<RpgState>()
             .switches
@@ -607,6 +618,10 @@ mod tests {
         assert_eq!(app.world().resource::<GameScene>().0.name, "Origin");
         app.update();
         assert_eq!(app.world().resource::<GameScene>().0.name, "Destination");
+        assert_eq!(
+            app.world().resource::<GameScene>().0.tilemap.as_ref(),
+            Some(&tilemap)
+        );
         assert!(app.world().resource::<RpgState>().switch("gate"));
 
         let world = app.world_mut();
