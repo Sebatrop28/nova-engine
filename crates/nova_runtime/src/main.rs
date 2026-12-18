@@ -43,6 +43,8 @@ const IMPORTED_SOURCE: &str = "imported";
 #[derive(Default)]
 struct Args {
     project: Option<PathBuf>,
+    #[cfg(target_os = "android")]
+    save_root: Option<PathBuf>,
     scene: Option<PathBuf>,
     assets: Option<PathBuf>,
     input_map: Option<PathBuf>,
@@ -405,6 +407,10 @@ fn run(args: Args) -> Result<AppExit, String> {
     }
     #[cfg(nova_runtime_rpg)]
     let (rpg_database, rpg_state) = rpg_runtime::load_database(&game_root)?;
+    #[cfg(all(nova_runtime_rpg, target_os = "android"))]
+    let save_root = args.save_root.unwrap_or(game_root);
+    #[cfg(all(nova_runtime_rpg, not(target_os = "android")))]
+    let save_root = game_root;
     let root = asset_root(
         args.assets.as_deref(),
         project.as_ref(),
@@ -422,7 +428,7 @@ fn run(args: Args) -> Result<AppExit, String> {
             .insert_resource(input_map);
         #[cfg(nova_runtime_rpg)]
         app.insert_resource(rpg_runtime::native_map_loader(file_path, root))
-            .insert_resource(rpg_runtime::SaveRoot(game_root))
+            .insert_resource(rpg_runtime::SaveRoot(save_root))
             .insert_resource(rpg_database)
             .insert_resource(rpg_state);
         if let Some(ticks) = args.ticks {
@@ -466,7 +472,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     let mut app = runtime_app(scene, script_root);
     #[cfg(nova_runtime_rpg)]
     app.insert_resource(map_loader)
-        .insert_resource(rpg_runtime::SaveRoot(game_root))
+        .insert_resource(rpg_runtime::SaveRoot(save_root))
         .insert_resource(rpg_database)
         .insert_resource(rpg_state);
     Ok(app
