@@ -120,40 +120,41 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
                 resolve(&mut wall, body);
                 continue;
             }
-            let delta = body.position - previous;
-            for (direction, normal, distance, movement) in [
+            for (direction, normal, distance) in [
                 (
                     TileDirection::North,
                     Vec2::Y,
                     previous.y - center.y - tile.y * 0.5,
-                    -delta.y,
                 ),
                 (
                     TileDirection::South,
                     Vec2::NEG_Y,
                     center.y - previous.y - tile.y * 0.5,
-                    delta.y,
                 ),
                 (
                     TileDirection::West,
                     Vec2::NEG_X,
                     center.x - previous.x - tile.x * 0.5,
-                    delta.x,
                 ),
                 (
                     TileDirection::East,
                     Vec2::X,
                     previous.x - center.x - tile.x * 0.5,
-                    -delta.x,
                 ),
             ] {
                 let extent = half.dot(normal.abs());
+                let delta = body.position - previous;
+                let movement = -delta.dot(normal);
                 if movement > 0.0
                     && distance >= extent
                     && distance - movement < extent
                     && !map.is_passable(x, y, direction)
-                    && body_contact(&wall, body).is_some()
                 {
+                    let crossing = previous + delta * ((distance - extent) / movement);
+                    let tangent = Vec2::ONE - normal.abs();
+                    if (crossing - center).abs().dot(tangent) >= (half + tile * 0.5).dot(tangent) {
+                        continue;
+                    }
                     body.position += normal * (extent - distance + movement);
                     body.velocity -= normal * body.velocity.dot(normal).min(0.0);
                 }
@@ -347,6 +348,47 @@ mod tests {
         assert!(bodies
             .iter()
             .all(|body| body.position.y == -7.0 && body.velocity.y == 0.0));
+    }
+
+    #[test]
+    fn diagonal_motion_checks_overlap_when_crossing_the_blocked_edge() {
+        use nova_core::{TileCell, TileFlags, TilePassability, Tileset};
+        let mut map = Tilemap::new([16, 16], 2, 1);
+        let mut tileset = Tileset::nova_palette(map.tile_size);
+        tileset.flags.insert(
+            1,
+            TileFlags {
+                passability: TilePassability {
+                    west: false,
+                    ..TilePassability::default()
+                },
+                ..TileFlags::default()
+            },
+        );
+        map.tilesets.push(tileset);
+        map.set(
+            2,
+            1,
+            0,
+            TileCell {
+                tileset_id: 0,
+                tile_id: 1,
+            },
+        )
+        .unwrap();
+
+        let end = Vec2::new(19.0, -4.0);
+        for (start, expected_x) in [(Vec2::new(14.0, 4.0), 19.0), (Vec2::new(14.0, 0.0), 15.0)] {
+            let mut body = Body {
+                position: end,
+                velocity: Vec2::ZERO,
+                dynamic: true,
+                collider: Some(Collider::Box { size: [2.0; 2] }),
+                is_trigger: false,
+            };
+            resolve_tiles(&mut body, &map, start);
+            assert_eq!(body.position, Vec2::new(expected_x, end.y));
+        }
     }
 
     #[test]
