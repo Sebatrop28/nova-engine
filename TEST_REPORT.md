@@ -22,7 +22,8 @@ checks for the result on each platform.
 `cargo test --locked -p nova_export` validates manifest versions and portable
 entry paths, early failures for missing or malformed project files, missing
 and invalid asset IDs, missing legacy textures in secondary scenes, acceptance
-of `./`-prefixed legacy textures but not absolute or parent paths, missing
+of `./`-prefixed legacy textures but not absolute paths, parent paths, or
+paths with trailing separators, missing
 scene-relative scripts (including for entities without sprites), and
 cleanup when the copied runtime cannot verify the bundle. It also checks
 that an existing output directory is not overwritten.

@@ -204,10 +204,10 @@ fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Resul
             }
         } else if let Some(relative) = &sprite.asset_path {
             let texture = Path::new(relative);
-            let texture = texture.strip_prefix(".").unwrap_or(texture);
-            if !texture
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
+            if relative.ends_with(std::path::is_separator)
+                || !texture
+                    .components()
+                    .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
             {
                 return Err(ExportError(format!(
                     "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
@@ -382,6 +382,9 @@ mod tests {
 
         for (relative, valid) in [
             ("./textures/ship.png", true),
+            ("./textures/ship.png/", false),
+            #[cfg(windows)]
+            (".\\textures\\ship.png\\", false),
             ("./textures/../textures/ship.png", false),
             (texture.to_str().unwrap(), false),
         ] {
