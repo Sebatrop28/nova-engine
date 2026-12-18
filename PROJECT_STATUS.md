@@ -4,8 +4,8 @@
 
 - Cargo workspace with distinct editor and runtime binaries and a shared
   project model.
-- The Linux editor provides a native window with dockable,
-  resizable Hierarchy, Inspector, Scene Viewport, and Console tabs. Layout is
+- The Linux editor provides a native window with dockable, resizable Hierarchy,
+  Inspector, Scene Viewport, Asset Browser, and Console tabs. Layout is
   restored on startup and can be reset from View → Reset Layout.
 - The Console shows Bevy application and engine logs, with a level filter and
   a Clear button. The command history supports Ctrl+Z and Ctrl+Y or
@@ -30,14 +30,19 @@
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
   shares entity selection, and launches the standalone runtime on Play.
-- Project-opening UI, asset import UI, and exports remain open.
+- The Asset Browser imports and refreshes project PNGs and audio, displays
+  stable IDs, and can assign an imported PNG to a selected Sprite with undo.
+- File → Export Desktop Bundle runs the native exporter in the background
+  for a saved scene in a `project.ron` layout and reports to the Console.
+  A dedicated project-opening UI remains open.
 
 ## Scripting foundation (P3)
 
 - The standalone Rhai library loads and runs bounded script instances with
   start and update hooks, local transform bindings, buffered logs, and typed
   errors. The runtime attaches scripts from scene entities and executes
-  them during fixed-step updates; the editor preserves the authored references.
+  them during fixed-step updates. The Inspector can add, edit, and remove
+  Script paths and SpriteAnimation clips, FPS, and looping with undo/redo.
 
 ## Export (P5)
 

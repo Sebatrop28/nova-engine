@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add the docked Asset Browser for PNG and audio import and refresh, inspect
+  stable asset IDs, and assign PNGs to Sprites with undo/redo.
+- Add undoable Script paths and SpriteAnimation clip, FPS, and looping
+  authoring in the Inspector without changing the scene format.
+- Add File → Export Desktop Bundle for the current saved project scene, with
+  background execution and Console results.
+
 - Add verified user guides under `docs/` (`GETTING_STARTED.md`,
   `SCENES_AND_ASSETS.md`, `SCRIPTING_AND_INPUT.md`, and `EXPORTING.md`) and
   polish `README.md` to cover building and running `nova_editor` and
