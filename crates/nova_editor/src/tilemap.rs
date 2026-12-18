@@ -776,8 +776,11 @@ impl TilemapEditor {
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
             .and_then(|pos| cell_at(pos, origin, cell_px, self.draft.width, self.draft.height));
+        let press_cell = ui
+            .input(|input| input.pointer.press_origin())
+            .and_then(|pos| cell_at(pos, origin, cell_px, self.draft.width, self.draft.height));
 
-        self.handle_painting(&response, hovered_cell);
+        self.handle_painting(&response, hovered_cell, press_cell);
 
         // Draw map backdrop
         painter.rect_filled(map_rect, 0.0, Color32::from_rgb(24, 30, 42));
@@ -910,7 +913,12 @@ impl TilemapEditor {
         }
     }
 
-    fn handle_painting(&mut self, response: &egui::Response, hovered_cell: Option<(u32, u32)>) {
+    fn handle_painting(
+        &mut self,
+        response: &egui::Response,
+        hovered_cell: Option<(u32, u32)>,
+        press_cell: Option<(u32, u32)>,
+    ) {
         let brush_value = match self.active_tool {
             TileBrushTool::Eraser => None,
             _ => Some(self.selected_tile),
@@ -929,9 +937,12 @@ impl TilemapEditor {
                     }
                 } else if response.drag_started_by(PointerButton::Primary) {
                     self.stroke_snapshot = Some(self.draft.clone());
-                    self.last_stroke_cell = hovered_cell;
-                    if let Some((x, y)) = hovered_cell {
-                        self.draft.set(self.active_layer, x, y, brush_value);
+                    let start = press_cell.or(hovered_cell);
+                    let end = hovered_cell.or(start);
+                    if let (Some(start), Some(end)) = (start, end) {
+                        self.draft
+                            .paint_line(self.active_layer, start, end, brush_value);
+                        self.last_stroke_cell = Some(end);
                     }
                 } else if primary_down && self.stroke_snapshot.is_some() {
                     if let Some(cell) = hovered_cell {
@@ -950,9 +961,19 @@ impl TilemapEditor {
             }
             TileBrushTool::Rectangle => {
                 if response.drag_started_by(PointerButton::Primary) {
-                    self.rect_anchor = hovered_cell;
+                    self.rect_anchor = self.rect_anchor.or(press_cell).or(hovered_cell);
+                } else if primary_down && self.rect_anchor.is_none() {
+                    self.rect_anchor = press_cell.or(hovered_cell);
                 } else if response.drag_stopped_by(PointerButton::Primary) {
                     if let (Some(anchor), Some(end)) = (self.rect_anchor.take(), hovered_cell) {
+                        let mut next = self.draft.clone();
+                        if next.fill_rect(self.active_layer, anchor, end, brush_value) {
+                            self.commit(next);
+                        }
+                    }
+                } else if response.clicked_by(PointerButton::Primary) {
+                    let anchor = self.rect_anchor.take().or(press_cell).or(hovered_cell);
+                    if let (Some(anchor), Some(end)) = (anchor, hovered_cell) {
                         let mut next = self.draft.clone();
                         if next.fill_rect(self.active_layer, anchor, end, brush_value) {
                             self.commit(next);
