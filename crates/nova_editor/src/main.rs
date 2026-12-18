@@ -467,6 +467,11 @@ impl Editor {
 
     fn replace(&mut self, document: &mut Document, replacement: Document) {
         *document = replacement;
+        let root = document
+            .project_root()
+            .unwrap_or_else(|| document.scene_dir());
+        self.tilemap.sync_project_root(&root);
+        self.database.sync_project_root(&root);
         self.hierarchy = Hierarchy::default();
         self.inspector = Inspector::default();
         self.viewport = Viewport::default();
