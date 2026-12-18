@@ -10,7 +10,7 @@ nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
 nova_export    -> nova_core, nova_assets, Serde, RON
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
-nova_scripting -> Rhai
+nova_scripting -> Rhai, Serde, RON
 ```
 
 ## Boundaries
@@ -146,6 +146,41 @@ Relative asset paths follow the scene after Save As; assets are not copied.
 - Run `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` to
   see the [Scripted Orbit sample](assets/scenes/scripted.ron) driven by
   [scripted.rhai](assets/scenes/scripted.rhai).
+
+### Visual script graph v1
+
+`nova_scripting::visual::VisualScriptGraph` stores stable `u32` node IDs,
+node kinds, and directional connections between named ports:
+
+```ron
+(
+    version: 1,
+    nodes: [(id: 1, kind: OnStart), (id: 2, kind: Log(message: "Ready"))],
+    connections: [(from: (node: 1, port: "out"), to: (node: 2, port: "in"))],
+)
+```
+
+- `NodeKind::inputs` and `outputs` expose the `Flow`, `Number` (float),
+  and `Bool` port types. Each data input needs one matching source; data
+  outputs may feed multiple inputs. Each flow output can lead to one node,
+  but multiple flow paths can merge at an input. An unconnected flow
+  output ends execution; nodes outside event flow do not run.
+- `OnStart` and `OnUpdate` map to the corresponding Rhai hooks, with
+  at most one node per event. `OnUpdate.dt` supplies seconds and can only
+  be used by update flow. Input query nodes use the same snapshot and
+  neutral defaults as handwritten Rhai.
+- `Number`, `Add` and `Mul` supply numeric values; `Compare` compares
+  two numbers and feeds a `Branch` condition. Finite numbers use Rhai's
+  strict ordering tolerance; infinities sort outside finite values, and
+  NaN is unordered and unequal to every value. `Translate` adds to local
+  position; `SetPosition` replaces it; `Rotate` adds local radians.
+  `Log` emits its configured message at info level.
+- `from_ron` and `to_ron` validate persisted graphs, including versions,
+  port references, types, and cycles. `compile_rhai` emits deterministic
+  source with flow cases and value bindings named by node ID. Pass the
+  source to `ScriptInstance::from_source`; it retains the host sandbox
+  and execution limits. There is no graph editor or direct scene
+  reference to graph files in this step.
 
 ## Scene format and runtime
 

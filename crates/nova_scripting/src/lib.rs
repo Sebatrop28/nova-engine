@@ -9,9 +9,13 @@ use rhai::{
 };
 use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc, sync::Arc};
 
+pub mod visual;
+
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_OPERATIONS: u64 = 10_000;
 const MAX_LOG_ENTRIES: usize = 256;
+const MAX_STRING_BYTES: usize = 4096;
+const MAX_VARIABLES: usize = 128;
 
 /// Read-only action queries for one update tick, supplied by the host.
 pub trait InputSnapshot: Send + Sync {
@@ -329,9 +333,9 @@ fn sandbox_engine() -> Engine {
         .set_max_operations(MAX_OPERATIONS)
         .set_max_call_levels(32)
         .set_max_expr_depths(32, 32)
-        .set_max_variables(128)
+        .set_max_variables(MAX_VARIABLES)
         .set_max_functions(64)
-        .set_max_string_size(4096)
+        .set_max_string_size(MAX_STRING_BYTES)
         .set_max_array_size(256);
     engine
 }

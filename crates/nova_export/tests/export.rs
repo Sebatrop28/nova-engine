@@ -161,6 +161,14 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     assert!(read("crates/nova_runtime/Cargo.toml").contains("crate-type = [\"cdylib\"]"));
     assert!(read("crates/nova_runtime/src/android.rs").contains("#[bevy_main]"));
     assert!(read("crates/nova_runtime/src/audio.rs").contains("struct AudioAssets"));
+    assert_eq!(
+        read("crates/nova_scripting/src/visual.rs"),
+        include_str!("../../nova_scripting/src/visual.rs")
+    );
+    assert_eq!(
+        read("crates/nova_scripting/src/visual/compiler.rs"),
+        include_str!("../../nova_scripting/src/visual/compiler.rs")
+    );
     let content = read("crates/nova_runtime/src/packaged.rs");
     assert!(content.contains(&format!("const ENTRY_SCENE: &str = {ENTRY:?};")));
     assert!(content.contains("scenes/Relay Area/scripts/relay.rhai"));

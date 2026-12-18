@@ -2865,6 +2865,8 @@ name = "nova_scripting"
 version = "0.1.0"
 dependencies = [
  "rhai",
+ "ron 0.11.0",
+ "serde",
 ]
 
 [[package]]
