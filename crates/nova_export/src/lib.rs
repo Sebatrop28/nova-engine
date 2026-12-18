@@ -7,7 +7,7 @@ use std::{
     fmt,
     fs::{self, Metadata},
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -203,12 +203,17 @@ fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Resul
                 )));
             }
         } else if let Some(relative) = &sprite.asset_path {
-            if !relative_path(relative) {
+            let texture = Path::new(relative);
+            let texture = texture.strip_prefix(".").unwrap_or(texture);
+            if !texture
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+            {
                 return Err(ExportError(format!(
                     "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
                 )));
             }
-            require_file(&directory.join(relative), &context)?;
+            require_file(&directory.join(texture), &context)?;
         }
     }
     Ok(())
@@ -362,6 +367,40 @@ fn at<T>(path: &Path, result: Result<T, impl fmt::Display>) -> Result<T, ExportE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_dot_prefixed_legacy_texture_but_rejects_absolute_and_parent_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scene.ron");
+        fs::create_dir(temp.path().join("textures")).unwrap();
+        let texture = temp.path().join("textures/ship.png");
+        fs::write(&texture, b"texture").unwrap();
+        let mut scene = Scene::new("Legacy sprite");
+        let entity = scene.spawn("Ship", None).unwrap();
+        let assets = temp.path().join("assets");
+        let registry = AssetRegistry::default();
+
+        for (relative, valid) in [
+            ("./textures/ship.png", true),
+            ("./textures/../textures/ship.png", false),
+            (texture.to_str().unwrap(), false),
+        ] {
+            *scene.sprite_mut(entity).unwrap() = Some(nova_core::Sprite {
+                asset_id: None,
+                asset_path: Some(relative.into()),
+                color: [1.0; 4],
+                size: [1.0; 2],
+            });
+            scene.save(&path).unwrap();
+            let result = validate_scene(&path, &assets, &registry);
+            if valid {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("invalid texture path"), "{error}");
+            }
+        }
+    }
 
     #[test]
     fn validates_script_file_relative_to_a_scene_without_sprites() {

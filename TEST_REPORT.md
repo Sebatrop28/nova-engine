@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, exporter, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 92 passed, 0 failed: 18 assets, 21 core, 12 editor, 8 export, 18 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, editor docking/console/undo tests, sprite animation layouts/playback, script validation and execution, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
+| `cargo test --workspace --locked` | 93 passed, 0 failed: 18 assets, 21 core, 12 editor, 9 export, 18 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, editor docking/console/undo tests, sprite animation layouts/playback, script validation and execution, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/scripted.ron` | Exit 0 after loading `assets/scenes/scripted.ron`, running `scripted.rhai` `on_start` and `on_update`, and updating without a display. |
@@ -21,7 +21,8 @@ checks for the result on each platform.
 
 `cargo test --locked -p nova_export` validates manifest versions and portable
 entry paths, early failures for missing or malformed project files, missing
-and invalid asset IDs, missing legacy textures in secondary scenes, missing
+and invalid asset IDs, missing legacy textures in secondary scenes, acceptance
+of `./`-prefixed legacy textures but not absolute or parent paths, missing
 scene-relative scripts (including for entities without sprites), and
 cleanup when the copied runtime cannot verify the bundle. It also checks
 that an existing output directory is not overwritten.
