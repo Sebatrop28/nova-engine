@@ -9,7 +9,7 @@ pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{is_legacy_texture_path, AssetId, AssetKind, AssetRegistry};
-use nova_core::{Scene, Script};
+use nova_core::{InputMap, Scene, Script};
 use nova_scripting::visual::VisualScriptGraph;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +26,7 @@ const SCENES: &str = "scenes";
 const ASSETS: &str = "assets";
 const SCRIPTS: &str = "scripts";
 const EXPORT_MANIFEST: &str = "export.ron";
+const PROJECT_MANIFEST: &str = "project.ron";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +34,34 @@ pub struct ProjectManifest {
     pub version: u32,
     pub name: String,
     pub entry_scene: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "manifest_path"
+    )]
+    pub asset_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_map: Option<InputMap>,
+}
+
+mod manifest_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        String::deserialize(deserializer).map(Some)
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        path: &Option<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match path {
+            Some(path) => path.serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -75,28 +104,23 @@ pub fn export(
             )))
         }
     };
-    let ValidatedProject {
-        root,
-        manifest: project,
-        files,
-        ..
-    } = ValidatedProject::load(project_manifest, None)?;
+    let project = ValidatedProject::load(project_manifest, None)?;
     require_file(runtime, "runtime binary")?;
 
-    let output = bundle_path(output, &root)?;
+    let output = project.bundle_path(output)?;
     let manifest = ExportManifest {
         version: VERSION,
-        name: project.name,
+        name: project.manifest.name.clone(),
         platform: std::env::consts::OS.into(),
         architecture: std::env::consts::ARCH.into(),
         runtime: runtime_name.into(),
         launcher: launcher.into(),
-        entry_scene: project.entry_scene,
+        entry_scene: project.manifest.entry_scene.clone(),
         assets_dir: ASSETS.into(),
     };
     let encoded = encode_manifest(&manifest)?;
     write_bundle(&output, || {
-        files.copy_to(&root, &output)?;
+        project.write_content(&output)?;
         let executable = output.join(runtime_name);
         at(&executable, fs::copy(runtime, &executable))?;
         let manifest_path = output.join(EXPORT_MANIFEST);
@@ -109,8 +133,10 @@ pub fn export(
 
 struct ValidatedProject {
     root: PathBuf,
+    asset_root: PathBuf,
     manifest: ProjectManifest,
     files: ProjectFiles,
+    asset_files: ProjectFiles,
     registry: AssetRegistry,
 }
 
@@ -130,51 +156,98 @@ impl ValidatedProject {
         let entry = root.join(&project.entry_scene);
         let mut files = ProjectFiles::default();
         files.collect(root, Path::new(SCENES))?;
-        for directory in [ASSETS, SCRIPTS] {
-            if metadata_if_present(&root.join(directory))?.is_some() {
-                files.collect(root, Path::new(directory))?;
-            }
+        if metadata_if_present(&root.join(SCRIPTS))?.is_some() {
+            files.collect(root, Path::new(SCRIPTS))?;
         }
         require_file(&entry, "entry scene")?;
-        let assets = root.join(ASSETS);
-        let registry = if assets.is_dir() {
-            at(&assets, AssetRegistry::load_imported_dir(&assets))?
-        } else {
-            files.directories.push(PathBuf::from(ASSETS));
-            AssetRegistry::default()
+        let asset_root = match &project.asset_root {
+            Some(relative) => resolve_asset_root(root, relative)?,
+            None => root.join(ASSETS),
         };
+        let mut asset_files = ProjectFiles::default();
+        let registry =
+            if project.asset_root.is_some() || metadata_if_present(&asset_root)?.is_some() {
+                asset_files.collect(&asset_root, Path::new(""))?;
+                at(&asset_root, AssetRegistry::load_imported_dir(&asset_root))?
+            } else {
+                asset_files.directories.push(PathBuf::new());
+                AssetRegistry::default()
+            };
         let packaged = packaged_target.map(|target| PackagedPaths {
-            root,
-            files: files.files.iter().map(PathBuf::as_path).collect(),
+            files: files
+                .files
+                .iter()
+                .map(|path| root.join(path))
+                .chain(asset_files.files.iter().map(|path| asset_root.join(path)))
+                .collect(),
             target,
         });
         if let Some(paths) = &packaged {
             paths.require_exact_path(&entry, "entry scene")?;
         }
         for relative in files.files.iter().filter(|path| is_scene(path)) {
-            validate_scene(&root.join(relative), &assets, &registry, packaged.as_ref())?;
+            validate_scene(
+                &root.join(relative),
+                &asset_root,
+                &registry,
+                packaged.as_ref(),
+            )?;
         }
         Ok(Self {
             root: root.to_owned(),
+            asset_root,
             manifest: project,
             files,
+            asset_files,
             registry,
         })
+    }
+
+    fn bundle_path(&self, output: &Path) -> Result<PathBuf, ExportError> {
+        let output = output_path(output)?;
+        for directory in [
+            self.root.join(SCENES),
+            self.root.join(SCRIPTS),
+            self.root.join(ASSETS),
+            self.asset_root.clone(),
+        ] {
+            if output.starts_with(&directory) {
+                return Err(ExportError(format!(
+                    "output directory {} cannot be inside project {}/",
+                    output.display(),
+                    directory
+                        .strip_prefix(&self.root)
+                        .unwrap_or(&directory)
+                        .display(),
+                )));
+            }
+        }
+        Ok(output)
+    }
+
+    fn write_content(&self, output: &Path) -> Result<(), ExportError> {
+        self.files.copy_to(&self.root, output)?;
+        self.asset_files
+            .copy_to(&self.asset_root, &output.join(ASSETS))?;
+        let manifest = ProjectManifest {
+            version: self.manifest.version,
+            name: self.manifest.name.clone(),
+            entry_scene: self.manifest.entry_scene.clone(),
+            asset_root: self.manifest.asset_root.as_ref().map(|_| ASSETS.into()),
+            input_map: self.manifest.input_map.clone(),
+        };
+        write_file(output, PROJECT_MANIFEST, &encode_manifest(&manifest)?)
     }
 }
 
 struct PackagedPaths<'a> {
-    root: &'a Path,
-    files: HashSet<&'a Path>,
+    files: HashSet<PathBuf>,
     target: &'a str,
 }
 
 impl PackagedPaths<'_> {
     fn require_exact_path(&self, path: &Path, context: &str) -> Result<(), ExportError> {
-        if path
-            .strip_prefix(self.root)
-            .is_ok_and(|relative| self.files.contains(relative))
-        {
+        if self.files.contains(path) {
             Ok(())
         } else {
             Err(ExportError(format!(
@@ -184,19 +257,6 @@ impl PackagedPaths<'_> {
             )))
         }
     }
-}
-
-fn bundle_path(output: &Path, root: &Path) -> Result<PathBuf, ExportError> {
-    let output = output_path(output)?;
-    for directory in [SCENES, ASSETS, SCRIPTS] {
-        if output.starts_with(root.join(directory)) {
-            return Err(ExportError(format!(
-                "output directory {} cannot be inside project {directory}/",
-                output.display()
-            )));
-        }
-    }
-    Ok(output)
 }
 
 fn encode_manifest(manifest: &impl Serialize) -> Result<String, ExportError> {
@@ -249,7 +309,37 @@ fn validate_manifest(project: &ProjectManifest) -> Result<(), ExportError> {
             "invalid entry scene {entry:?}: expected a .ron scene under scenes/ with a portable ASCII path"
         )));
     }
+    if let Some(root) = &project.asset_root {
+        if !relative_path(root) || root.split('/').any(|part| part.ends_with(['.', ' '])) {
+            return Err(ExportError(format!(
+                "invalid asset_root {root:?}: expected a project-relative directory path"
+            )));
+        }
+    }
     Ok(())
+}
+
+fn resolve_asset_root(root: &Path, relative: &str) -> Result<PathBuf, ExportError> {
+    let mut path = root.to_owned();
+    for part in relative.split('/') {
+        path.push(part);
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| ExportError(format!("asset_root {}: {error}", path.display())))?;
+        if !metadata.is_dir() {
+            return Err(ExportError(format!(
+                "asset_root {}: expected a directory, not a symlink or file",
+                path.display()
+            )));
+        }
+    }
+    let resolved = at(&path, fs::canonicalize(&path))?;
+    if !resolved.starts_with(root) {
+        return Err(ExportError(format!(
+            "asset_root {}: must stay inside the project directory",
+            path.display()
+        )));
+    }
+    Ok(resolved)
 }
 
 fn relative_path(path: &str) -> bool {
@@ -391,7 +481,11 @@ struct ProjectFiles {
 
 impl ProjectFiles {
     fn collect(&mut self, root: &Path, relative: &Path) -> Result<(), ExportError> {
-        let path = root.join(relative);
+        let path = if relative.as_os_str().is_empty() {
+            root.to_owned()
+        } else {
+            root.join(relative)
+        };
         let metadata = at(&path, fs::symlink_metadata(&path))?;
         if !metadata.is_dir() {
             return Err(ExportError(format!(
@@ -603,6 +697,8 @@ mod tests {
             version: VERSION,
             name: "Orbital Relay".into(),
             entry_scene: "scenes/Nested folder/Entry scene.ron".into(),
+            asset_root: None,
+            input_map: None,
         };
         assert!(validate_manifest(&manifest).is_ok());
         manifest.version = 99;

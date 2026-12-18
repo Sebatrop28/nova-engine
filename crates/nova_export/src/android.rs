@@ -1,6 +1,6 @@
 use crate::{
-    at, bundle_path, encode_manifest, write_bundle, write_file, ExportError, ValidatedProject,
-    ASSETS, EXPORT_MANIFEST, VERSION,
+    at, encode_manifest, write_bundle, write_file, ExportError, ValidatedProject, ASSETS,
+    EXPORT_MANIFEST, VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -91,13 +91,13 @@ pub fn export_android(
 ) -> Result<AndroidExportManifest, ExportError> {
     config.validate()?;
     let project = ValidatedProject::load(project_manifest, Some("Android"))?;
-    let packaged_files = runtime::packaged_files(&project.files)?;
-    let output = bundle_path(output, &project.root)?;
+    let packaged_files = runtime::packaged_files(&project)?;
+    let output = project.bundle_path(output)?;
     let manifest = AndroidExportManifest {
         version: VERSION,
-        name: project.manifest.name,
+        name: project.manifest.name.clone(),
         platform: "android".into(),
-        entry_scene: project.manifest.entry_scene,
+        entry_scene: project.manifest.entry_scene.clone(),
         assets_dir: ASSETS.into(),
         android: config.clone(),
     };
@@ -105,7 +105,7 @@ pub fn export_android(
     write_bundle(&output, || {
         let assets = output.join("src/main/assets");
         at(&assets, fs::create_dir_all(&assets))?;
-        project.files.copy_to(&project.root, &assets)?;
+        project.write_content(&assets)?;
         let path = assets.join(EXPORT_MANIFEST);
         at(&path, fs::write(&path, encoded))?;
         write_android_project(&output, &manifest)?;

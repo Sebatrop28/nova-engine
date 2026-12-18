@@ -1,10 +1,15 @@
 use super::{write_file, AndroidExportManifest};
-use crate::{ExportError, ProjectFiles, EXPORT_MANIFEST};
+use crate::{ExportError, ValidatedProject, ASSETS, EXPORT_MANIFEST, PROJECT_MANIFEST};
 use std::path::Path;
 
-pub(super) fn packaged_files(project: &ProjectFiles) -> Result<Vec<String>, ExportError> {
-    let mut files = vec![EXPORT_MANIFEST.into()];
-    for file in &project.files {
+pub(super) fn packaged_files(project: &ValidatedProject) -> Result<Vec<String>, ExportError> {
+    let mut files = vec![EXPORT_MANIFEST.into(), PROJECT_MANIFEST.into()];
+    let assets = project
+        .asset_files
+        .files
+        .iter()
+        .map(|file| Path::new(ASSETS).join(file));
+    for file in project.files.files.iter().cloned().chain(assets) {
         let parts = file
             .iter()
             .map(|part| part.to_str().filter(|part| !part.contains('\\')))

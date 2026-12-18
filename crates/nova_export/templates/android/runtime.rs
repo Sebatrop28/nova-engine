@@ -20,6 +20,7 @@ mod activity {
                 if let Err(error) = run(Args {
                     scene: Some(root.join(ENTRY_SCENE)),
                     assets: Some(root.join(ASSETS_DIR)),
+                    project: Some(root),
                     ..Args::default()
                 }) {
                     eprintln!("nova_runtime: {error}");
