@@ -406,7 +406,15 @@ struct TilemapChange(TilemapDraft);
 
 impl Command<TilemapDraft> for TilemapChange {
     fn execute(&mut self, draft: &mut TilemapDraft) {
+        let visibilities: Vec<(TileLayerKind, bool)> = draft
+            .layers
+            .iter()
+            .map(|layer| (layer.kind, layer.visible))
+            .collect();
         std::mem::swap(draft, &mut self.0);
+        for (kind, visible) in visibilities {
+            draft.layer_mut(kind).visible = visible;
+        }
     }
 
     fn undo(&mut self, draft: &mut TilemapDraft) {
@@ -1030,5 +1038,19 @@ mod tests {
 
         let loaded = TilemapDraft::load(&path).unwrap();
         assert_eq!(loaded, map);
+    }
+
+    #[test]
+    fn undo_preserves_layer_visibility() {
+        let mut editor = TilemapEditor::default();
+        let mut next = editor.draft.clone();
+        next.set(TileLayerKind::Decoration, 1, 1, Some(5));
+        editor.commit(next);
+
+        editor.draft.layer_mut(TileLayerKind::Decoration).visible = false;
+        editor.navigate(false);
+
+        assert_eq!(editor.draft.get(TileLayerKind::Decoration, 1, 1), None);
+        assert!(!editor.draft.layer(TileLayerKind::Decoration).visible);
     }
 }
