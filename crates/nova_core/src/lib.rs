@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+mod input;
 mod scene;
 
+pub use input::{InputKey, InputMap, InputState};
 pub use scene::{
     Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script, Sprite,
     SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
@@ -11,6 +13,8 @@ pub use scene::{
 pub struct Project {
     pub name: String,
     pub scenes: Vec<Scene>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_map: Option<InputMap>,
 }
 
 impl Project {
@@ -18,6 +22,7 @@ impl Project {
         Self {
             name: name.into(),
             scenes: Vec::new(),
+            input_map: None,
         }
     }
 
@@ -89,6 +94,25 @@ mod tests {
     #[test]
     fn invalid_project_ron_returns_an_error() {
         assert!(Project::from_ron("(name: 5)").is_err());
+    }
+
+    #[test]
+    fn project_input_map_is_optional_and_round_trips() {
+        let previous = Project::from_ron(r#"(name: "Game", scenes: [])"#).unwrap();
+        assert_eq!(previous.input_map, None);
+        assert!(!previous.to_ron().unwrap().contains("input_map"));
+        let project = Project::from_ron(
+            r#"(name: "Game", scenes: [], input_map: Some((bindings: {"jump": [KeyJ]})))"#,
+        )
+        .unwrap();
+        assert_eq!(
+            project.input_map.as_ref().unwrap().bindings["jump"],
+            [InputKey::KeyJ]
+        );
+        assert_eq!(
+            Project::from_ron(&project.to_ron().unwrap()).unwrap(),
+            project
+        );
     }
 
     #[test]
