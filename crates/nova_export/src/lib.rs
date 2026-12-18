@@ -1,0 +1,395 @@
+//! Build and smoke-test a native desktop bundle without linking the runtime.
+
+use nova_assets::{AssetKind, AssetRegistry};
+use nova_core::Scene;
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt,
+    fs::{self, Metadata},
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const VERSION: u32 = 1;
+const SCENES: &str = "scenes";
+const ASSETS: &str = "assets";
+const SCRIPTS: &str = "scripts";
+const EXPORT_MANIFEST: &str = "export.ron";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectManifest {
+    pub version: u32,
+    pub name: String,
+    pub entry_scene: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ExportManifest {
+    pub version: u32,
+    pub name: String,
+    pub platform: String,
+    pub architecture: String,
+    pub runtime: String,
+    pub launcher: String,
+    pub entry_scene: String,
+    pub assets_dir: String,
+}
+
+#[derive(Debug)]
+pub struct ExportError(String);
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+/// Exports for the current Linux or Windows host using a trusted, runnable
+/// `nova_runtime` binary. The output directory must not already exist.
+/// Returns only after the copied runtime has loaded the bundle headlessly.
+pub fn export(
+    project_manifest: &Path,
+    runtime: &Path,
+    output: &Path,
+) -> Result<ExportManifest, ExportError> {
+    let (runtime_name, launcher) = match std::env::consts::OS {
+        "linux" => ("nova_runtime", "launch.sh"),
+        "windows" => ("nova_runtime.exe", "launch.cmd"),
+        other => {
+            return Err(ExportError(format!(
+                "unsupported desktop platform: {other}"
+            )))
+        }
+    };
+    require_file(project_manifest, "project manifest")?;
+    let project_path = at(project_manifest, fs::canonicalize(project_manifest))?;
+    let root = project_path.parent().expect("manifest is a file");
+    let source = at(&project_path, fs::read_to_string(&project_path))?;
+    let project: ProjectManifest = at(&project_path, ron::from_str(&source))?;
+    validate_manifest(&project).map_err(|error| {
+        ExportError(format!(
+            "project manifest {}: {error}",
+            project_path.display()
+        ))
+    })?;
+    let entry = root.join(&project.entry_scene);
+    require_file(&entry, "entry scene")?;
+
+    let mut files = ProjectFiles::default();
+    files.collect(root, Path::new(SCENES))?;
+    for directory in [ASSETS, SCRIPTS] {
+        if metadata_if_present(&root.join(directory))?.is_some() {
+            files.collect(root, Path::new(directory))?;
+        }
+    }
+    let assets = root.join(ASSETS);
+    let registry = if assets.is_dir() {
+        at(&assets, AssetRegistry::load_imported_dir(&assets))?
+    } else {
+        files.directories.push(PathBuf::from(ASSETS));
+        AssetRegistry::default()
+    };
+    for relative in files.files.iter().filter(|path| is_scene(path)) {
+        validate_scene(&root.join(relative), &assets, &registry)?;
+    }
+    require_file(runtime, "runtime binary")?;
+
+    let output = output_path(output)?;
+    for directory in [SCENES, ASSETS, SCRIPTS] {
+        if output.starts_with(root.join(directory)) {
+            return Err(ExportError(format!(
+                "output directory {} cannot be inside project {directory}/",
+                output.display()
+            )));
+        }
+    }
+    let manifest = ExportManifest {
+        version: VERSION,
+        name: project.name,
+        platform: std::env::consts::OS.into(),
+        architecture: std::env::consts::ARCH.into(),
+        runtime: runtime_name.into(),
+        launcher: launcher.into(),
+        entry_scene: project.entry_scene,
+        assets_dir: ASSETS.into(),
+    };
+    let encoded = ron::ser::to_string_pretty(&manifest, ron::ser::PrettyConfig::default())
+        .map_err(|error| ExportError(format!("could not encode export manifest: {error}")))?;
+    at(&output, fs::create_dir(&output))?;
+    let result = (|| {
+        files.copy_to(root, &output)?;
+        let executable = output.join(runtime_name);
+        at(&executable, fs::copy(runtime, &executable))?;
+        let manifest_path = output.join(EXPORT_MANIFEST);
+        at(&manifest_path, fs::write(&manifest_path, encoded))?;
+        write_launcher(&output, &manifest)?;
+        verify(&output, &manifest)
+    })();
+    if let Err(error) = result {
+        return match fs::remove_dir_all(&output) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(ExportError(format!(
+                "{error}; could not remove incomplete bundle {}: {cleanup}",
+                output.display()
+            ))),
+        };
+    }
+    Ok(manifest)
+}
+
+fn validate_manifest(project: &ProjectManifest) -> Result<(), ExportError> {
+    if project.version != VERSION {
+        return Err(ExportError(format!(
+            "unsupported version {}; expected {VERSION}",
+            project.version
+        )));
+    }
+    if project.name.trim().is_empty() {
+        return Err(ExportError("project name cannot be blank".into()));
+    }
+    let entry = &project.entry_scene;
+    if !relative_path(entry)
+        || !entry.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b' ')
+        })
+        || !is_scene(Path::new(entry))
+    {
+        return Err(ExportError(format!(
+            "invalid entry scene {entry:?}: expected a .ron scene under scenes/ with a portable ASCII path"
+        )));
+    }
+    Ok(())
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn is_scene(path: &Path) -> bool {
+    path.starts_with(SCENES)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".ron") && !name.ends_with(".meta.ron"))
+}
+
+fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Result<(), ExportError> {
+    let scene = at(path, Scene::load(path))?;
+    for entity in scene.entities() {
+        let Some(sprite) = &entity.sprite else {
+            continue;
+        };
+        let context = format!("scene {}, sprite on entity {}", path.display(), entity.id());
+        if let Some(id) = &sprite.asset_id {
+            let record = registry.get(id).ok_or_else(|| {
+                ExportError(format!(
+                    "{context}: missing asset ID {id} in {}",
+                    assets.display()
+                ))
+            })?;
+            if record.kind != AssetKind::Texture2d {
+                return Err(ExportError(format!(
+                    "{context}: asset ID {id} is not a texture"
+                )));
+            }
+        } else if let Some(relative) = &sprite.asset_path {
+            if !relative_path(relative) {
+                return Err(ExportError(format!(
+                    "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
+                )));
+            }
+            let texture = path.parent().expect("scene has a parent").join(relative);
+            require_file(&texture, &context)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ProjectFiles {
+    directories: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl ProjectFiles {
+    fn collect(&mut self, root: &Path, relative: &Path) -> Result<(), ExportError> {
+        let path = root.join(relative);
+        let metadata = at(&path, fs::symlink_metadata(&path))?;
+        if !metadata.is_dir() {
+            return Err(ExportError(format!(
+                "{}: expected a directory, not a symlink or file",
+                path.display()
+            )));
+        }
+        self.directories.push(relative.into());
+        for entry in at(&path, fs::read_dir(&path))? {
+            let entry = at(&path, entry)?;
+            let entry_path = entry.path();
+            let dest = relative.join(entry.file_name());
+            let kind = at(&entry_path, entry.file_type())?;
+            if kind.is_dir() {
+                self.collect(root, &dest)?;
+            } else if kind.is_file() {
+                self.files.push(dest);
+            } else {
+                return Err(ExportError(format!(
+                    "{}: symlinks and special files are not supported in bundles",
+                    entry_path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_to(&self, root: &Path, output: &Path) -> Result<(), ExportError> {
+        for directory in &self.directories {
+            let destination = output.join(directory);
+            at(&destination, fs::create_dir(&destination))?;
+        }
+        for file in &self.files {
+            let source = root.join(file);
+            let destination = output.join(file);
+            fs::copy(&source, &destination).map_err(|error| {
+                ExportError(format!(
+                    "copy {} to {}: {error}",
+                    source.display(),
+                    destination.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn write_launcher(bundle: &Path, manifest: &ExportManifest) -> Result<(), ExportError> {
+    let runtime = &manifest.runtime;
+    let entry = &manifest.entry_scene;
+    let script = if cfg!(windows) {
+        let entry = entry.replace('/', "\\");
+        format!(
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\npushd \"%~dp0\" || exit /b 1\r\n.\\{runtime} --assets assets \"{entry}\" %*\r\nset \"code=%ERRORLEVEL%\"\r\npopd\r\nexit /b %code%\r\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\" || exit 1\nexec ./{runtime} --assets assets '{entry}' \"$@\"\n"
+        )
+    };
+    let path = bundle.join(&manifest.launcher);
+    at(&path, fs::write(&path, script))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        at(
+            &path,
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)),
+        )?;
+    }
+    Ok(())
+}
+
+fn verify(bundle: &Path, manifest: &ExportManifest) -> Result<(), ExportError> {
+    let runtime = bundle.join(&manifest.runtime);
+    let result = at(
+        &runtime,
+        Command::new(&runtime)
+            .current_dir(bundle)
+            .args([
+                "--headless",
+                "--assets",
+                &manifest.assets_dir,
+                &manifest.entry_scene,
+            ])
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output(),
+    )?;
+    if !result.status.success() {
+        return Err(ExportError(format!(
+            "headless verification failed for {} ({}): {}{}",
+            runtime.display(),
+            result.status,
+            String::from_utf8_lossy(&result.stderr),
+            String::from_utf8_lossy(&result.stdout)
+        )));
+    }
+    Ok(())
+}
+
+fn output_path(output: &Path) -> Result<PathBuf, ExportError> {
+    let absolute = at(output, std::path::absolute(output))?;
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| ExportError(format!("invalid output directory: {}", output.display())))?;
+    let parent = absolute.parent().expect("absolute path has a parent");
+    Ok(at(parent, fs::canonicalize(parent))?.join(name))
+}
+
+fn require_file(path: &Path, context: &str) -> Result<(), ExportError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(ExportError(format!(
+            "{context}: {} is not a file",
+            path.display()
+        ))),
+        Err(error) => Err(ExportError(format!(
+            "{context}: {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn metadata_if_present(path: &Path) -> Result<Option<Metadata>, ExportError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => at(path, Err(error)),
+    }
+}
+
+fn at<T>(path: &Path, result: Result<T, impl fmt::Display>) -> Result<T, ExportError> {
+    result.map_err(|error| ExportError(format!("{}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_project_manifest_version_name_and_entry_path() {
+        let mut manifest = ProjectManifest {
+            version: VERSION,
+            name: "Orbital Relay".into(),
+            entry_scene: "scenes/Nested folder/Entry scene.ron".into(),
+        };
+        assert!(validate_manifest(&manifest).is_ok());
+        manifest.version = 99;
+        assert!(validate_manifest(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("version 99"));
+        manifest.version = VERSION;
+        manifest.name = " ".into();
+        assert!(validate_manifest(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("blank"));
+        manifest.name = "Orbital Relay".into();
+
+        for invalid in [
+            "scenes/../escaped.ron",
+            "scenes/hello%PATH%.ron",
+            "/scenes/absolute.ron",
+            "scenes\\invalid.ron",
+            "assets/wrong-root.ron",
+            "scenes/image.png.meta.ron",
+        ] {
+            manifest.entry_scene = invalid.into();
+            assert!(validate_manifest(&manifest).is_err(), "{invalid}");
+        }
+    }
+}

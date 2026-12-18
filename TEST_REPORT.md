@@ -7,13 +7,31 @@ checks for the result on each platform.
 | Local check | Observed result |
 | --- | --- |
 | `cargo fmt --all -- --check` | Exit 0. |
-| `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
+| `cargo build --workspace --locked` | Exit 0; built editor, runtime, exporter, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 75 passed, 0 failed: 18 assets, 18 core, 12 editor, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the animation, scripting, editor, and physics sections below for their coverage. |
+| `cargo test --workspace --locked` | 82 passed, 0 failed: 18 assets, 18 core, 12 editor, 7 export, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+| `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
+
+## Desktop export coverage
+
+`cargo test --locked -p nova_export` validates manifest versions and portable
+entry paths, early failures for missing or malformed project files, missing
+and invalid asset IDs, missing legacy textures in secondary scenes, and
+cleanup when the copied runtime cannot verify the bundle. It also checks
+that an existing output directory is not overwritten.
+
+The desktop integration test uses the checked-in Orbital Relay textured
+scene, imported PNG and sidecar, a second scene, and script files. It invokes
+the CLI, checks the export manifest and copied files, removes the source
+project, relocates the bundle, and runs its platform launcher with
+`--headless` and display variables unset. Removing the bundled texture
+must then make the launcher fail. The existing Linux and Windows workspace
+CI jobs run this test. It verifies startup and asset resolution, not
+windowed rendering or graphics-driver compatibility.
 
 ## Sprite animation coverage
 

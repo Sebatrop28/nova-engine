@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nova_assets", "crates/nova_core", "crates/nova_editor", "crates/nova_runtime", "crates/nova_scripting"]
+members = ["crates/nova_assets", "crates/nova_core", "crates/nova_editor", "crates/nova_export", "crates/nova_runtime", "crates/nova_scripting"]
 resolver = "2"
 
 [workspace.package]
