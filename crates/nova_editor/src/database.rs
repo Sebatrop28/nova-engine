@@ -421,8 +421,8 @@ impl RpgDatabase {
         let removed_id = self.dialogues.remove(idx).id;
         for dialogue in &mut self.dialogues {
             for choice in &mut dialogue.choices {
-                if choice.next_dialogue == Some(removed_id) {
-                    choice.next_dialogue = None;
+                if choice.next_dialogue_id == Some(removed_id) {
+                    choice.next_dialogue_id = None;
                 }
             }
         }
@@ -1305,7 +1305,7 @@ mod tests {
         let second_dialogue_id = db.dialogues[second_dialogue_idx].id;
         db.dialogues[0].choices.push(DialogueChoice {
             text: "Follow up".to_owned(),
-            next_dialogue: Some(second_dialogue_id),
+            next_dialogue_id: Some(second_dialogue_id),
         });
 
         let switch_id = db.switches[0].id;
@@ -1318,7 +1318,7 @@ mod tests {
         assert_eq!(db.quests[0].required_switch, None);
 
         db.remove_dialogue(second_dialogue_idx);
-        assert_eq!(db.dialogues[0].choices[0].next_dialogue, None);
+        assert_eq!(db.dialogues[0].choices[0].next_dialogue_id, None);
     }
 
     #[test]
