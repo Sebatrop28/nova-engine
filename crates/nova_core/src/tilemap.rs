@@ -409,6 +409,94 @@ impl LegacyMap {
     }
 }
 
+pub struct NovaPaletteTile {
+    pub id: u32,
+    pub color: [u8; 3],
+    pub accent: [u8; 3],
+    pub solid: bool,
+}
+
+pub const NOVA_PALETTE: &[NovaPaletteTile] = &[
+    NovaPaletteTile {
+        id: 1,
+        color: [74, 148, 76],
+        accent: [98, 174, 92],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 2,
+        color: [52, 118, 196],
+        accent: [96, 162, 232],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 3,
+        color: [186, 152, 104],
+        accent: [212, 180, 132],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 4,
+        color: [112, 118, 130],
+        accent: [148, 154, 166],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 5,
+        color: [38, 104, 56],
+        accent: [66, 138, 76],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 6,
+        color: [152, 104, 62],
+        accent: [178, 128, 82],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 7,
+        color: [164, 68, 58],
+        accent: [198, 96, 84],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 8,
+        color: [120, 74, 42],
+        accent: [214, 184, 96],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 9,
+        color: [176, 122, 46],
+        accent: [238, 204, 88],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 10,
+        color: [192, 54, 64],
+        accent: [242, 128, 96],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 11,
+        color: [134, 94, 58],
+        accent: [164, 122, 82],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 12,
+        color: [86, 162, 88],
+        accent: [244, 198, 88],
+        solid: false,
+    },
+];
+
+pub const DEFAULT_TILE_COLOR: [u8; 3] = [130, 96, 168];
+
+pub fn nova_palette_tile(id: u32) -> Option<&'static NovaPaletteTile> {
+    NOVA_PALETTE.iter().find(|tile| tile.id == id)
+}
+
 impl Tileset {
     pub fn nova_palette(tile_size: [u32; 2]) -> Self {
         Self {
@@ -417,13 +505,14 @@ impl Tileset {
             asset_id: None,
             asset_path: None,
             tile_size,
-            columns: 13,
+            columns: NOVA_PALETTE.last().map_or(1, |tile| tile.id + 1),
             rows: 1,
-            flags: [2, 4, 5, 9]
-                .into_iter()
-                .map(|id| {
+            flags: NOVA_PALETTE
+                .iter()
+                .filter(|tile| tile.solid)
+                .map(|tile| {
                     (
-                        id,
+                        tile.id,
                         TileFlags {
                             solid: true,
                             ..TileFlags::default()

@@ -6,6 +6,7 @@ use std::{
 };
 
 use egui::{pos2, vec2, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
+use nova_core::tilemap::{nova_palette_tile, NovaPaletteTile, DEFAULT_TILE_COLOR, NOVA_PALETTE};
 pub(crate) use nova_core::TileLayerKind;
 use nova_core::{TileCell, TileCells, TileLayer, Tilemap, Tileset};
 use nova_editor::command::{Command, CommandStack};
@@ -59,104 +60,22 @@ impl TileBrushTool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TilePaletteEntry {
-    pub(crate) id: u16,
-    pub(crate) label_key: TextKey,
-    pub(crate) color: [u8; 3],
-    pub(crate) accent: [u8; 3],
-    pub(crate) solid: bool,
-}
-
-const DEFAULT_PALETTE: [TilePaletteEntry; 12] = [
-    TilePaletteEntry {
-        id: 1,
-        label_key: TextKey::TileGrass,
-        color: [74, 148, 76],
-        accent: [98, 174, 92],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 2,
-        label_key: TextKey::TileWater,
-        color: [52, 118, 196],
-        accent: [96, 162, 232],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 3,
-        label_key: TextKey::TilePath,
-        color: [186, 152, 104],
-        accent: [212, 180, 132],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 4,
-        label_key: TextKey::TileStoneWall,
-        color: [112, 118, 130],
-        accent: [148, 154, 166],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 5,
-        label_key: TextKey::TileTree,
-        color: [38, 104, 56],
-        accent: [66, 138, 76],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 6,
-        label_key: TextKey::TileWoodFloor,
-        color: [152, 104, 62],
-        accent: [178, 128, 82],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 7,
-        label_key: TextKey::TileRoof,
-        color: [164, 68, 58],
-        accent: [198, 96, 84],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 8,
-        label_key: TextKey::TileDoor,
-        color: [120, 74, 42],
-        accent: [214, 184, 96],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 9,
-        label_key: TextKey::TileChest,
-        color: [176, 122, 46],
-        accent: [238, 204, 88],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 10,
-        label_key: TextKey::TileHazard,
-        color: [192, 54, 64],
-        accent: [242, 128, 96],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 11,
-        label_key: TextKey::TileBridge,
-        color: [134, 94, 58],
-        accent: [164, 122, 82],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 12,
-        label_key: TextKey::TileFlowers,
-        color: [86, 162, 88],
-        accent: [244, 198, 88],
-        solid: false,
-    },
-];
-
-fn palette_entry(tile_id: u16) -> Option<&'static TilePaletteEntry> {
-    DEFAULT_PALETTE.iter().find(|entry| entry.id == tile_id)
+fn palette_label(id: u32) -> TextKey {
+    match id {
+        1 => TextKey::TileGrass,
+        2 => TextKey::TileWater,
+        3 => TextKey::TilePath,
+        4 => TextKey::TileStoneWall,
+        5 => TextKey::TileTree,
+        6 => TextKey::TileWoodFloor,
+        7 => TextKey::TileRoof,
+        8 => TextKey::TileDoor,
+        9 => TextKey::TileChest,
+        10 => TextKey::TileHazard,
+        11 => TextKey::TileBridge,
+        12 => TextKey::TileFlowers,
+        _ => unreachable!("unknown NOVA palette ID"),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -816,11 +735,11 @@ impl TilemapEditor {
                             .num_columns(2)
                             .spacing([6.0, 6.0])
                             .show(ui, |ui| {
-                                for (idx, entry) in DEFAULT_PALETTE.iter().enumerate() {
+                                for (idx, entry) in NOVA_PALETTE.iter().enumerate() {
                                     let selected = self.selected_tile
                                         == (TileCell {
                                             tileset_id: 0,
-                                            tile_id: entry.id.into(),
+                                            tile_id: entry.id,
                                         })
                                         && self.active_tool != TileBrushTool::Eraser;
                                     let (rect, response) =
@@ -853,7 +772,7 @@ impl TilemapEditor {
                                     ui.painter().text(
                                         text_pos,
                                         Align2::LEFT_CENTER,
-                                        t(entry.label_key),
+                                        t(palette_label(entry.id)),
                                         FontId::proportional(11.0),
                                         ui.visuals().text_color(),
                                     );
@@ -861,16 +780,16 @@ impl TilemapEditor {
                                         format!(
                                             "#{} {} ({})",
                                             entry.id,
-                                            t(entry.label_key),
+                                            t(palette_label(entry.id)),
                                             t(TextKey::MapCollisionTag)
                                         )
                                     } else {
-                                        format!("#{} {}", entry.id, t(entry.label_key))
+                                        format!("#{} {}", entry.id, t(palette_label(entry.id)))
                                     };
                                     if response.on_hover_text(tooltip).clicked() {
                                         self.selected_tile = TileCell {
                                             tileset_id: 0,
-                                            tile_id: entry.id.into(),
+                                            tile_id: entry.id,
                                         };
                                         if self.active_tool == TileBrushTool::Eraser {
                                             self.active_tool = TileBrushTool::Pencil;
@@ -975,12 +894,13 @@ impl TilemapEditor {
                         painter
                             .line_segment([cell_rect.right_top(), cell_rect.left_bottom()], stroke);
                     } else if let Some(entry) = (cell.tileset_id == 0)
-                        .then(|| u16::try_from(cell.tile_id).ok().and_then(palette_entry))
+                        .then(|| nova_palette_tile(cell.tile_id))
                         .flatten()
                     {
                         paint_tile_swatch(&painter, cell_rect, entry);
                     } else {
-                        painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(130, 96, 168));
+                        let [r, g, b] = DEFAULT_TILE_COLOR;
+                        painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(r, g, b));
                     }
                 }
             }
@@ -1177,7 +1097,7 @@ fn cell_at(
     }
 }
 
-fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &TilePaletteEntry) {
+fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &NovaPaletteTile) {
     let [r, g, b] = entry.color;
     let [ar, ag, ab] = entry.accent;
     painter.rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));

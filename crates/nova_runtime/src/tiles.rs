@@ -1,4 +1,5 @@
 use bevy::{asset::AssetPath, prelude::*};
+use nova_core::tilemap::{nova_palette_tile, DEFAULT_TILE_COLOR};
 use nova_core::{TileCell, TileCells, TileLayerKind, Tilemap};
 use std::collections::HashMap;
 
@@ -42,7 +43,7 @@ pub(super) fn spawn(
                     Color::WHITE,
                 )
             } else {
-                (Handle::default(), None, swatch(cell.tile_id))
+                (Handle::default(), None, swatch(cell))
             };
             let mut tile = commands.spawn((
                 Sprite {
@@ -85,23 +86,11 @@ pub(super) fn spawn(
     }
 }
 
-fn swatch(id: u32) -> Color {
-    let colors = [
-        [130, 96, 168],
-        [67, 132, 72],
-        [144, 108, 64],
-        [70, 119, 168],
-        [116, 119, 130],
-        [90, 106, 120],
-        [98, 146, 63],
-        [164, 68, 58],
-        [120, 74, 42],
-        [176, 122, 46],
-        [192, 54, 64],
-        [134, 94, 58],
-        [86, 162, 88],
-    ];
-    let [r, g, b] = colors.get(id as usize).copied().unwrap_or(colors[0]);
+fn swatch(cell: TileCell) -> Color {
+    let tile = (cell.tileset_id == 0)
+        .then(|| nova_palette_tile(cell.tile_id))
+        .flatten();
+    let [r, g, b] = tile.map_or(DEFAULT_TILE_COLOR, |tile| tile.color);
     Color::srgb_u8(r, g, b)
 }
 
@@ -109,6 +98,29 @@ fn swatch(id: u32) -> Color {
 mod tests {
     use super::*;
     use nova_core::{TileFlags, Tileset};
+
+    #[test]
+    fn untextured_water_uses_the_editor_palette_blue() {
+        let mut map = Tilemap::new([16, 16], 1, 1);
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
+        map.set(
+            0,
+            0,
+            0,
+            TileCell {
+                tileset_id: 0,
+                tile_id: 2,
+            },
+        )
+        .unwrap();
+        let mut scene = nova_core::Scene::new("Water");
+        scene.tilemap = Some(map);
+        let mut app = crate::headless_app(scene);
+        app.update();
+        let world = app.world_mut();
+        let sprite = world.query::<&Sprite>().single(world).unwrap();
+        assert_eq!(sprite.color, Color::srgb_u8(52, 118, 196));
+    }
 
     #[test]
     fn visible_tile_uses_atlas_rect_size_opacity_and_world_position() {
