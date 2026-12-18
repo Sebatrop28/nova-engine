@@ -1,6 +1,6 @@
 # NOVA test report
 
-Local bootstrap verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Local workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. Hosted CI runs on Linux and Windows; consult the pull request
 checks for the result on each platform.
 
@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 5 passed, 0 failed: RON round-trip and invalid input, headless runtime update, and Rhai execution and operation limit. |
+| `cargo test --workspace --locked` | 22 passed, 0 failed, including 17 `nova_assets` tests for PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 without a display. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
@@ -32,9 +32,8 @@ xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py
 On Windows, after the workspace build, run `python .github/smoke_test.py`
 for the runtime-only check.
 
-Local rerun on Ubuntu 22.04.5 LTS with Rust 1.100.0: formatting, build, and
-Clippy passed; all five workspace tests passed. Both Linux smoke launches
-exited with code 0; the editor used Mesa llvmpipe.
+Both Linux smoke launches exited with code 0 locally; the editor used Mesa
+llvmpipe.
 
 ## Manual Linux editor smoke check
 
