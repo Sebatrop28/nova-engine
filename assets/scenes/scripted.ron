@@ -1,0 +1,23 @@
+(
+    version: 2,
+    name: "NOVA Scripted Orbit",
+    next_entity_id: 5,
+    entities: [
+        (id: 1, name: "Camera", parent: None,
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: None, camera: Some((zoom: 1.0))),
+        (id: 2, name: "Beacon", parent: None,
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (1.0, 0.82, 0.34, 1.0), size: (46.0, 46.0))),
+            camera: None),
+        (id: 3, name: "Orbiter", parent: None,
+            transform: (translation: (140.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.30, 0.79, 0.98, 1.0), size: (34.0, 34.0))),
+            camera: None,
+            script: Some((path: "scripted.rhai"))),
+        (id: 4, name: "Satellite", parent: Some(3),
+            transform: (translation: (36.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.69, 0.49, 0.97, 1.0), size: (14.0, 14.0))),
+            camera: None),
+    ],
+)

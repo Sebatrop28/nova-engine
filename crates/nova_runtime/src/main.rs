@@ -1,4 +1,5 @@
 mod physics;
+mod scripting;
 
 use bevy::{
     asset::{io::AssetSource, AssetPath, AssetPlugin},
@@ -175,11 +176,14 @@ fn run(args: Args) -> Result<AppExit, String> {
     let root = std::path::absolute(root).map_err(|error| format!("{}: {error}", root.display()))?;
     let textures = SpriteTextures::resolve(&scene, &root)?;
     if args.headless {
-        headless_app(scene).insert_resource(textures).update();
+        headless_app_with_script_root(scene, file_path)
+            .insert_resource(textures)
+            .update();
         return Ok(AppExit::Success);
     }
 
     let title = scene.name.clone();
+    let script_root = file_path.clone();
     let file_path = file_path
         .to_str()
         .ok_or_else(|| {
@@ -192,7 +196,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     let root = root
         .to_str()
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
-    Ok(runtime_app(scene)
+    Ok(runtime_app(scene, script_root)
         .insert_resource(textures)
         .register_asset_source(
             IMPORTED_SOURCE,
@@ -217,21 +221,28 @@ fn run(args: Args) -> Result<AppExit, String> {
         .run())
 }
 
-fn runtime_app(scene: Scene) -> App {
+fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     let mut app = App::new();
     app.insert_resource(GameScene(scene));
     app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
     app.init_resource::<GamePhysics>();
     app.init_resource::<SpriteTextures>();
-    app.add_systems(Startup, spawn_scene);
+    app.insert_non_send_resource(scripting::GameScripts::new(script_root));
+    app.add_systems(Startup, (spawn_scene, start_scripts).chain());
     app.add_systems(FixedUpdate, step_physics);
+    app.add_systems(Update, update_scripts);
     app
 }
 
-fn headless_app(scene: Scene) -> App {
-    let mut app = runtime_app(scene);
+fn headless_app_with_script_root(scene: Scene, script_root: PathBuf) -> App {
+    let mut app = runtime_app(scene, script_root);
     app.add_plugins((MinimalPlugins, TransformPlugin));
     app
+}
+
+#[cfg(test)]
+fn headless_app(scene: Scene) -> App {
+    headless_app_with_script_root(scene, PathBuf::from("assets/scenes"))
 }
 
 fn spawn_scene(
@@ -240,6 +251,7 @@ fn spawn_scene(
     textures: Res<SpriteTextures>,
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
+    mut scripts: NonSendMut<scripting::GameScripts>,
 ) {
     info!("Starting scene: {}", scene.0.name);
     let mut entities = HashMap::new();
@@ -285,6 +297,22 @@ fn spawn_scene(
         commands.spawn(Camera2d);
     }
     physics.attach(&scene.0, &entities);
+    scripts.attach(&scene.0, &entities);
+}
+
+fn start_scripts(
+    mut scripts: NonSendMut<scripting::GameScripts>,
+    mut transforms: Query<&mut Transform>,
+) {
+    scripts.run_start(&mut transforms);
+}
+
+fn update_scripts(
+    time: Res<Time>,
+    mut scripts: NonSendMut<scripting::GameScripts>,
+    mut transforms: Query<&mut Transform>,
+) {
+    scripts.run_update(time.delta_secs_f64(), &mut transforms);
 }
 
 impl GamePhysics {
@@ -586,5 +614,229 @@ mod tests {
         assert_eq!(first.0[0].position, Vec2::ZERO);
         assert_eq!(first.0[1].position, Vec2::new(0.0, 10.0));
         assert_eq!(first.0[1].velocity, Vec2::ZERO);
+    }
+
+    #[test]
+    fn scripted_entities_run_on_start_and_on_update_and_mutate_transforms() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-ok-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("mover.rhai"),
+            r#"
+            fn on_start() {
+                let p = get_position();
+                set_position(p[0] + 10.0, p[1] - 5.0);
+                set_rotation(0.25);
+                log_info("started");
+            }
+
+            fn on_update(dt) {
+                let p = get_position();
+                set_position(p[0] + 20.0 * dt, p[1]);
+                set_rotation(get_rotation() + dt);
+                if dt > 0.0 {
+                    set_scale(2.0, 0.5);
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::new("Scripted");
+        let ship = scene.spawn("Ship", None).unwrap();
+        scene.transform_mut(ship).unwrap().translation = [2.0, 8.0];
+        *scene.script_mut(ship).unwrap() = Some(nova_core::Script {
+            path: "mover.rhai".into(),
+        });
+        let child = scene.spawn("Thruster", Some(ship)).unwrap();
+        scene.transform_mut(child).unwrap().translation = [1.0, 0.0];
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+
+        let errors = app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .to_vec();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(errors.is_empty(), "unexpected script errors: {errors:?}");
+
+        let world = app.world_mut();
+        let transforms = world
+            .query::<(&Name, &Transform)>()
+            .iter(world)
+            .map(|(name, transform)| (name.as_str().to_owned(), *transform))
+            .collect::<HashMap<_, _>>();
+        let ship_transform = transforms["Ship"];
+        assert!(
+            (ship_transform.translation.x - 16.0).abs() < 1e-4,
+            "ship_transform={ship_transform:?}"
+        );
+        assert!(
+            (ship_transform.translation.y - 3.0).abs() < 1e-4,
+            "ship_transform={ship_transform:?}"
+        );
+        let z_rot = ship_transform.rotation.to_euler(EulerRot::ZYX).0;
+        assert!((z_rot - 0.45).abs() < 1e-4, "z_rot={z_rot}");
+        assert!(
+            (ship_transform.scale.x - 2.0).abs() < 1e-4,
+            "ship_transform={ship_transform:?}"
+        );
+        assert!(
+            (ship_transform.scale.y - 0.5).abs() < 1e-4,
+            "ship_transform={ship_transform:?}"
+        );
+    }
+
+    #[test]
+    fn script_errors_report_cleanly_without_panicking_or_stopping_healthy_entities() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-err-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("syntax.rhai"), "fn on_start( {").unwrap();
+        std::fs::write(
+            dir.join("start_fail.rhai"),
+            r#"
+            fn on_start() {
+                set_position(3.0, 4.0);
+                throw "start boom";
+            }
+            fn on_update(dt) {
+                set_position(999.0, 999.0);
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("update_fail.rhai"),
+            r#"
+            fn on_update(dt) {
+                if dt > 0.0 {
+                    loop {}
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("healthy.rhai"),
+            r#"
+            fn on_start() {
+                set_position(5.0, 0.0);
+            }
+            fn on_update(dt) {
+                let p = get_position();
+                set_position(p[0] + 10.0 * dt, p[1]);
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::new("Errors");
+        for (name, path) in [
+            ("Missing", "missing.rhai"),
+            ("Syntax", "syntax.rhai"),
+            ("StartFail", "start_fail.rhai"),
+            ("UpdateFail", "update_fail.rhai"),
+            ("Healthy", "healthy.rhai"),
+        ] {
+            let id = scene.spawn(name, None).unwrap();
+            *scene.script_mut(id).unwrap() = Some(nova_core::Script { path: path.into() });
+        }
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+        app.update();
+
+        let errors = app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .to_vec();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(errors.len(), 4, "errors: {errors:?}");
+        assert!(errors
+            .iter()
+            .any(|e| e.entity_name == "Missing" && e.phase == scripting::ScriptPhase::Load));
+        assert!(errors
+            .iter()
+            .any(|e| e.entity_name == "Syntax" && e.phase == scripting::ScriptPhase::Load));
+        assert!(errors
+            .iter()
+            .any(|e| e.entity_name == "StartFail" && e.phase == scripting::ScriptPhase::Start));
+        assert!(errors
+            .iter()
+            .any(|e| e.entity_name == "UpdateFail" && e.phase == scripting::ScriptPhase::Update));
+
+        let world = app.world_mut();
+        let positions = world
+            .query::<(&Name, &Transform)>()
+            .iter(world)
+            .map(|(name, transform)| (name.as_str().to_owned(), transform.translation))
+            .collect::<HashMap<_, _>>();
+        assert!(
+            positions["Healthy"].abs_diff_eq(Vec3::new(9.0, 0.0, 0.0), 1e-4),
+            "healthy={:?}",
+            positions["Healthy"]
+        );
+        assert!(
+            positions["StartFail"].abs_diff_eq(Vec3::new(3.0, 4.0, 0.0), 1e-4),
+            "start_fail={:?}",
+            positions["StartFail"]
+        );
+    }
+
+    #[test]
+    fn checked_in_scripted_sample_runs_and_moves_orbiter() {
+        let scene_path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/scenes/scripted.ron"
+        ));
+        let scene = Scene::load(&scene_path).unwrap();
+        let script_root = scene_path.parent().unwrap().to_path_buf();
+
+        let mut app = headless_app_with_script_root(scene, script_root);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.update();
+        app.update();
+
+        let errors = app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .to_vec();
+        assert!(errors.is_empty(), "unexpected script errors: {errors:?}");
+
+        let world = app.world_mut();
+        let transforms = world
+            .query::<(&Name, &GlobalTransform)>()
+            .iter(world)
+            .map(|(name, transform)| (name.as_str().to_owned(), transform.translation()))
+            .collect::<HashMap<_, _>>();
+        let orbiter = transforms["Orbiter"];
+        let radius = orbiter.truncate().length();
+        assert!((radius - 140.0).abs() < 1e-3, "orbiter={orbiter}");
+        assert!(orbiter.y > 0.0, "orbiter should advance along orbit");
+        assert!(
+            transforms["Satellite"].distance(orbiter) > 10.0,
+            "child satellite should follow orbiter with offset"
+        );
     }
 }

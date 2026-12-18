@@ -20,3 +20,4 @@
   falling and colliding bodies in the fixed-step runtime.
 - Build and test the workspace on Linux and Windows in CI with Rust build caching.
 - Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.
+- Add an optional `Script` component to `nova_core::scene` (additive with `#[serde(default)]` for v1/v2 compatibility) and integrate `nova_scripting` into `nova_runtime` to run `on_start` and `on_update(dt)`, mutate entity 2D transforms, and report script errors without panicking. Add the `assets/scenes/scripted.ron` + `assets/scenes/scripted.rhai` sample scene.
