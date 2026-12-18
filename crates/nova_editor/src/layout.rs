@@ -154,6 +154,10 @@ pub(crate) fn save_on_exit(mut exit: MessageReader<AppExit>, layout: Res<EditorL
 }
 
 fn layout_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("layout.ron"))
+}
+
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let directory = if cfg!(windows) {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -162,7 +166,7 @@ fn layout_path() -> Option<PathBuf> {
             .filter(|path| path.is_absolute())
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     }?;
-    Some(directory.join("nova-editor").join("layout.ron"))
+    Some(directory.join("nova-editor"))
 }
 
 fn default_dock() -> DockState<Panel> {

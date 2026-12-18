@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    env,
     io::Write,
     path::{Component, Path, PathBuf},
     process::Command,
@@ -8,9 +8,9 @@ use std::{
 };
 
 use nova_core::Scene;
-use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
+use crate::project::{resolve_sibling_binary, ProjectManifest};
 
 pub(crate) type ExportResult = Result<String, String>;
 
@@ -33,12 +33,18 @@ impl Target {
         }
     }
 
-    fn command(&self, exporter: &Path, manifest: &Path, output: &Path) -> Command {
+    fn command(
+        &self,
+        editor: &Path,
+        search_path: Option<&std::ffi::OsStr>,
+        manifest: &Path,
+        output: &Path,
+    ) -> Result<Command, String> {
+        let exporter = resolve_sibling_binary(editor, "nova_export", search_path)?;
         let mut command = Command::new(exporter);
         match self {
             Self::Desktop => {
-                let runtime =
-                    exporter.with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
+                let runtime = resolve_sibling_binary(editor, "nova_runtime", search_path)?;
                 command.args([manifest, &runtime, output]);
             }
             Self::Android(config) => {
@@ -52,23 +58,8 @@ impl Target {
                 command.args(["--target", "wasm"]).args([manifest, output]);
             }
         }
-        command
+        Ok(command)
     }
-
-    fn required_tools(&self) -> &'static str {
-        match self {
-            Self::Desktop => "nova_export and nova_runtime",
-            Self::Android(_) | Self::Wasm => "nova_export",
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectManifest {
-    version: u32,
-    name: String,
-    entry_scene: String,
 }
 
 pub(crate) fn start(
@@ -128,14 +119,7 @@ fn run(
         }
     }
     let manifest_path = root.join("project.ron");
-    let source = fs::read_to_string(&manifest_path)
-        .map_err(|error| format!("Could not read {}: {error}", manifest_path.display()))?;
-    let mut manifest: ProjectManifest = ron::from_str(&source).map_err(|error| {
-        format!(
-            "Invalid project manifest {}: {error}",
-            manifest_path.display()
-        )
-    })?;
+    let mut manifest = ProjectManifest::read(&manifest_path)?;
 
     let override_manifest = if manifest.entry_scene == entry {
         None
@@ -153,17 +137,14 @@ fn run(
     };
     let manifest_path = override_manifest.as_deref().unwrap_or(&manifest_path);
     let editor = env::current_exe().map_err(|error| error.to_string())?;
-    let exporter = editor.with_file_name(format!("nova_export{}", env::consts::EXE_SUFFIX));
-    let result = target
-        .command(&exporter, manifest_path, output)
-        .output()
-        .map_err(|error| {
-            format!(
-                "Could not run {}: {error}. Build {} alongside nova_editor.",
-                exporter.display(),
-                target.required_tools()
-            )
-        })?;
+    let search_path = env::var_os("PATH");
+    let mut command = target.command(&editor, search_path.as_deref(), manifest_path, output)?;
+    let result = command.output().map_err(|error| {
+        format!(
+            "Could not run {}: {error}",
+            Path::new(command.get_program()).display()
+        )
+    })?;
     let stdout = String::from_utf8_lossy(&result.stdout);
     let stderr = String::from_utf8_lossy(&result.stderr);
     if result.status.success() {
@@ -202,6 +183,17 @@ fn scene_entry(root: &Path, scene_path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tool(dir: &Path, name: &str) -> PathBuf {
+        let tool = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        fs::write(&tool, []).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        tool
+    }
 
     #[test]
     fn export_rejects_unsaved_and_dirty_documents() {
@@ -262,11 +254,16 @@ mod tests {
 
     #[test]
     fn android_invokes_the_exporter_with_the_config_instead_of_a_runtime() {
-        let command = Target::Android("game config.ron".into()).command(
-            Path::new("nova_export"),
-            Path::new("project.ron"),
-            Path::new("android project"),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        tool(dir.path(), "nova_export");
+        let command = Target::Android("game config.ron".into())
+            .command(
+                &dir.path().join("nova_editor"),
+                None,
+                Path::new("project.ron"),
+                Path::new("android project"),
+            )
+            .unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             [
@@ -281,14 +278,47 @@ mod tests {
 
     #[test]
     fn wasm_invokes_the_exporter_with_only_the_manifest_and_output() {
-        let command = Target::Wasm.command(
-            Path::new("nova_export"),
-            Path::new("project.ron"),
-            Path::new("web bundle"),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        tool(dir.path(), "nova_export");
+        let command = Target::Wasm
+            .command(
+                &dir.path().join("nova_editor"),
+                None,
+                Path::new("project.ron"),
+                Path::new("web bundle"),
+            )
+            .unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["--target", "wasm", "project.ron", "web bundle"]
+        );
+    }
+
+    #[test]
+    fn desktop_resolves_the_exporter_and_runtime_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("nova_editor");
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let exporter = tool(&bin, "nova_export");
+        let manifest = Path::new("project.ron");
+        let output = Path::new("bundle");
+        assert!(Target::Desktop
+            .command(&editor, None, manifest, output)
+            .unwrap_err()
+            .contains("nova_runtime"));
+        let runtime = tool(dir.path(), "nova_runtime");
+        let command = Target::Desktop
+            .command(&editor, None, manifest, output)
+            .unwrap();
+        assert_eq!(command.get_program(), exporter.as_os_str());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                manifest.as_os_str(),
+                runtime.as_os_str(),
+                output.as_os_str()
+            ]
         );
     }
 
