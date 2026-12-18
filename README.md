@@ -1,22 +1,50 @@
 # NOVA Engine
 
-NOVA is a 2D game engine and visual editor in Rust (Bevy, egui, Rhai).
-This bootstrap is an editor shell, not a playable engine.
+NOVA is a 2D game engine and visual editor built in Rust with Bevy, egui, RON, and Rhai. The visual editor (`nova_editor`) and the standalone game runtime (`nova_runtime`) are separate crates so exported games ship without editor or UI dependencies.
 
-## Run on Linux
+## Features on `main`
 
-Use Rustup and an X11 session with a working graphics driver. On Ubuntu:
+- **Visual Editor (`nova_editor`)**: Dockable Hierarchy, Inspector, Scene Viewport, and Console panels with saved layout, 128-step undo/redo, RON scene open/save, and one-click Play in `nova_runtime`.
+- **Scenes & Assets (`nova_core`, `nova_assets`)**: Versioned v2 RON scenes with parent-child hierarchies, 2D transforms, sprites, cameras, 2D rigid bodies/colliders, sprite animations, audio sources, and `.meta.ron` asset sidecars with stable IDs.
+- **Scripting & Input (`nova_scripting`, `nova_runtime`)**: Sandboxed Rhai entity scripts (`on_start` / `on_update(dt)`) with transform, logging, and remappable keyboard input action APIs (`--input-map`).
+- **Desktop Export (`nova_export`)**: Editor-free Linux and Windows bundle packaging with pre-export validation, generated launchers, and automatic headless verification.
+
+## Quick Start
+
+Install [Rustup](https://rustup.rs/) (the repository pins Rust `1.100.0` in `rust-toolchain.toml`).
+
+On Ubuntu/Debian, install the X11, graphics, and ALSA development libraries first:
 
 ```sh
 sudo apt-get install libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
-  libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1
+  libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1 \
+  libasound2-dev pkg-config
+```
+
+Build the workspace (so `nova_runtime` is available to the editor's **Play** button) and launch the editor or runtime:
+
+```sh
+cargo build --workspace --locked
 cargo run --locked -p nova_editor
 ```
 
-Rustup uses the pinned toolchain from `rust-toolchain.toml`. To run the
-standalone runtime on Ubuntu, install `libasound2-dev` and `pkg-config`
-before building it, then use `cargo run --locked -p nova_runtime`.
-Append `-- --headless` to run one update with no window or audio device.
+Run the standalone runtime directly (append `--headless` to execute one update tick with no window or audio device):
+
+```sh
+cargo run --locked -p nova_runtime
+cargo run --locked -p nova_runtime -- --assets assets assets/scenes/textured.ron
+cargo run --locked -p nova_runtime -- assets/scenes/playable.ron
+```
+
+## User Guides
+
+- [Getting Started](docs/GETTING_STARTED.md) — prerequisites, building and running `nova_editor` and `nova_runtime`, and an editor panel walkthrough.
+- [Scenes and Assets](docs/SCENES_AND_ASSETS.md) — v2 RON scene format, entity hierarchy, component reference, and the `nova_assets` sidecar workflow.
+- [Scripting and Input](docs/SCRIPTING_AND_INPUT.md) — Rhai sandbox limits, script lifecycle, host API, default bindings, and `--input-map` customization.
+- [Exporting Games](docs/EXPORTING.md) — packaging and verifying standalone Linux and Windows game bundles with `nova_export`.
+
+## Project Documentation
 
 See the [Roadmap](ROADMAP.md), [Architecture](ARCHITECTURE.md),
-[Task Board](TASK_BOARD.md), and [Test Report](TEST_REPORT.md).
+[Task Board](TASK_BOARD.md), [Test Report](TEST_REPORT.md), and
+[Changelog](CHANGELOG.md).
