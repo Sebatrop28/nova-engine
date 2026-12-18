@@ -1,0 +1,18 @@
+(
+    version: 2,
+    name: "NOVA Runtime — Audio",
+    next_entity_id: 2,
+    entities: [
+        (
+            id: 1,
+            name: "Chime",
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            audio_source: Some((
+                asset_id: "nova-chime",
+                volume: 0.65,
+                looping: false,
+                autoplay: true,
+            )),
+        ),
+    ],
+)

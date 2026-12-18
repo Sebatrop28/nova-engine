@@ -24,6 +24,9 @@
   rate; the Physics Lab scene demonstrates them. The animated scene
   demonstrates fixed-step sprite-sheet clips with looping and one-shot
   playback. The runtime does not yet load projects or run scripts.
+- The [audio sample](assets/scenes/audio.ron) demonstrates windowed chime
+  playback by imported asset ID. Audio sources support volume, looping, and
+  autoplay; headless runs validate asset IDs without opening an audio device.
 - The editor is not yet wired to scene files. Project-opening UI,
   importing, scene editing, and exports remain open.
 

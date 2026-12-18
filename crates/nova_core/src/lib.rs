@@ -5,8 +5,8 @@ mod scene;
 
 pub use input::{InputKey, InputMap, InputState};
 pub use scene::{
-    Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script, Sprite,
-    SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
+    AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,
+    Sprite, SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add optional scene `AudioSource` components and windowed playback from
+  imported WAV, Ogg Vorbis, MP3, and FLAC assets. The runtime validates audio
+  IDs even headlessly, but never opens an audio device in headless mode.
+  Try the chime in `assets/scenes/audio.ron`.
+
 - Add the editor-free `nova_export` library and CLI for Linux and Windows
   desktop bundles. Validate the project, scenes, sprite assets, and script
   references, preserve sidecars, and verify the copied runtime headlessly.

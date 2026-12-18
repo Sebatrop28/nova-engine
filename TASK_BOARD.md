@@ -27,4 +27,5 @@ remaining open P1 task.
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
+| PLAY-03 | Gameplay | P2 | Optional `AudioSource` components with imported audio IDs, volume, looping, and autoplay; includes a WAV chime scene and headless runtime coverage. |
 | EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |
