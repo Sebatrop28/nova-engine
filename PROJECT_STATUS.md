@@ -6,10 +6,16 @@
   model, and an isolated Rhai evaluation crate.
 - The Linux editor provides a native window, a File → Quit action, and
   placeholder hierarchy, inspector, console, and viewport panels.
-- The runtime can open a blank desktop window or run one Bevy update without
-  a window. It does not play scenes or run a game.
-- Project data round-trips through RON in memory. There is no project-opening,
-  persistence, importing, gameplay, script integration, or export UI yet.
+
+## Scene foundation (P1 and P4)
+
+- Core saves and loads versioned RON scene files with persistent entity IDs,
+  hierarchy editing, local 2D transforms, sprites, and cameras.
+- The standalone runtime renders the built-in orbital relay scene or a
+  supplied scene file, and still runs a one-update headless smoke check.
+  It does not yet load projects or run gameplay or scripts.
+- The editor is not yet wired to scene files. Project-opening UI,
+  importing, scene editing, and exports remain open.
 
 ## Work and health
 
