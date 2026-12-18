@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add verified user guides under `docs/` (`GETTING_STARTED.md`,
+  `SCENES_AND_ASSETS.md`, `SCRIPTING_AND_INPUT.md`, and `EXPORTING.md`) and
+  polish `README.md` to cover building and running `nova_editor` and
+  `nova_runtime`, v2 RON scenes and `nova_assets` sidecars, Rhai scripting and
+  `--input-map` remapping, and `nova_export` desktop bundles.
+
 - Add optional scene `AudioSource` components and windowed playback from
   imported WAV, Ogg Vorbis, MP3, and FLAC assets. The runtime validates audio
   IDs even headlessly, but never opens an audio device in headless mode.
