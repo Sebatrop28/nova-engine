@@ -9,11 +9,24 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 57 passed, 0 failed: 18 assets, 15 core, 9 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the scripting and physics sections below for their coverage. |
+| `cargo test --workspace --locked` | 63 passed, 0 failed: 18 assets, 18 core, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the animation, scripting, and physics sections below for their coverage. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+## Sprite animation coverage
+
+- `nova_core`: RON round-trips grid and explicit-rectangle layouts and
+  named clip data; malformed clips are rejected; the checked-in v1 and v2
+  scenes still load without an animation component.
+- `nova_runtime`: tests cover clip order, fractional frame progress,
+  looping, one-shot clamping, and clip selection/reset. A headless Bevy test
+  loads `assets/scenes/animated.ron` and checks both sprites' source
+  rectangles at the same fixed ticks under two update cadences.
+- `target/debug/nova_runtime --headless assets/scenes/animated.ron`
+  exited 0 with display variables unset. Graphical playback was not verified
+  by this check.
 
 ## Rhai scripting coverage
 

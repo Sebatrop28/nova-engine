@@ -1,3 +1,4 @@
+mod animation;
 mod physics;
 
 use bevy::{
@@ -225,6 +226,7 @@ fn runtime_app(scene: Scene) -> App {
     app.init_resource::<SpriteTextures>();
     app.add_systems(Startup, spawn_scene);
     app.add_systems(FixedUpdate, step_physics);
+    app.add_systems(FixedUpdate, animation::advance_animations);
     app
 }
 
@@ -255,12 +257,22 @@ fn spawn_scene(
                 .as_ref()
                 .zip(textures.0.get(&entity.id()))
                 .map_or_else(Handle::default, |(server, path)| server.load(path.clone()));
-            spawned.insert(Sprite {
+            let mut rendered = Sprite {
                 image,
                 color: Color::srgba(r, g, b, a),
                 custom_size: Some(Vec2::from_array(sprite.size)),
                 ..default()
-            });
+            };
+            if let Some(playback) = entity
+                .sprite_animation
+                .as_ref()
+                .filter(|_| sprite.asset_id.is_some() || sprite.asset_path.is_some())
+                .and_then(animation::SpritePlayback::new)
+            {
+                rendered.rect = playback.frame_rect();
+                spawned.insert(playback);
+            }
+            spawned.insert(rendered);
         }
         if let Some(camera) = entity.camera.filter(|_| !has_camera) {
             spawned.insert((
@@ -536,6 +548,45 @@ mod tests {
         assert!(transform
             .translation()
             .abs_diff_eq(Vec3::new(10.0, 24.0, 0.0), 1e-5));
+    }
+
+    #[test]
+    fn animated_scene_updates_sprite_rects_at_fixed_ticks() {
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/animated.ron")).unwrap();
+        let simulate = |frame_ticks| {
+            let mut app = headless_app(scene.clone());
+            let tick = app.world().resource::<Time<Fixed>>().timestep();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                tick * frame_ticks,
+            ));
+            let sprite_rects = |world: &mut World| {
+                world
+                    .query::<(&Name, &Sprite)>()
+                    .iter(world)
+                    .map(|(name, sprite)| (name.as_str().to_owned(), sprite.rect))
+                    .collect::<HashMap<_, _>>()
+            };
+            app.update();
+            let initial = sprite_rects(app.world_mut());
+            let first = Some(Rect::new(0.0, 0.0, 64.0, 64.0));
+            assert_eq!(initial["Looping signal"], first);
+            assert_eq!(initial["One-shot signal"], first);
+            for _ in 0..(16 / frame_ticks) {
+                app.update();
+            }
+            let advanced = sprite_rects(app.world_mut());
+            let second = Some(Rect::new(64.0, 0.0, 128.0, 64.0));
+            assert_eq!(advanced["Looping signal"], second);
+            assert_eq!(advanced["One-shot signal"], first);
+            for _ in 0..(48 / frame_ticks) {
+                app.update();
+            }
+            let wrapped = sprite_rects(app.world_mut());
+            assert_eq!(wrapped["Looping signal"], first);
+            assert_eq!(wrapped["One-shot signal"], second);
+            wrapped
+        };
+        assert_eq!(simulate(1), simulate(4));
     }
 
     #[test]
