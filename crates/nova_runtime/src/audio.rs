@@ -1,46 +1,41 @@
-use crate::IMPORTED_SOURCE;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::imported_path;
 use bevy::{
     asset::{AssetPath, AssetServer},
     audio::{AudioPlayer, AudioSource as BevyAudioSource, PlaybackSettings, Volume},
     prelude::Resource,
 };
-use nova_assets::{AssetKind, AssetRegistry};
+use nova_assets::{AssetId, AssetKind};
 use nova_core::{EntityId, Scene, SceneEntity};
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 #[derive(Default, Resource)]
 pub(crate) struct AudioAssets(HashMap<EntityId, AssetPath<'static>>);
 
 impl AudioAssets {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resolve(scene: &Scene, root: &Path) -> Result<Self, String> {
-        let mut sources = scene
+        let mut registry = None;
+        Self::resolve_with(scene, |id, kind| {
+            imported_path(&mut registry, root, id, kind)
+        })
+    }
+
+    pub(crate) fn resolve_with(
+        scene: &Scene,
+        mut imported: impl FnMut(&AssetId, AssetKind) -> Result<AssetPath<'static>, String>,
+    ) -> Result<Self, String> {
+        let sources = scene
             .entities()
             .iter()
-            .filter_map(|entity| Some((entity.id(), entity.audio_source.as_ref()?)))
-            .peekable();
-        if sources.peek().is_none() {
-            return Ok(Self::default());
-        }
-
-        let registry = AssetRegistry::load_imported_dir(root)
-            .map_err(|error| format!("assets directory {}: {error}", root.display()))?;
+            .filter_map(|entity| Some((entity.id(), entity.audio_source.as_ref()?)));
         let mut paths = HashMap::new();
         for (entity, source) in sources {
-            let id = &source.asset_id;
-            let record = registry.get(id).ok_or_else(|| {
-                format!("audio source on entity {entity} references missing asset {id}")
-            })?;
-            if record.kind != AssetKind::Audio {
-                return Err(format!(
-                    "audio source on entity {entity} references non-audio asset {id}"
-                ));
-            }
-            paths.insert(
-                entity,
-                AssetPath::from_path(Path::new(&record.relative_path))
-                    .into_owned()
-                    .with_source(IMPORTED_SOURCE),
-            );
+            let path = imported(&source.asset_id, AssetKind::Audio)
+                .map_err(|error| format!("audio source on entity {entity} {error}"))?;
+            paths.insert(entity, path);
         }
         Ok(Self(paths))
     }
@@ -68,14 +63,14 @@ impl AudioAssets {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use bevy::{
         audio::{AudioLoader, Decodable, PlaybackMode},
         prelude::*,
     };
-    use nova_assets::{AssetId, AssetMetadata, AudioFormat};
+    use nova_assets::{AssetId, AssetMetadata, AssetRegistry, AudioFormat};
     use nova_core::AudioSource;
 
     const WAV: &[u8] = include_bytes!("../../../assets/audio/chime.wav");
@@ -169,7 +164,7 @@ mod tests {
         let root = assets_root().to_str().unwrap();
         app.insert_resource(AudioAssets::resolve(&scene, assets_root()).unwrap())
             .register_asset_source(
-                IMPORTED_SOURCE,
+                crate::IMPORTED_SOURCE,
                 bevy::asset::io::AssetSource::build().with_reader(
                     bevy::asset::io::AssetSource::get_default_reader(root.into()),
                 ),

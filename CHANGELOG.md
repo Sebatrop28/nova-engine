@@ -6,6 +6,10 @@
   and reopening `.vscript.ron` drafts, live validation, Rhai preview, and
   export to a `.rhai` file for the Script component.
 
+- Add `nova_export --target wasm` and `export_wasm` to generate a validated,
+  standalone web build project, and a browser entry point in `nova_runtime`
+  for `wasm32-unknown-unknown`.
+
 - Drag the selected entity in the Scene Viewport, optionally snap it to the
   grid, and undo or redo the entire move in one step.
 - Add, edit, and remove AudioSource in the Inspector and assign imported audio

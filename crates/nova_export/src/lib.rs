@@ -1,9 +1,12 @@
-//! Validate NOVA projects and package them for desktop or Android without
+//! Validate NOVA projects and package them for desktop, Android, or web without
 //! linking the runtime.
 
 mod android;
+mod runtime;
+mod wasm;
 
 pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
+pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{AssetId, AssetKind, AssetRegistry};
 use nova_core::Scene;
@@ -75,7 +78,8 @@ pub fn export(
         root,
         manifest: project,
         files,
-    } = ValidatedProject::load(project_manifest, false)?;
+        ..
+    } = ValidatedProject::load(project_manifest, None)?;
     require_file(runtime, "runtime binary")?;
 
     let output = bundle_path(output, &root)?;
@@ -106,10 +110,11 @@ struct ValidatedProject {
     root: PathBuf,
     manifest: ProjectManifest,
     files: ProjectFiles,
+    registry: AssetRegistry,
 }
 
 impl ValidatedProject {
-    fn load(project_manifest: &Path, android: bool) -> Result<Self, ExportError> {
+    fn load(project_manifest: &Path, packaged_target: Option<&str>) -> Result<Self, ExportError> {
         require_file(project_manifest, "project manifest")?;
         let project_path = at(project_manifest, fs::canonicalize(project_manifest))?;
         let root = project_path.parent().expect("manifest is a file");
@@ -138,9 +143,10 @@ impl ValidatedProject {
             files.directories.push(PathBuf::from(ASSETS));
             AssetRegistry::default()
         };
-        let packaged = android.then(|| PackagedPaths {
+        let packaged = packaged_target.map(|target| PackagedPaths {
             root,
             files: files.files.iter().map(PathBuf::as_path).collect(),
+            target,
         });
         if let Some(paths) = &packaged {
             paths.require_exact_path(&entry, "entry scene")?;
@@ -152,6 +158,7 @@ impl ValidatedProject {
             root: root.to_owned(),
             manifest: project,
             files,
+            registry,
         })
     }
 }
@@ -159,6 +166,7 @@ impl ValidatedProject {
 struct PackagedPaths<'a> {
     root: &'a Path,
     files: HashSet<&'a Path>,
+    target: &'a str,
 }
 
 impl PackagedPaths<'_> {
@@ -170,8 +178,9 @@ impl PackagedPaths<'_> {
             Ok(())
         } else {
             Err(ExportError(format!(
-                "{context}: {} does not match a packaged path exactly (Android paths are case-sensitive)",
-                path.display()
+                "{context}: {} does not match a packaged path exactly ({} paths are case-sensitive)",
+                path.display(),
+                self.target,
             )))
         }
     }
@@ -193,6 +202,13 @@ fn bundle_path(output: &Path, root: &Path) -> Result<PathBuf, ExportError> {
 fn encode_manifest(manifest: &impl Serialize) -> Result<String, ExportError> {
     ron::ser::to_string_pretty(manifest, ron::ser::PrettyConfig::default())
         .map_err(|error| ExportError(format!("could not encode export manifest: {error}")))
+}
+
+fn write_file(output: &Path, relative: &str, contents: &str) -> Result<(), ExportError> {
+    let path = output.join(relative);
+    let parent = path.parent().expect("file has a parent");
+    at(parent, fs::create_dir_all(parent))?;
+    at(&path, fs::write(&path, contents))
 }
 
 fn write_bundle(

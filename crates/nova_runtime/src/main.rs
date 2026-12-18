@@ -3,25 +3,35 @@ mod audio;
 mod input;
 mod physics;
 mod scripting;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use audio::AudioAssets;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::{asset::AssetPlugin, transform::TransformPlugin};
 use bevy::{
-    asset::{io::AssetSource, AssetPath, AssetPlugin},
+    asset::{io::AssetSource, AssetPath},
     math::Affine3A,
     prelude::*,
-    transform::TransformPlugin,
 };
-use nova_assets::{AssetKind, AssetRegistry};
-use nova_core::{EntityId, InputMap, RigidBody, Scene, Transform2D};
+#[cfg(not(target_arch = "wasm32"))]
+use nova_assets::AssetRegistry;
+use nova_assets::{AssetId, AssetKind};
+#[cfg(not(target_arch = "wasm32"))]
+use nova_core::InputMap;
+use nova_core::{EntityId, RigidBody, Scene, Transform2D};
+#[cfg(not(target_arch = "wasm32"))]
+use std::ffi::OsString;
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::OsString,
     path::{Path, PathBuf},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const SAMPLE_SCENE: &str = include_str!("../../../assets/scenes/sample.ron");
 const IMPORTED_SOURCE: &str = "imported";
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Args {
     scene: Option<PathBuf>,
@@ -30,6 +40,7 @@ struct Args {
     headless: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Args {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
         let mut options = Self::default();
@@ -134,39 +145,31 @@ struct BodyBinding {
 struct SpriteTextures(HashMap<EntityId, AssetPath<'static>>);
 
 impl SpriteTextures {
+    #[cfg(not(target_arch = "wasm32"))]
     fn resolve(scene: &Scene, root: &Path) -> Result<Self, String> {
         let mut registry = None;
+        Self::resolve_with(
+            scene,
+            |id, kind| imported_path(&mut registry, root, id, kind),
+            |path| AssetPath::from_path(Path::new(path)).into_owned(),
+        )
+    }
+
+    fn resolve_with(
+        scene: &Scene,
+        mut imported: impl FnMut(&AssetId, AssetKind) -> Result<AssetPath<'static>, String>,
+        legacy: impl Fn(&str) -> AssetPath<'static>,
+    ) -> Result<Self, String> {
         let mut paths = HashMap::new();
         for entity in scene.entities() {
             let Some(sprite) = &entity.sprite else {
                 continue;
             };
             let path = if let Some(id) = &sprite.asset_id {
-                if registry.is_none() {
-                    registry = Some(AssetRegistry::load_imported_dir(root).map_err(|error| {
-                        format!("assets directory {}: {error}", root.display())
-                    })?);
-                }
-                let record = registry
-                    .as_ref()
-                    .and_then(|registry| registry.get(id))
-                    .ok_or_else(|| {
-                        format!(
-                            "sprite on entity {} references missing asset {id}",
-                            entity.id()
-                        )
-                    })?;
-                if record.kind != AssetKind::Texture2d {
-                    return Err(format!(
-                        "sprite on entity {} references non-texture asset {id}",
-                        entity.id()
-                    ));
-                }
-                AssetPath::from_path(Path::new(&record.relative_path))
-                    .into_owned()
-                    .with_source(IMPORTED_SOURCE)
+                imported(id, AssetKind::Texture2d)
+                    .map_err(|error| format!("sprite on entity {} {error}", entity.id()))?
             } else if let Some(path) = &sprite.asset_path {
-                AssetPath::from_path(Path::new(path)).into_owned()
+                legacy(path)
             } else {
                 continue;
             };
@@ -176,6 +179,39 @@ impl SpriteTextures {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn imported_path(
+    registry: &mut Option<AssetRegistry>,
+    root: &Path,
+    id: &AssetId,
+    kind: AssetKind,
+) -> Result<AssetPath<'static>, String> {
+    if registry.is_none() {
+        *registry = Some(
+            AssetRegistry::load_imported_dir(root)
+                .map_err(|error| format!("assets directory {}: {error}", root.display()))?,
+        );
+    }
+    let record = registry
+        .as_ref()
+        .and_then(|registry| registry.get(id))
+        .ok_or_else(|| format!("references missing asset {id}"))?;
+    if record.kind != kind {
+        let label = match kind {
+            AssetKind::Texture2d => "texture",
+            AssetKind::Audio => "audio",
+        };
+        return Err(format!("references non-{label} asset {id}"));
+    }
+    Ok(AssetPath::from_path(Path::new(&record.relative_path))
+        .into_owned()
+        .with_source(IMPORTED_SOURCE))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> AppExit {
     match Args::parse(std::env::args_os().skip(1)).and_then(run) {
         Ok(exit) => exit,
@@ -186,6 +222,7 @@ fn main() -> AppExit {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run(args: Args) -> Result<AppExit, String> {
     let scene = args.load_scene()?;
     let input_map = input::GameInputMap(args.load_input_map()?);
@@ -267,13 +304,14 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn headless_app_with_script_root(scene: Scene, script_root: PathBuf) -> App {
     let mut app = runtime_app(scene, script_root);
     app.add_plugins((MinimalPlugins, TransformPlugin));
     app
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn headless_app(scene: Scene) -> App {
     headless_app_with_script_root(scene, PathBuf::from("assets/scenes"))
 }
@@ -467,7 +505,7 @@ fn local_transform(transform: Transform2D) -> Transform {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

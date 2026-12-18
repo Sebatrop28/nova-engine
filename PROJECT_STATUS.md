@@ -56,6 +56,9 @@
 - The exporter bundles and headlessly verifies the native Linux or Windows
   runtime. The Android target validates the project and generates a standalone
   Gradle/`cargo-ndk` project. APK assembly and device startup remain unverified.
+- The web target generates a relocatable WebAssembly build with a browser
+  bootstrap and validated project content. See the test report for browser
+  coverage and technical debt for platform limitations.
 
 ## Work and health
 
