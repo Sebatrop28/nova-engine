@@ -333,7 +333,13 @@ impl Tilemap {
     }
 
     pub fn from_ron(source: &str) -> Result<Self, TilemapError> {
-        let map: Self = ron::from_str(source).map_err(TilemapError::Decode)?;
+        let map: Self = match ron::from_str(source) {
+            Ok(map) => map,
+            Err(error) => match ron::from_str(source) {
+                Ok(LegacyTilemap::V1(map)) => map.into_tilemap()?,
+                Err(_) => return Err(TilemapError::Decode(error)),
+            },
+        };
         map.validate()?;
         Ok(map)
     }
@@ -342,6 +348,106 @@ impl Tilemap {
         self.validate()?;
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(TilemapError::Encode)
+    }
+}
+
+#[derive(Deserialize)]
+enum LegacyTilemap {
+    V1(LegacyMap),
+}
+
+#[derive(Deserialize)]
+struct LegacyMap {
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    layers: Vec<LegacyLayer>,
+}
+
+#[derive(Deserialize)]
+struct LegacyLayer {
+    kind: TileLayerKind,
+    visible: bool,
+    cells: Vec<Option<u16>>,
+}
+
+impl LegacyMap {
+    fn into_tilemap(self) -> Result<Tilemap, TilemapError> {
+        let mut map = Tilemap::new(
+            [self.tile_size.clamp(8, 128); 2],
+            self.width.clamp(1, 256),
+            self.height.clamp(1, 256),
+        );
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
+        for layer in self.layers {
+            let index = map
+                .layers
+                .iter()
+                .position(|entry| entry.kind == layer.kind)
+                .unwrap();
+            map.layers[index].visible = layer.visible;
+            for (i, cell) in layer
+                .cells
+                .into_iter()
+                .take((map.width * map.height) as usize)
+                .enumerate()
+            {
+                if let Some(id) = cell {
+                    map.set(
+                        index,
+                        i as u32 % map.width,
+                        i as u32 / map.width,
+                        TileCell {
+                            tileset_id: 0,
+                            tile_id: id.into(),
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(map)
+    }
+}
+
+impl Tileset {
+    pub fn nova_palette(tile_size: [u32; 2]) -> Self {
+        Self {
+            id: 0,
+            name: "NOVA".into(),
+            asset_id: None,
+            asset_path: None,
+            tile_size,
+            columns: 13,
+            rows: 1,
+            flags: [2, 4, 5, 9]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        TileFlags {
+                            solid: true,
+                            ..TileFlags::default()
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn v1_palette_maps_keep_cells_visibility_and_collision() {
+        let map = Tilemap::from_ron(
+            "V1((width: 2, height: 1, tile_size: 16, layers: [(kind: Ground, visible: false, cells: [Some(2), Some(1)])]))",
+        ).unwrap();
+        assert!(!map.layers[0].visible);
+        assert!(map.is_solid(0, 0));
+        assert_eq!(map.get(0, 1, 0).unwrap().tile_id, 1);
+        assert_eq!(Tilemap::from_ron(&map.to_ron().unwrap()).unwrap(), map);
     }
 }
 

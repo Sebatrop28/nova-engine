@@ -7,10 +7,9 @@ use std::{
 
 use egui::{pos2, vec2, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
 pub(crate) use nova_core::TileLayerKind;
-use nova_core::{TileCell, TileCells, TileFlags, TileLayer, Tilemap, Tileset};
+use nova_core::{TileCell, TileCells, TileLayer, Tilemap, Tileset};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey};
-use serde::Deserialize;
 
 const HISTORY_LIMIT: usize = 128;
 const DEFAULT_WIDTH: u32 = 20;
@@ -171,26 +170,6 @@ impl std::ops::Deref for TilemapDraft {
     }
 }
 
-#[derive(Deserialize)]
-struct LegacyLayer {
-    kind: TileLayerKind,
-    visible: bool,
-    cells: Vec<Option<u16>>,
-}
-
-#[derive(Deserialize)]
-struct LegacyMap {
-    width: u32,
-    height: u32,
-    tile_size: u32,
-    layers: Vec<LegacyLayer>,
-}
-
-#[derive(Deserialize)]
-enum LegacyTilemap {
-    V1(LegacyMap),
-}
-
 impl Default for TilemapDraft {
     fn default() -> Self {
         let mut draft = Self::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_TILE_SIZE);
@@ -214,7 +193,7 @@ impl TilemapDraft {
         let height = height.clamp(MIN_MAP_DIM, MAX_MAP_DIM);
         let tile_size = tile_size.clamp(8, 128);
         let mut map = Tilemap::new([tile_size; 2], width, height);
-        map.tilesets.push(builtin_tileset(&map));
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
         Self(map)
     }
 
@@ -468,37 +447,9 @@ impl TilemapDraft {
 
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
-        match Tilemap::from_ron(&text) {
-            Ok(map) => Ok(Self::from_core(map)),
-            Err(error) => {
-                let LegacyTilemap::V1(legacy) =
-                    ron::from_str(&text).map_err(|_| io::Error::other(error))?;
-                let mut map = Self::new(legacy.width, legacy.height, legacy.tile_size);
-                for layer in legacy.layers {
-                    map.layer_mut(layer.kind).visible = layer.visible;
-                    for (index, tile) in layer
-                        .cells
-                        .into_iter()
-                        .take((map.width * map.height) as usize)
-                        .enumerate()
-                    {
-                        let (x, y) = (index as u32 % map.width, index as u32 / map.width);
-                        if let Some(tile_id) = tile {
-                            map.set_cell(
-                                layer.kind,
-                                x,
-                                y,
-                                Some(TileCell {
-                                    tileset_id: 0,
-                                    tile_id: tile_id.into(),
-                                }),
-                            );
-                        }
-                    }
-                }
-                Ok(map)
-            }
-        }
+        Tilemap::from_ron(&text)
+            .map(Self::from_core)
+            .map_err(io::Error::other)
     }
 
     pub(crate) fn from_core(mut map: Tilemap) -> Self {
@@ -512,31 +463,6 @@ impl TilemapDraft {
 
     pub(crate) fn core(&self) -> &Tilemap {
         &self.0
-    }
-}
-
-fn builtin_tileset(map: &Tilemap) -> Tileset {
-    Tileset {
-        id: 0,
-        name: "NOVA".into(),
-        asset_id: None,
-        asset_path: None,
-        tile_size: map.tile_size,
-        columns: 13,
-        rows: 1,
-        flags: DEFAULT_PALETTE
-            .iter()
-            .filter(|entry| entry.solid)
-            .map(|entry| {
-                (
-                    u32::from(entry.id),
-                    TileFlags {
-                        solid: true,
-                        ..TileFlags::default()
-                    },
-                )
-            })
-            .collect(),
     }
 }
 
