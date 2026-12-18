@@ -4,8 +4,8 @@ use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
 use nova_core::{
-    AudioSource, Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation,
-    SpriteClip, SpriteFrames,
+    AudioSource, Camera2D, Collider, Damage, Health, RigidBody, SceneEntity, Script, Sprite,
+    SpriteAnimation, SpriteClip, SpriteFrames,
 };
 
 use crate::document::Document;
@@ -75,6 +75,9 @@ impl Draft {
 
     fn edited_entity(&self) -> Result<SceneEntity, String> {
         let mut entity = self.entity.clone();
+        if self.original.collider.is_some() && entity.collider.is_none() {
+            entity.is_trigger = false;
+        }
         if let Some(sprite) = &mut entity.sprite {
             let (original_id, original_path) = Self::sprite_reference_text(&self.original);
             let original_sprite = self.original.sprite.as_ref();
@@ -103,7 +106,10 @@ impl Draft {
         }
         if let Some(script) = &entity.script {
             if !Script::is_valid_path(&script.path) {
-                return Err("Script path must be a scene-relative .rhai file (use /).".into());
+                return Err(
+                    "Script path must be a scene-relative .rhai or .vscript.ron file (use /)."
+                        .into(),
+                );
             }
         }
         entity.audio_source = self
@@ -154,7 +160,7 @@ impl Inspector {
             path: String::new(),
         });
         if let Some(script) = &mut entity.script {
-            text_field(ui, ".rhai path", &mut script.path);
+            text_field(ui, "Script path", &mut script.path);
         }
         optional(
             ui,
@@ -257,6 +263,31 @@ impl Inspector {
                 }
                 Collider::Circle { radius } => positive(ui, "Radius", radius, 1.0),
             }
+            ui.checkbox(&mut entity.is_trigger, "Is Trigger");
+        }
+        optional(ui, "Health", &mut entity.health, || Health {
+            current: 100.0,
+            max: 100.0,
+            invulnerable_secs: 0.0,
+        });
+        if let Some(health) = &mut entity.health {
+            positive(ui, "Max", &mut health.max, 1.0);
+            nonnegative(ui, "Current", &mut health.current, health.max, 1.0);
+            nonnegative(
+                ui,
+                "Invulnerability (s)",
+                &mut health.invulnerable_secs,
+                f32::MAX,
+                0.01,
+            );
+        }
+        optional(ui, "Damage", &mut entity.damage, || Damage {
+            amount: 1.0,
+            knockback: 0.0,
+        });
+        if let Some(damage) = &mut entity.damage {
+            nonnegative(ui, "Amount", &mut damage.amount, f32::MAX, 1.0);
+            nonnegative(ui, "Knockback", &mut damage.knockback, f32::MAX, 1.0);
         }
 
         optional(ui, "AudioSource", &mut draft.audio, || AudioDraft {
@@ -471,6 +502,23 @@ fn opacity(ui: &mut Ui, value: &mut f32) -> egui::Response {
     response
 }
 
+fn nonnegative(ui: &mut Ui, label: &str, value: &mut f32, max: f32, speed: f32) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let response = ui.add(
+            DragValue::new(value)
+                .speed(speed)
+                .range(0.0..=max)
+                .clamp_existing_to_range(false),
+        );
+        if response.changed() {
+            *value = value.clamp(0.0, max.max(0.0));
+        }
+        response
+    })
+    .inner
+}
+
 fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: impl FnOnce() -> T) {
     let mut enabled = component.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
@@ -481,6 +529,39 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_trigger_collider_clears_the_flag_without_changing_other_fields() {
+        let mut scene = nova_core::Scene::new("Test");
+        let id = scene.spawn("Trigger", None).unwrap();
+        *scene.collider_mut(id).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        *scene.is_trigger_mut(id).unwrap() = true;
+        let mut doc = Document::new(scene, None);
+        doc.selection = Some(id);
+        let original = doc.selected().unwrap().clone();
+        let mut draft = Draft::new(&original);
+        draft.entity.collider = None;
+        doc.edit(draft.edited_entity().unwrap()).unwrap();
+
+        let mut removed = original.clone();
+        removed.is_trigger = false;
+        removed.collider = None;
+        assert_eq!(doc.selected(), Some(&removed));
+        doc.navigate(false);
+        assert_eq!(doc.selected(), Some(&original));
+        doc.navigate(true);
+        assert_eq!(doc.selected(), Some(&removed));
+    }
+
+    #[test]
+    fn editing_a_scene_without_a_collider_preserves_its_existing_trigger_flag() {
+        let mut scene = nova_core::Scene::new("Test");
+        let id = scene.spawn("Legacy", None).unwrap();
+        *scene.is_trigger_mut(id).unwrap() = true;
+        let mut draft = Draft::new(scene.entity(id).unwrap());
+        draft.entity.name = "Renamed".into();
+        assert!(draft.edited_entity().unwrap().is_trigger);
+    }
 
     #[test]
     fn pending_edits_only_block_asset_assignment_for_the_current_entity() {
@@ -602,6 +683,43 @@ mod tests {
                 });
             });
             assert_eq!(color, [0.123, 0.456, 0.789, expected]);
+        }
+    }
+
+    #[test]
+    fn combat_number_clamps_keyboard_edits_but_preserves_untouched_values() {
+        for (start, key, expected) in [
+            (5.0, Some(egui::Key::ArrowUp), 5.0),
+            (0.0, Some(egui::Key::ArrowDown), 0.0),
+            (3.0, Some(egui::Key::ArrowUp), 4.0),
+            (6.0, None, 6.0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut value = start;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    nonnegative(ui, "Current", &mut value, 5.0, 1.0).request_focus();
+                });
+            });
+            let input = egui::RawInput {
+                events: key
+                    .map(|key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    nonnegative(ui, "Current", &mut value, 5.0, 1.0);
+                });
+            });
+            assert_eq!(value, expected);
         }
     }
 
