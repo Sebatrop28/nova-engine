@@ -1,5 +1,5 @@
 (
-    version: 1,
+    version: 2,
     name: "NOVA Physics Lab",
     next_entity_id: 11,
     entities: [

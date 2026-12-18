@@ -1,12 +1,13 @@
 mod physics;
 
 use bevy::{
-    asset::{AssetPath, AssetPlugin},
+    asset::{io::AssetSource, AssetPath, AssetPlugin},
     math::Affine3A,
     prelude::*,
     transform::TransformPlugin,
 };
-use nova_core::{RigidBody, Scene, Transform2D};
+use nova_assets::{AssetKind, AssetRegistry};
+use nova_core::{EntityId, RigidBody, Scene, Transform2D};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
@@ -14,24 +15,33 @@ use std::{
 };
 
 const SAMPLE_SCENE: &str = include_str!("../../../assets/scenes/sample.ron");
+const IMPORTED_SOURCE: &str = "imported";
 
 #[derive(Default)]
 struct Args {
     scene: Option<PathBuf>,
+    assets: Option<PathBuf>,
     headless: bool,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
         let mut options = Self::default();
-        for arg in args {
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
             if arg == "--headless" {
                 options.headless = true;
+            } else if arg == "--assets" && options.assets.is_none() {
+                options.assets = Some(PathBuf::from(
+                    args.next()
+                        .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--assets requires a directory")?,
+                ));
             } else if options.scene.is_none() && !arg.as_encoded_bytes().starts_with(b"-") {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless] [--assets DIR] [scene.ron]"
                 ));
             }
         }
@@ -48,21 +58,15 @@ impl Args {
         Ok(scene)
     }
 
-    fn asset_directory(&self) -> Result<String, String> {
+    fn asset_directory(&self) -> Result<PathBuf, String> {
         let Some(path) = &self.scene else {
             return Ok("assets/scenes".into());
         };
         let path =
             std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
         path.parent()
-            .and_then(Path::to_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!(
-                    "scene asset directory must be valid UTF-8: {}",
-                    path.display()
-                )
-            })
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("scene has no parent directory: {}", path.display()))
     }
 }
 
@@ -71,6 +75,7 @@ fn validate_sprite_paths(scene: &Scene) -> Result<(), String> {
         if let Some(path) = entity
             .sprite
             .as_ref()
+            .filter(|sprite| sprite.asset_id.is_none())
             .and_then(|sprite| sprite.asset_path.as_deref())
         {
             if AssetPath::from_path(Path::new(path)).is_unapproved() {
@@ -101,8 +106,54 @@ struct BodyBinding {
     ancestor_body: Option<usize>,
 }
 
+#[derive(Default, Resource)]
+struct SpriteTextures(HashMap<EntityId, AssetPath<'static>>);
+
+impl SpriteTextures {
+    fn resolve(scene: &Scene, root: &Path) -> Result<Self, String> {
+        let mut registry = None;
+        let mut paths = HashMap::new();
+        for entity in scene.entities() {
+            let Some(sprite) = &entity.sprite else {
+                continue;
+            };
+            let path = if let Some(id) = &sprite.asset_id {
+                if registry.is_none() {
+                    registry = Some(AssetRegistry::load_imported_dir(root).map_err(|error| {
+                        format!("assets directory {}: {error}", root.display())
+                    })?);
+                }
+                let record = registry
+                    .as_ref()
+                    .and_then(|registry| registry.get(id))
+                    .ok_or_else(|| {
+                        format!(
+                            "sprite on entity {} references missing asset {id}",
+                            entity.id()
+                        )
+                    })?;
+                if record.kind != AssetKind::Texture2d {
+                    return Err(format!(
+                        "sprite on entity {} references non-texture asset {id}",
+                        entity.id()
+                    ));
+                }
+                AssetPath::from_path(Path::new(&record.relative_path))
+                    .into_owned()
+                    .with_source(IMPORTED_SOURCE)
+            } else if let Some(path) = &sprite.asset_path {
+                AssetPath::from_path(Path::new(path)).into_owned()
+            } else {
+                continue;
+            };
+            paths.insert(entity.id(), path);
+        }
+        Ok(Self(paths))
+    }
+}
+
 fn main() -> AppExit {
-    match run() {
+    match Args::parse(std::env::args_os().skip(1)).and_then(run) {
         Ok(exit) => exit,
         Err(error) => {
             eprintln!("nova_runtime: {error}");
@@ -111,17 +162,42 @@ fn main() -> AppExit {
     }
 }
 
-fn run() -> Result<AppExit, String> {
-    let args = Args::parse(std::env::args_os().skip(1))?;
+fn run(args: Args) -> Result<AppExit, String> {
     let scene = args.load_scene()?;
+    let file_path = args.asset_directory()?;
+    let root = args.assets.as_deref().unwrap_or_else(|| {
+        if args.scene.is_some() {
+            file_path.as_path()
+        } else {
+            Path::new("assets")
+        }
+    });
+    let root = std::path::absolute(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let textures = SpriteTextures::resolve(&scene, &root)?;
     if args.headless {
-        headless_app(scene).update();
+        headless_app(scene).insert_resource(textures).update();
         return Ok(AppExit::Success);
     }
 
     let title = scene.name.clone();
-    let file_path = args.asset_directory()?;
+    let file_path = file_path
+        .to_str()
+        .ok_or_else(|| {
+            format!(
+                "scene asset directory must be valid UTF-8: {}",
+                file_path.display()
+            )
+        })?
+        .to_owned();
+    let root = root
+        .to_str()
+        .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
     Ok(runtime_app(scene)
+        .insert_resource(textures)
+        .register_asset_source(
+            IMPORTED_SOURCE,
+            AssetSource::build().with_reader(AssetSource::get_default_reader(root.into())),
+        )
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -146,6 +222,7 @@ fn runtime_app(scene: Scene) -> App {
     app.insert_resource(GameScene(scene));
     app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
     app.init_resource::<GamePhysics>();
+    app.init_resource::<SpriteTextures>();
     app.add_systems(Startup, spawn_scene);
     app.add_systems(FixedUpdate, step_physics);
     app
@@ -160,6 +237,7 @@ fn headless_app(scene: Scene) -> App {
 fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
+    textures: Res<SpriteTextures>,
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
 ) {
@@ -175,10 +253,8 @@ fn spawn_scene(
             let [r, g, b, a] = sprite.color;
             let image = asset_server
                 .as_ref()
-                .zip(sprite.asset_path.as_ref())
-                .map_or_else(Handle::default, |(server, path)| {
-                    server.load(AssetPath::from_path(Path::new(path)).into_owned())
-                });
+                .zip(textures.0.get(&entity.id()))
+                .map_or_else(Handle::default, |(server, path)| server.load(path.clone()));
             spawned.insert(Sprite {
                 image,
                 color: Color::srgba(r, g, b, a),
@@ -212,7 +288,7 @@ fn spawn_scene(
 }
 
 impl GamePhysics {
-    fn attach(&mut self, scene: &Scene, entities: &HashMap<nova_core::EntityId, Entity>) {
+    fn attach(&mut self, scene: &Scene, entities: &HashMap<EntityId, Entity>) {
         if !scene
             .entities()
             .iter()
@@ -322,6 +398,25 @@ mod tests {
         assert!(Args::parse(["one.ron".into(), "two.ron".into()]).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn headless_runtime_loads_scene_in_non_utf8_directory() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut directory =
+            format!("nova-runtime-{}-", nova_assets::AssetId::generate()).into_bytes();
+        directory.push(0xff);
+        let directory = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&directory));
+        std::fs::create_dir(&directory).unwrap();
+        let scene = directory.join("scene.ron");
+        std::fs::write(&scene, SAMPLE_SCENE).unwrap();
+
+        let args = Args::parse(["--headless".into(), scene.into_os_string()]).unwrap();
+        let result = run(args);
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(matches!(result, Ok(AppExit::Success)), "{result:?}");
+    }
+
     #[test]
     fn sprite_texture_paths_must_stay_inside_the_scene_directory() {
         let mut scene = Scene::new("Textures");
@@ -333,6 +428,7 @@ mod tests {
             ("/textures/ship.png", false),
         ] {
             *scene.sprite_mut(sprite).unwrap() = Some(nova_core::Sprite {
+                asset_id: None,
                 asset_path: Some(path.into()),
                 color: [1.0; 4],
                 size: [32.0; 2],
@@ -345,6 +441,52 @@ mod tests {
                 assert!(error.contains("must be relative to and stay inside the scene directory"));
             }
         }
+    }
+
+    #[test]
+    fn imported_sprite_resolves_after_png_and_sidecar_move() {
+        let id = nova_assets::AssetId::generate();
+        let root = std::env::temp_dir().join(format!("nova-runtime-{id}"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("original.png"),
+            include_bytes!("../../../assets/textures/orbital-relay.png"),
+        )
+        .unwrap();
+        std::fs::write(root.join("unimported.png"), []).unwrap();
+
+        let record = AssetRegistry::import_file(&root, "original.png").unwrap();
+        let mut registry = AssetRegistry::load_imported_dir(&root).unwrap();
+        assert_eq!(registry.len(), 1);
+        assert!(!root.join("unimported.png.meta.ron").exists());
+        let mut scene = Scene::new("Textures");
+        let entity = scene.spawn("Patch", None).unwrap();
+        *scene.sprite_mut(entity).unwrap() = Some(nova_core::Sprite {
+            asset_id: Some(record.id.clone()),
+            asset_path: None,
+            color: [1.0; 4],
+            size: [32.0; 2],
+        });
+        let scene = Scene::from_ron(&scene.to_ron().unwrap()).unwrap();
+        let original = SpriteTextures::resolve(&scene, &root).unwrap();
+        assert_eq!(
+            original.0[&entity],
+            AssetPath::from("imported://original.png")
+        );
+
+        registry
+            .move_asset(&root, "original.png", "new/patch.png")
+            .unwrap();
+        let moved = SpriteTextures::resolve(&scene, &root).unwrap();
+        assert_eq!(
+            moved.0[&entity],
+            AssetPath::from("imported://new/patch.png")
+        );
+
+        std::fs::remove_file(root.join("new/patch.png.meta.ron")).unwrap();
+        let error = SpriteTextures::resolve(&scene, &root).err().unwrap();
+        assert!(error.contains(&format!("missing asset {}", record.id)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -362,6 +504,7 @@ mod tests {
         scene.transform_mut(sprite).unwrap().translation = [4.0, -2.0];
         scene.transform_mut(camera).unwrap().translation = [2.0, 0.0];
         *scene.sprite_mut(sprite).unwrap() = Some(nova_core::Sprite {
+            asset_id: None,
             asset_path: None,
             color: [0.4, 0.2, 1.0, 1.0],
             size: [12.0, 30.0],

@@ -1,3 +1,4 @@
+use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -5,7 +6,7 @@ use std::{
     path::Path,
 };
 
-pub const SCENE_VERSION: u32 = 1;
+pub const SCENE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -42,6 +43,8 @@ impl Default for Transform2D {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Sprite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<AssetId>,
     pub asset_path: Option<String>,
     pub color: [f32; 4],
     pub size: [f32; 2],
@@ -98,7 +101,7 @@ impl SceneEntity {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(try_from = "SceneV1")]
+#[serde(try_from = "SceneFile")]
 pub struct Scene {
     version: u32,
     pub name: String,
@@ -242,8 +245,8 @@ impl Scene {
         }
         let header: VersionHeader = ron::from_str(source).map_err(SceneError::Decode)?;
         match header.version {
-            SCENE_VERSION => {
-                let file: SceneV1 = ron::from_str(source).map_err(SceneError::Decode)?;
+            1 | SCENE_VERSION => {
+                let file: SceneFile = ron::from_str(source).map_err(SceneError::Decode)?;
                 file.try_into()
             }
             version => Err(SceneError::UnsupportedVersion(version)),
@@ -258,18 +261,18 @@ impl Scene {
 
 #[derive(Deserialize)]
 #[serde(rename = "Scene", deny_unknown_fields)]
-struct SceneV1 {
+struct SceneFile {
     version: u32,
     name: String,
     next_entity_id: u64,
     entities: Vec<SceneEntity>,
 }
 
-impl TryFrom<SceneV1> for Scene {
+impl TryFrom<SceneFile> for Scene {
     type Error = SceneError;
 
-    fn try_from(file: SceneV1) -> Result<Self, Self::Error> {
-        if file.version != SCENE_VERSION {
+    fn try_from(file: SceneFile) -> Result<Self, Self::Error> {
+        if !matches!(file.version, 1 | SCENE_VERSION) {
             return Err(SceneError::UnsupportedVersion(file.version));
         }
         let mut parents = HashMap::new();
@@ -321,7 +324,7 @@ impl TryFrom<SceneV1> for Scene {
             visited.extend(path);
         }
         Ok(Self {
-            version: file.version,
+            version: SCENE_VERSION,
             name: file.name,
             next_entity_id: file.next_entity_id,
             entities: file.entities,
@@ -354,7 +357,7 @@ impl fmt::Display for SceneError {
             Self::Encode(error) => write!(f, "could not encode scene RON: {error}"),
             Self::UnsupportedVersion(version) => write!(
                 f,
-                "unsupported scene version {version} (supported: {SCENE_VERSION})"
+                "unsupported scene version {version} (supported: 1 and {SCENE_VERSION})"
             ),
             Self::InvalidNextId(id) => write!(f, "invalid next entity ID {id}"),
             Self::InvalidId(id) => write!(f, "invalid entity ID {id}"),
@@ -407,6 +410,7 @@ mod tests {
             scale: [2.0, 3.0],
         };
         *scene.sprite_mut(child).unwrap() = Some(Sprite {
+            asset_id: Some(AssetId::new("ship-texture").unwrap()),
             asset_path: Some("ship.png".into()),
             color: [0.4, 0.2, 1.0, 0.9],
             size: [40.0, 60.0],
@@ -520,6 +524,30 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v1_project_sprite_without_losing_its_legacy_path() {
+        let source = r#"(
+            name: "Game",
+            scenes: [(
+                version: 1, name: "Level", next_entity_id: 2, entities: [(
+                    id: 1, name: "Ship", parent: None,
+                    transform: (translation: (2.0, 3.0), rotation: 0.0, scale: (1.0, 1.0)),
+                    sprite: Some((asset_path: Some("ship.png"), color: (1.0, 1.0, 1.0, 1.0), size: (32.0, 32.0))),
+                    camera: None,
+                )],
+            )],
+        )"#;
+        let project = crate::Project::from_ron(source).unwrap();
+        let scene = &project.scenes[0];
+        assert_eq!(scene.version(), SCENE_VERSION);
+        let sprite = scene.entities()[0].sprite.as_ref().unwrap();
+        assert_eq!(sprite.asset_path.as_deref(), Some("ship.png"));
+        assert_eq!(sprite.asset_id, None);
+        let migrated = scene.to_ron().unwrap();
+        assert!(migrated.contains("version: 2"));
+        assert_eq!(Scene::from_ron(&migrated).unwrap(), *scene);
+    }
+
+    #[test]
     fn loads_named_ron_and_keeps_unnamed_output() {
         let scene = Scene::load(SAMPLE).unwrap();
         let named = ron::ser::to_string_pretty(
@@ -535,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_round_trips_physics_components() {
+    fn v2_scene_round_trips_physics_components() {
         let mut scene = Scene::new("Physics");
         let floor = scene.spawn("Floor", None).unwrap();
         *scene.rigid_body_mut(floor).unwrap() = Some(RigidBody::Static);
@@ -545,9 +573,50 @@ mod tests {
             velocity: [3.0, -2.0],
         });
         *scene.collider_mut(ball).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        *scene.sprite_mut(ball).unwrap() = Some(Sprite {
+            asset_id: Some(AssetId::new("ball-texture").unwrap()),
+            asset_path: None,
+            color: [1.0; 4],
+            size: [8.0; 2],
+        });
 
-        let decoded = Scene::from_ron(&scene.to_ron().unwrap()).unwrap();
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("version: 2"));
+        let decoded = Scene::from_ron(&source).unwrap();
         assert_eq!(decoded, scene);
+    }
+
+    #[test]
+    fn migrates_v1_scene_and_project_with_physics_to_v2() {
+        let source = r#"(
+            version: 1, name: "Physics", next_entity_id: 2, entities: [(
+                id: 1, name: "Ball", parent: None,
+                transform: (translation: (2.0, 3.0), rotation: 0.0, scale: (1.0, 1.0)),
+                sprite: Some((asset_path: Some("ball.png"), color: (1.0, 1.0, 1.0, 1.0), size: (8.0, 8.0))),
+                camera: None,
+                rigid_body: Some(Dynamic(velocity: (3.0, -2.0))),
+                collider: Some(Circle(radius: 4.0)),
+            )],
+        )"#;
+        let scene = Scene::from_ron(source).unwrap();
+        let project =
+            crate::Project::from_ron(&format!(r#"(name: "Game", scenes: [{source}])"#)).unwrap();
+        assert_eq!(project.scenes.as_slice(), std::slice::from_ref(&scene));
+        assert_eq!(scene.version(), 2);
+        let ball = &scene.entities()[0];
+        assert_eq!(
+            ball.rigid_body,
+            Some(RigidBody::Dynamic {
+                velocity: [3.0, -2.0],
+            })
+        );
+        assert_eq!(ball.collider, Some(Collider::Circle { radius: 4.0 }));
+        let sprite = ball.sprite.as_ref().unwrap();
+        assert_eq!(sprite.asset_path.as_deref(), Some("ball.png"));
+        assert_eq!(sprite.asset_id, None);
+        let saved = scene.to_ron().unwrap();
+        assert!(saved.contains("version: 2"));
+        assert_eq!(Scene::from_ron(&saved).unwrap(), scene);
     }
 
     #[test]

@@ -1,0 +1,20 @@
+(
+    version: 2,
+    name: "NOVA Runtime — Imported PNG",
+    next_entity_id: 2,
+    entities: [
+        (
+            id: 1,
+            name: "Orbital Relay Patch",
+            parent: None,
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((
+                asset_id: Some("orbital-relay-patch"),
+                asset_path: None,
+                color: (1.0, 1.0, 1.0, 1.0),
+                size: (430.0, 322.5),
+            )),
+            camera: None,
+        ),
+    ],
+)

@@ -10,8 +10,9 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | CORE-01 | Core Engine | P1 | Done: the shared v1 scene model supports stable IDs, hierarchy edits and versioned RON file I/O, with tests for compatibility and version dispatch. |
 | EDITOR-01 | Editor | P1 | Implement hierarchy selection and read-only inspector binding for in-memory fixture entities in `nova_editor`; selecting a row updates the inspector without loading a project. |
 | ASSET-01 | Assets | P1 | Implemented in `nova_assets`: PNG and audio import with path and header validation, stable IDs in versioned RON sidecars, and rename/move tests. No core scene model or editor changes. |
+| ASSET-02 | Assets | P1 | Done: scenes reference imported PNGs by stable asset ID; the standalone runtime renders them and still loads v1 scenes and legacy texture paths. |
 | PLAY-01 | Gameplay | P2 | Prototype fixed-step 2D movement and sprite-frame advancement in a standalone Bevy example; test it with fixture inputs and no editor or project loader. |
-| PLAY-02 | Gameplay | P2 | Implemented: optional 2D rigid bodies and colliders in V1 scenes, fixed-step runtime simulation, and a Physics Lab sample demonstrating body and platform collisions. |
+| PLAY-02 | Gameplay | P2 | Implemented: optional 2D rigid bodies and colliders in scene v2 with v1 migration, fixed-step runtime simulation, and a Physics Lab sample demonstrating body and platform collisions. |
 | SCRIPT-01 | Scripting | P3 | Define a bounded Rhai host-call contract in `nova_scripting`; test a mock entity API and document errors and limits before integration. |
 | CORE-02 | Core Engine | P4 | Done for static 2D scenes: the runtime loads RON and renders a sample using the documented scene-to-ECS contract. Gameplay and project loading remain open. |
 | EXPORT-01 | Export | P5 | Inventory Windows and Android toolchains, target constraints, and smoke-test requirements; produce a packaging plan that uses only `nova_runtime`. |

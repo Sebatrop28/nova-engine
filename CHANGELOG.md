@@ -11,8 +11,10 @@
 - Add v1 RON scene files with persistent entity IDs, hierarchy, 2D
   transforms, sprites, and cameras; preserve loading of bootstrap project data.
 - Render a standalone sample or a scene passed on the runtime command line.
-- Add optional 2D rigid bodies and box/circle colliders to V1 scenes.
-  Simulate them at a fixed rate in the standalone runtime and demonstrate
-  falling and colliding bodies in the Physics Lab sample.
+- Render imported PNG sprites by stable asset ID in the standalone runtime.
+  V1 scenes and projects migrate to scene v2 while retaining legacy texture paths.
+- Add optional 2D rigid bodies and box/circle colliders to scene v2 and
+  preserve them when loading v1 scenes. The Physics Lab sample demonstrates
+  falling and colliding bodies in the fixed-step runtime.
 - Build and test the workspace on Linux and Windows in CI with Rust build caching.
 - Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.

@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_sprite_render", "png"] }
+nova_assets.workspace = true
 nova_core.workspace = true
