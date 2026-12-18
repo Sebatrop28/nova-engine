@@ -2,14 +2,27 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 mod combat;
+pub mod database;
 mod input;
 mod scene;
+pub mod tilemap;
 
 pub use combat::{Damage, Health, HealthState};
+pub use database::{
+    Actor, Armor, Class, DatabaseError, DialogueAction, DialogueChoice, DialogueCondition,
+    DialogueNode, DialogueTree, Enemy, EnemyTroop, EquipmentRef, Item, ItemEffect, Quest,
+    QuestObjective, QuestReward, QuestStatus, RpgDatabase, RpgId, SaveLocation, SaveSlotData,
+    SavedActor, Skill, Stats, SwitchDef, TargetScope, TroopMember, VariableDef, Weapon,
+    DATABASE_FILE_NAME, DATABASE_VERSION, SAVE_SLOT_VERSION,
+};
 pub use input::{InputKey, InputMap, InputState};
 pub use scene::{
     AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,
     Sprite, SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
+};
+pub use tilemap::{
+    TileCell, TileCells, TileDirection, TileFlags, TileLayer, TileLayerKind, TilePassability,
+    Tilemap, TilemapError, Tileset,
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -1,0 +1,574 @@
+use nova_assets::AssetId;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum TileDirection {
+    North,
+    East,
+    South,
+    West,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TilePassability {
+    pub north: bool,
+    pub east: bool,
+    pub south: bool,
+    pub west: bool,
+}
+
+impl Default for TilePassability {
+    fn default() -> Self {
+        Self {
+            north: true,
+            east: true,
+            south: true,
+            west: true,
+        }
+    }
+}
+
+impl TilePassability {
+    pub fn allows(self, direction: TileDirection) -> bool {
+        match direction {
+            TileDirection::North => self.north,
+            TileDirection::East => self.east,
+            TileDirection::South => self.south,
+            TileDirection::West => self.west,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TileFlags {
+    pub solid: bool,
+    pub passability: TilePassability,
+    pub terrain_tag: u32,
+}
+
+impl TileFlags {
+    pub fn is_passable(self, direction: TileDirection) -> bool {
+        !self.solid && self.passability.allows(direction)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Tileset {
+    pub id: u32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<AssetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_path: Option<String>,
+    pub tile_size: [u32; 2],
+    pub columns: u32,
+    pub rows: u32,
+    /// Metadata keyed by zero-based, row-major atlas index.
+    #[serde(default)]
+    pub flags: BTreeMap<u32, TileFlags>,
+}
+
+impl Tileset {
+    pub fn contains_tile(&self, tile_id: u32) -> bool {
+        tile_id
+            .checked_div(self.columns)
+            .is_some_and(|row| row < self.rows)
+    }
+
+    pub fn tile_flags(&self, tile_id: u32) -> Option<TileFlags> {
+        self.contains_tile(tile_id)
+            .then(|| self.flags.get(&tile_id).copied().unwrap_or_default())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TileCell {
+    pub tileset_id: u32,
+    pub tile_id: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum TileLayerKind {
+    Ground,
+    Decoration,
+    Collision,
+    Overhead,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum TileCells {
+    Sparse(BTreeMap<(u32, u32), TileCell>),
+    /// Row-major cells, including one entry for every unoccupied position.
+    Dense(Vec<Option<TileCell>>),
+}
+
+impl Default for TileCells {
+    fn default() -> Self {
+        Self::Sparse(BTreeMap::new())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TileLayer {
+    pub kind: TileLayerKind,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    pub z_order: i32,
+    #[serde(default)]
+    pub cells: TileCells,
+}
+
+impl TileLayer {
+    pub fn new(kind: TileLayerKind) -> Self {
+        let (name, z_order) = match kind {
+            TileLayerKind::Ground => ("Ground", 0),
+            TileLayerKind::Decoration => ("Decoration", 1),
+            TileLayerKind::Collision => ("Collision", 2),
+            TileLayerKind::Overhead => ("Overhead", 3),
+        };
+        Self {
+            kind,
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            z_order,
+            cells: TileCells::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Tilemap {
+    pub tile_size: [u32; 2],
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub tilesets: Vec<Tileset>,
+    #[serde(default)]
+    pub layers: Vec<TileLayer>,
+}
+
+impl Tilemap {
+    pub fn new(tile_size: [u32; 2], width: u32, height: u32) -> Self {
+        Self {
+            tile_size,
+            width,
+            height,
+            tilesets: Vec::new(),
+            layers: [
+                TileLayerKind::Ground,
+                TileLayerKind::Decoration,
+                TileLayerKind::Collision,
+                TileLayerKind::Overhead,
+            ]
+            .into_iter()
+            .map(TileLayer::new)
+            .collect(),
+        }
+    }
+
+    pub fn get(&self, layer: usize, x: u32, y: u32) -> Option<TileCell> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        match &self.layers.get(layer)?.cells {
+            TileCells::Sparse(cells) => cells.get(&(x, y)).copied(),
+            TileCells::Dense(cells) => cells.get(dense_index(self.width, x, y)?).copied().flatten(),
+        }
+    }
+
+    pub fn set(
+        &mut self,
+        layer: usize,
+        x: u32,
+        y: u32,
+        cell: TileCell,
+    ) -> Result<(), TilemapError> {
+        if self.cell_flags(cell).is_none() {
+            return Err(TilemapError::InvalidCell { layer, cell });
+        }
+        self.write_cell(layer, x, y, Some(cell))
+    }
+
+    pub fn clear(&mut self, layer: usize, x: u32, y: u32) -> Result<(), TilemapError> {
+        self.write_cell(layer, x, y, None)
+    }
+
+    fn write_cell(
+        &mut self,
+        layer: usize,
+        x: u32,
+        y: u32,
+        cell: Option<TileCell>,
+    ) -> Result<(), TilemapError> {
+        let cells = &mut self
+            .layers
+            .get_mut(layer)
+            .ok_or(TilemapError::UnknownLayer(layer))?
+            .cells;
+        if x >= self.width || y >= self.height {
+            return Err(TilemapError::OutOfBounds { layer, x, y });
+        }
+        match cells {
+            TileCells::Sparse(cells) => {
+                if let Some(cell) = cell {
+                    cells.insert((x, y), cell);
+                } else {
+                    cells.remove(&(x, y));
+                }
+            }
+            TileCells::Dense(cells) => {
+                let expected = dense_len(self.width, self.height);
+                if expected != Some(cells.len()) {
+                    return Err(TilemapError::InvalidDenseLength {
+                        layer,
+                        expected,
+                        actual: cells.len(),
+                    });
+                }
+                let index = dense_index(self.width, x, y).ok_or(TilemapError::OutOfBounds {
+                    layer,
+                    x,
+                    y,
+                })?;
+                cells[index] = cell;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cell_flags(&self, cell: TileCell) -> Option<TileFlags> {
+        self.tilesets
+            .iter()
+            .find(|set| set.id == cell.tileset_id)?
+            .tile_flags(cell.tile_id)
+    }
+
+    /// Tests the given side of this cell across all layers, irrespective of visibility.
+    pub fn is_passable(&self, x: u32, y: u32, direction: TileDirection) -> bool {
+        self.allows_at(x, y, |flags| flags.is_passable(direction))
+    }
+
+    pub fn is_solid(&self, x: u32, y: u32) -> bool {
+        !self.allows_at(x, y, |flags| !flags.solid)
+    }
+
+    fn allows_at(&self, x: u32, y: u32, allows: impl Fn(TileFlags) -> bool) -> bool {
+        x < self.width
+            && y < self.height
+            && (0..self.layers.len()).all(|layer| {
+                self.get(layer, x, y)
+                    .is_none_or(|cell| self.cell_flags(cell).is_some_and(&allows))
+            })
+    }
+
+    pub fn validate(&self) -> Result<(), TilemapError> {
+        if self.width == 0 || self.height == 0 || self.tile_size.contains(&0) {
+            return Err(TilemapError::InvalidDimensions);
+        }
+        let mut tilesets = BTreeMap::new();
+        for set in &self.tilesets {
+            if tilesets.insert(set.id, set).is_some() {
+                return Err(TilemapError::DuplicateTileset(set.id));
+            }
+            if set.name.trim().is_empty()
+                || set.tile_size.contains(&0)
+                || set.columns == 0
+                || set.rows == 0
+            {
+                return Err(TilemapError::InvalidTileset(set.id));
+            }
+            if let Some(&tile_id) = set
+                .flags
+                .keys()
+                .find(|&&tile_id| !set.contains_tile(tile_id))
+            {
+                return Err(TilemapError::InvalidFlags {
+                    tileset: set.id,
+                    tile_id,
+                });
+            }
+        }
+        for (layer, data) in self.layers.iter().enumerate() {
+            if data.name.trim().is_empty() || !(0.0..=1.0).contains(&data.opacity) {
+                return Err(TilemapError::InvalidLayer(layer));
+            }
+            let validate_cell = |&cell: &TileCell| {
+                if tilesets
+                    .get(&cell.tileset_id)
+                    .is_some_and(|set| set.contains_tile(cell.tile_id))
+                {
+                    Ok(())
+                } else {
+                    Err(TilemapError::InvalidCell { layer, cell })
+                }
+            };
+            match &data.cells {
+                TileCells::Sparse(cells) => {
+                    for (&(x, y), cell) in cells {
+                        if x >= self.width || y >= self.height {
+                            return Err(TilemapError::OutOfBounds { layer, x, y });
+                        }
+                        validate_cell(cell)?;
+                    }
+                }
+                TileCells::Dense(cells) => {
+                    let expected = dense_len(self.width, self.height);
+                    if expected != Some(cells.len()) {
+                        return Err(TilemapError::InvalidDenseLength {
+                            layer,
+                            expected,
+                            actual: cells.len(),
+                        });
+                    }
+                    cells.iter().flatten().try_for_each(validate_cell)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, TilemapError> {
+        let map: Self = ron::from_str(source).map_err(TilemapError::Decode)?;
+        map.validate()?;
+        Ok(map)
+    }
+
+    pub fn to_ron(&self) -> Result<String, TilemapError> {
+        self.validate()?;
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(TilemapError::Encode)
+    }
+}
+
+fn dense_len(width: u32, height: u32) -> Option<usize> {
+    usize::try_from(u64::from(width) * u64::from(height)).ok()
+}
+
+fn dense_index(width: u32, x: u32, y: u32) -> Option<usize> {
+    usize::try_from(u64::from(y) * u64::from(width) + u64::from(x)).ok()
+}
+
+#[derive(Debug)]
+pub enum TilemapError {
+    Decode(ron::error::SpannedError),
+    Encode(ron::Error),
+    InvalidDimensions,
+    DuplicateTileset(u32),
+    InvalidTileset(u32),
+    InvalidFlags {
+        tileset: u32,
+        tile_id: u32,
+    },
+    InvalidLayer(usize),
+    UnknownLayer(usize),
+    OutOfBounds {
+        layer: usize,
+        x: u32,
+        y: u32,
+    },
+    InvalidDenseLength {
+        layer: usize,
+        expected: Option<usize>,
+        actual: usize,
+    },
+    InvalidCell {
+        layer: usize,
+        cell: TileCell,
+    },
+}
+
+impl fmt::Display for TilemapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(error) => write!(f, "invalid tilemap RON: {error}"),
+            Self::Encode(error) => write!(f, "could not encode tilemap RON: {error}"),
+            Self::InvalidDimensions => write!(f, "tilemap and tile dimensions must be positive"),
+            Self::DuplicateTileset(id) => write!(f, "duplicate tileset ID {id}"),
+            Self::InvalidTileset(id) => write!(
+                f,
+                "tileset {id} requires a name and positive grid and tile dimensions"
+            ),
+            Self::InvalidFlags { tileset, tile_id } => write!(
+                f,
+                "metadata for tile {tile_id} is outside tileset {tileset}"
+            ),
+            Self::InvalidLayer(layer) => {
+                write!(f, "layer {layer} requires a name and opacity in 0..=1")
+            }
+            Self::UnknownLayer(layer) => write!(f, "unknown tile layer {layer}"),
+            Self::OutOfBounds { layer, x, y } => {
+                write!(f, "cell ({x}, {y}) in layer {layer} is outside the map")
+            }
+            Self::InvalidDenseLength {
+                layer,
+                expected: Some(expected),
+                actual,
+            } => write!(f, "layer {layer} has {actual} cells, expected {expected}"),
+            Self::InvalidDenseLength {
+                layer,
+                expected: None,
+                ..
+            } => write!(f, "layer {layer} is too large for dense storage"),
+            Self::InvalidCell { layer, cell } => write!(
+                f,
+                "layer {layer} references missing tile {} in tileset {}",
+                cell.tile_id, cell.tileset_id
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TilemapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Decode(error) => Some(error),
+            Self::Encode(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map() -> Tilemap {
+        let mut map = Tilemap::new([16, 16], 3, 2);
+        map.tilesets.push(Tileset {
+            id: 1,
+            name: "Overworld".into(),
+            asset_id: None,
+            asset_path: Some("tiles.png".into()),
+            tile_size: [16, 16],
+            columns: 3,
+            rows: 1,
+            flags: BTreeMap::from([
+                (
+                    1,
+                    TileFlags {
+                        passability: TilePassability {
+                            north: false,
+                            ..TilePassability::default()
+                        },
+                        terrain_tag: 2,
+                        ..TileFlags::default()
+                    },
+                ),
+                (
+                    2,
+                    TileFlags {
+                        solid: true,
+                        ..TileFlags::default()
+                    },
+                ),
+            ]),
+        });
+        map.layers[2].cells = TileCells::Dense(vec![None; 6]);
+        map.layers[2].visible = false;
+        map
+    }
+
+    #[test]
+    fn sparse_and_dense_layers_round_trip_and_compose_collision() {
+        let mut map = map();
+        let ledge = TileCell {
+            tileset_id: 1,
+            tile_id: 1,
+        };
+        let wall = TileCell {
+            tileset_id: 1,
+            tile_id: 2,
+        };
+        assert_eq!(
+            map.layers
+                .iter()
+                .map(|layer| layer.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Ground", "Decoration", "Collision", "Overhead"]
+        );
+        assert_eq!(map.get(0, 2, 1), None);
+        assert!(map.is_passable(2, 1, TileDirection::North));
+        map.set(0, 2, 1, ledge).unwrap();
+        assert!(!map.is_passable(2, 1, TileDirection::North));
+        assert!(map.is_passable(2, 1, TileDirection::South));
+        assert!(!map.is_solid(2, 1));
+        map.set(2, 2, 1, wall).unwrap();
+        assert!(map.is_solid(2, 1));
+        assert!(!map.is_passable(2, 1, TileDirection::South));
+        assert_eq!(map.cell_flags(ledge).unwrap().terrain_tag, 2);
+        assert_eq!(map.get(0, 2, 1), Some(ledge));
+        assert_eq!(map.get(2, 2, 1), Some(wall));
+        assert_eq!(Tilemap::from_ron(&map.to_ron().unwrap()).unwrap(), map);
+        map.clear(2, 2, 1).unwrap();
+        map.clear(0, 2, 1).unwrap();
+        assert!(map.is_passable(2, 1, TileDirection::North));
+    }
+
+    #[test]
+    fn rejects_invalid_storage_and_references() {
+        let mut map = map();
+        assert!(matches!(
+            map.clear(0, 3, 0),
+            Err(TilemapError::OutOfBounds { .. })
+        ));
+        assert!(matches!(
+            map.clear(4, 0, 0),
+            Err(TilemapError::UnknownLayer(4))
+        ));
+        assert!(matches!(
+            map.set(
+                0,
+                0,
+                0,
+                TileCell {
+                    tileset_id: 1,
+                    tile_id: 3
+                }
+            ),
+            Err(TilemapError::InvalidCell { .. })
+        ));
+        map.layers[0].cells = TileCells::Sparse(BTreeMap::from([(
+            (7, 0),
+            TileCell {
+                tileset_id: 1,
+                tile_id: 0,
+            },
+        )]));
+        assert!(matches!(
+            map.validate(),
+            Err(TilemapError::OutOfBounds { .. })
+        ));
+        map.layers[0].cells = TileCells::default();
+        map.layers[2].cells = TileCells::Dense(vec![None; 2]);
+        assert!(matches!(
+            map.to_ron(),
+            Err(TilemapError::InvalidDenseLength { .. })
+        ));
+        map.tilesets.push(map.tilesets[0].clone());
+        assert!(matches!(
+            map.validate(),
+            Err(TilemapError::DuplicateTileset(1))
+        ));
+        assert!(matches!(
+            Tilemap::from_ron("()"),
+            Err(TilemapError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn empty_map_and_sparse_metadata_use_passable_defaults() {
+        let map = Tilemap::from_ron("(tile_size: (16, 16), width: 1, height: 1)").unwrap();
+        assert!(map.layers.is_empty());
+        assert!(map.is_passable(0, 0, TileDirection::West));
+        assert!(!map.is_passable(1, 0, TileDirection::West));
+        assert_eq!(
+            ron::from_str::<TileFlags>("()").unwrap(),
+            TileFlags::default()
+        );
+    }
+}

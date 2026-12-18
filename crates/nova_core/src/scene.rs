@@ -1,4 +1,4 @@
-use crate::{Damage, Health};
+use crate::{Damage, Health, Tilemap, TilemapError};
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -253,6 +253,8 @@ pub struct Scene {
     pub name: String,
     next_entity_id: u64,
     entities: Vec<SceneEntity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilemap: Option<Tilemap>,
 }
 
 impl Scene {
@@ -262,6 +264,7 @@ impl Scene {
             name: name.into(),
             next_entity_id: 1,
             entities: Vec::new(),
+            tilemap: None,
         }
     }
 
@@ -430,6 +433,9 @@ impl Scene {
     }
 
     pub fn to_ron(&self) -> Result<String, SceneError> {
+        if let Some(tilemap) = &self.tilemap {
+            tilemap.validate().map_err(SceneError::InvalidTilemap)?;
+        }
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default().struct_names(false))
             .map_err(SceneError::Encode)
     }
@@ -442,6 +448,8 @@ struct SceneFile {
     name: String,
     next_entity_id: u64,
     entities: Vec<SceneEntity>,
+    #[serde(default)]
+    tilemap: Option<Tilemap>,
 }
 
 impl TryFrom<SceneFile> for Scene {
@@ -532,11 +540,15 @@ impl TryFrom<SceneFile> for Scene {
             }
             visited.extend(path);
         }
+        if let Some(tilemap) = &file.tilemap {
+            tilemap.validate().map_err(SceneError::InvalidTilemap)?;
+        }
         Ok(Self {
             version: SCENE_VERSION,
             name: file.name,
             next_entity_id: file.next_entity_id,
             entities: file.entities,
+            tilemap: file.tilemap,
         })
     }
 }
@@ -558,6 +570,7 @@ pub enum SceneError {
     InvalidScriptPath(EntityId, String),
     InvalidSpriteAnimation(EntityId, &'static str),
     InvalidAudioVolume(EntityId, f32),
+    InvalidTilemap(TilemapError),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -606,6 +619,7 @@ impl fmt::Display for SceneError {
                 "invalid audio volume {volume} for entity {id}: expected a finite value in 0.0..=1.0"
             ),
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
+            Self::InvalidTilemap(error) => write!(f, "invalid scene tilemap: {error}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
         }
@@ -618,6 +632,7 @@ impl std::error::Error for SceneError {
             Self::Io(error) => Some(error),
             Self::Decode(error) => Some(error),
             Self::Encode(error) => Some(error),
+            Self::InvalidTilemap(error) => Some(error),
             _ => None,
         }
     }
@@ -626,6 +641,31 @@ impl std::error::Error for SceneError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilemaps_are_optional_in_v1_and_v2_scenes() {
+        for version in [1, 2] {
+            let prefix =
+                format!(r#"(version: {version}, name: "Level", next_entity_id: 1, entities: []"#);
+            let mut scene = Scene::from_ron(&format!("{prefix})")).unwrap();
+            assert!(scene.tilemap.is_none());
+            assert!(!scene.to_ron().unwrap().contains("tilemap"));
+
+            let map = Tilemap::new([16, 16], 4, 3);
+            let source = format!("{prefix}, tilemap: Some({}))", map.to_ron().unwrap());
+            scene.tilemap = Some(map);
+            assert_eq!(Scene::from_ron(&source).unwrap(), scene);
+            assert_eq!(Scene::from_ron(&scene.to_ron().unwrap()).unwrap(), scene);
+
+            let invalid =
+                format!("{prefix}, tilemap: Some((tile_size: (16, 16), width: 0, height: 3)))");
+            assert!(matches!(
+                Scene::from_ron(&invalid),
+                Err(SceneError::InvalidTilemap(TilemapError::InvalidDimensions))
+            ));
+            assert!(ron::from_str::<Scene>(&invalid).is_err());
+        }
+    }
 
     const SAMPLE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
