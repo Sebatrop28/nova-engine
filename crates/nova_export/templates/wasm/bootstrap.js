@@ -28,8 +28,9 @@ function trackAudioContexts() {
         }
     }
 
-    window.addEventListener("pointerdown", resumeAudio, { capture: true });
-    window.addEventListener("keydown", resumeAudio, { capture: true });
+    for (const event of ["pointerdown", "touchend", "click", "keydown"]) {
+        window.addEventListener(event, resumeAudio, { capture: true });
+    }
 }
 
 try {
