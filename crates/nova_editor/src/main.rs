@@ -1,33 +1,34 @@
 mod console;
+mod document;
+mod hierarchy;
+mod inspector;
 mod layout;
+mod viewport;
+
+use std::path::{Path, PathBuf};
 
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
-use nova_core::Project;
+use nova_core::Scene;
 use nova_editor::command::CommandStack;
 
 use console::{Console, LogBuffer};
+use document::{Document, Playback};
+use hierarchy::Hierarchy;
+use inspector::Inspector;
 use layout::{EditorLayout, Panel};
+use viewport::Viewport;
 
-const HISTORY_LIMIT: usize = 128;
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Y);
 const REDO_ALT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Z);
 
-#[derive(Resource)]
-struct OpenProject(Project);
-
-#[derive(Resource)]
-struct CommandHistory(CommandStack<Project>);
-
 fn main() -> AppExit {
     App::new()
-        .insert_resource(OpenProject(Project::new("Untitled Project")))
-        .insert_resource(CommandHistory(CommandStack::new(HISTORY_LIMIT)))
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -47,6 +48,7 @@ fn main() -> AppExit {
         .add_plugins(EguiPlugin::default())
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn(Camera2d);
+            commands.insert_resource(Document::startup());
             info!("NOVA Editor started");
         })
         .add_systems(EguiPrimaryContextPass, editor_ui)
@@ -56,25 +58,26 @@ fn main() -> AppExit {
 
 fn editor_ui(
     mut contexts: EguiContexts,
-    mut project: ResMut<OpenProject>,
-    mut history: ResMut<CommandHistory>,
+    mut document: ResMut<Document>,
     mut layout: ResMut<EditorLayout>,
     logs: Res<LogBuffer>,
-    mut console: Local<Console>,
+    mut editor: Local<Editor>,
     mut exit: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    handle_shortcuts(ctx, &mut history.0, &mut project.0);
+    editor.poll_playback(ctx);
 
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                editor.file_menu(ui, &mut document);
+                ui.separator();
                 if ui.button("Quit").clicked() {
                     exit.write(AppExit::Success);
                     ui.close();
                 }
             });
-            ui.menu_button("Edit", |ui| edit_menu(ui, &mut history.0, &mut project.0));
+            ui.menu_button("Edit", |ui| edit_menu(ui, &mut document));
             ui.menu_button("View", |ui| {
                 if ui.button("Reset Layout").clicked() {
                     layout.reset();
@@ -83,9 +86,26 @@ fn editor_ui(
             });
             ui.separator();
             ui.strong("NOVA Editor");
-            ui.label(&project.0.name);
+            let dirty = if document.dirty() { " *" } else { "" };
+            let path = document
+                .path
+                .as_deref()
+                .map_or_else(|| "Unsaved scene".into(), |path| path.display().to_string());
+            ui.label(format!("{}{}", document.scene().name, dirty))
+                .on_hover_text(path);
         });
     });
+
+    if let Some(error) = editor.error.clone() {
+        egui::TopBottomPanel::bottom("scene_error").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    editor.error = None;
+                }
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            });
+        });
+    }
 
     DockArea::new(&mut layout.dock)
         .style(Style::from_egui(&ctx.style()))
@@ -94,19 +114,26 @@ fn editor_ui(
         .show(
             ctx,
             &mut Panels {
-                console: &mut console,
+                editor: &mut editor,
+                document: &mut document,
                 logs: &logs,
             },
         );
 
+    editor.file_dialog(ctx, &mut document);
+    let focus = ctx.memory(|memory| memory.focused());
+    let editing_text = focus.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+    if editor.dialog.is_none() && !editing_text {
+        let (history, scene) = document.history_target();
+        if handle_shortcuts(ctx, history, scene) {
+            ctx.request_repaint();
+        }
+        document.validate_selection();
+    }
     Ok(())
 }
 
-fn handle_shortcuts(
-    ctx: &egui::Context,
-    history: &mut CommandStack<Project>,
-    project: &mut Project,
-) {
+fn handle_shortcuts<T>(ctx: &egui::Context, history: &mut CommandStack<T>, target: &mut T) -> bool {
     let (redo, undo) = ctx.input_mut(|input| {
         let redo_alt = input.consume_shortcut(&REDO_ALT);
         let redo = input.consume_shortcut(&REDO);
@@ -114,27 +141,30 @@ fn handle_shortcuts(
         (redo || redo_alt, undo)
     });
     if redo {
-        history.redo(project);
+        history.redo(target)
     } else if undo {
-        history.undo(project);
+        history.undo(target)
+    } else {
+        false
     }
 }
 
-fn edit_menu(ui: &mut egui::Ui, history: &mut CommandStack<Project>, project: &mut Project) {
+fn edit_menu(ui: &mut egui::Ui, document: &mut Document) {
     let undo = Button::new("Undo").shortcut_text(ui.ctx().format_shortcut(&UNDO));
-    if ui.add_enabled(history.can_undo(), undo).clicked() {
-        history.undo(project);
+    if ui.add_enabled(document.history.can_undo(), undo).clicked() {
+        document.navigate(false);
         ui.close();
     }
     let redo = Button::new("Redo").shortcut_text(ui.ctx().format_shortcut(&REDO));
-    if ui.add_enabled(history.can_redo(), redo).clicked() {
-        history.redo(project);
+    if ui.add_enabled(document.history.can_redo(), redo).clicked() {
+        document.navigate(true);
         ui.close();
     }
 }
 
 struct Panels<'a> {
-    console: &'a mut Console,
+    editor: &'a mut Editor,
+    document: &'a mut Document,
     logs: &'a LogBuffer,
 }
 
@@ -152,15 +182,20 @@ impl TabViewer for Panels<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Panel) {
-        if *tab == Panel::Console {
-            self.console.show(ui, self.logs);
-        } else {
-            ui.weak(match tab {
-                Panel::Hierarchy => "Placeholder · Scene editing is not available.",
-                Panel::Inspector => "Placeholder · Component editing is not available.",
-                Panel::Viewport => "Placeholder · No scene rendering yet.",
-                Panel::Console => unreachable!(),
-            });
+        let result = match tab {
+            Panel::Hierarchy => self.editor.hierarchy.show(ui, self.document),
+            Panel::Inspector => self.editor.inspector.show(ui, self.document),
+            Panel::Viewport => {
+                self.editor.viewport(ui, self.document);
+                Ok(())
+            }
+            Panel::Console => {
+                self.editor.console.show(ui, self.logs);
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            self.editor.report(error);
         }
     }
 
@@ -169,13 +204,216 @@ impl TabViewer for Panels<'_> {
     }
 
     fn scroll_bars(&self, tab: &Panel) -> [bool; 2] {
-        [*tab != Panel::Console; 2]
+        [false, matches!(tab, Panel::Hierarchy | Panel::Inspector)]
+    }
+}
+
+#[derive(Default)]
+struct Editor {
+    console: Console,
+    hierarchy: Hierarchy,
+    inspector: Inspector,
+    viewport: Viewport,
+    playback: Option<Playback>,
+    dialog: Option<FileDialog>,
+    error: Option<String>,
+}
+
+enum FileDialog {
+    New,
+    Open(String),
+    Save(String),
+}
+
+impl Editor {
+    fn report(&mut self, error: String) {
+        warn!("{error}");
+        self.error = Some(error);
+    }
+
+    fn replace(&mut self, document: &mut Document, replacement: Document) {
+        *document = replacement;
+        self.hierarchy = Hierarchy::default();
+        self.inspector = Inspector::default();
+        self.viewport = Viewport::default();
+        self.error = None;
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui, document: &mut Document) {
+        if ui.button("New").clicked() {
+            if document.dirty() {
+                self.dialog = Some(FileDialog::New);
+            } else {
+                self.replace(document, Document::new(Scene::new("Untitled"), None));
+            }
+            ui.close();
+        }
+        if ui.button("Open…").clicked() {
+            self.dialog = Some(FileDialog::Open(String::new()));
+            ui.close();
+        }
+        if ui.button("Save").clicked() {
+            if let Some(path) = document.path.clone() {
+                self.save(document, &path);
+            } else {
+                self.dialog = Some(FileDialog::Save("untitled.ron".into()));
+            }
+            ui.close();
+        }
+        if ui.button("Save As…").clicked() {
+            let path = document
+                .path
+                .as_deref()
+                .unwrap_or_else(|| Path::new("untitled.ron"));
+            self.dialog = Some(FileDialog::Save(path.display().to_string()));
+            ui.close();
+        }
+    }
+
+    fn save(&mut self, document: &mut Document, path: &Path) -> bool {
+        match document.save(path) {
+            Ok(()) => {
+                self.viewport.clear_assets();
+                self.error = None;
+                info!("Saved {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.report(format!("Could not save {}: {error}", path.display()));
+                false
+            }
+        }
+    }
+
+    fn file_dialog(&mut self, ctx: &egui::Context, document: &mut Document) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let dirty = document.dirty();
+        let mut submit = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::new("scene_file_dialog")).show(ctx, |ui| {
+            let (title, path, saving) = match &mut dialog {
+                FileDialog::New => ("New Scene", None, false),
+                FileDialog::Open(path) => ("Open Scene", Some(path), false),
+                FileDialog::Save(path) => ("Save Scene", Some(path), true),
+            };
+            ui.heading(title);
+            let mut valid = true;
+            let mut overwrite = false;
+            let has_path = path.is_some();
+            if let Some(path) = path {
+                ui.label("Path to a .ron scene (absolute or relative to the working directory)");
+                ui.text_edit_singleline(path);
+                valid = Path::new(path.trim())
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ron"));
+                overwrite = saving && Path::new(path.trim()).exists();
+            }
+            if dirty && !saving {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Unsaved scene changes will be discarded.",
+                );
+            }
+            ui.horizontal(|ui| {
+                let label = match (saving, overwrite, has_path, dirty) {
+                    (true, true, _, _) => "Overwrite",
+                    (true, false, _, _) => "Save",
+                    (false, _, true, true) => "Discard and Open",
+                    (false, _, true, false) => "Open",
+                    _ => "Discard and Create",
+                };
+                submit = ui.add_enabled(valid, Button::new(label)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || response.should_close() {
+            return;
+        }
+        if submit {
+            match &dialog {
+                FileDialog::New => {
+                    self.replace(document, Document::new(Scene::new("Untitled"), None));
+                    return;
+                }
+                FileDialog::Open(path) => {
+                    let path = PathBuf::from(path.trim());
+                    match Document::open(&path) {
+                        Ok(scene) => {
+                            info!("Opened {}", path.display());
+                            self.replace(document, scene);
+                            return;
+                        }
+                        Err(error) => {
+                            self.report(format!("Could not open {}: {error}", path.display()))
+                        }
+                    }
+                }
+                FileDialog::Save(path) => {
+                    if self.save(document, Path::new(path.trim())) {
+                        return;
+                    }
+                }
+            }
+        }
+        self.dialog = Some(dialog);
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, document: &mut Document) {
+        ui.horizontal_wrapped(|ui| {
+            if self.playback.is_some() {
+                if ui.button("Stop").clicked() {
+                    self.playback = None;
+                    info!("Stopped scene playback");
+                }
+            } else if ui.button("▶ Play").clicked() {
+                match Playback::launch(document) {
+                    Ok(playback) => {
+                        self.playback = Some(playback);
+                        self.error = None;
+                        info!("Playing scene: {}", document.scene().name);
+                    }
+                    Err(error) => self.report(error),
+                }
+            }
+            if ui.button("Reset View").clicked() {
+                self.viewport.reset_view();
+            }
+            ui.weak("Click to select · Middle/right drag to pan · Scroll to zoom");
+        });
+        self.viewport.show(ui, document);
+    }
+
+    fn poll_playback(&mut self, ctx: &egui::Context) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        match playback.poll() {
+            Ok(None) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Ok(Some(status)) => {
+                self.playback = None;
+                if status.success() {
+                    info!("Scene playback ended");
+                } else {
+                    self.report(format!(
+                        "nova_runtime exited with {status}; see terminal output."
+                    ));
+                }
+            }
+            Err(error) => {
+                self.playback = None;
+                self.report(format!("Could not check nova_runtime: {error}"));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use document::HISTORY_LIMIT;
+    use nova_core::Project;
     use nova_editor::command::Command;
 
     struct AppendToName(char);
@@ -216,7 +454,7 @@ mod tests {
                 ..default()
             };
             let _ = ctx.run(input, |ctx| {
-                handle_shortcuts(ctx, &mut history, &mut project)
+                handle_shortcuts(ctx, &mut history, &mut project);
             });
             assert_eq!(project.name, name);
         }

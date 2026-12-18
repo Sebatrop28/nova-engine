@@ -4,10 +4,9 @@
 
 - Cargo workspace with distinct editor and runtime binaries and a shared
   project model.
-- The Linux editor provides a native window with File → Quit and dockable,
+- The Linux editor provides a native window with dockable,
   resizable Hierarchy, Inspector, Scene Viewport, and Console tabs. Layout is
-  restored on startup and can be reset from View → Reset Layout. Hierarchy,
-  Inspector, and Scene Viewport still use placeholders.
+  restored on startup and can be reset from View → Reset Layout.
 - The Console shows Bevy application and engine logs, with a level filter and
   a Clear button. The command history supports Ctrl+Z and Ctrl+Y or
   Ctrl+Shift+Z; Undo and Redo are disabled until an editor action adds a
@@ -23,8 +22,11 @@
   It also simulates authored 2D rigid bodies and colliders at a fixed
   rate; the Physics Lab scene demonstrates them. The runtime does not
   yet load projects or run scripts.
-- The editor is not yet wired to scene files. Project-opening UI,
-  importing, scene editing, and exports remain open.
+- The editor loads the orbital relay sample on launch and supports New,
+  Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
+  are undoable. The interactive viewport previews sprites and shapes,
+  shares entity selection, and launches the standalone runtime on Play.
+- Project-opening UI, asset import UI, and exports remain open.
 
 ## Scripting foundation (P3)
 

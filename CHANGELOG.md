@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Open and save RON scenes in the editor, with the orbital relay sample
+  loaded on launch.
+- Edit entity hierarchy and 2D components with undo/redo, preview sprites and
+  colliders with pan/zoom and picking, and Play the current scene in the
+  standalone runtime.
+
 - Bootstrap the workspace with independent Bevy editor and runtime binaries.
 - Add an egui editor shell with a File menu and labeled placeholder panels.
 - Make editor panels dockable and resizable, restore their layout on startup,
