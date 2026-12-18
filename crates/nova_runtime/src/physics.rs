@@ -1,4 +1,4 @@
-use bevy::math::Vec2;
+use bevy::math::{DVec2, Vec2};
 use nova_core::{Collider, TileDirection, Tilemap};
 use std::collections::BTreeMap;
 
@@ -90,205 +90,166 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
     let Some(collider) = body.collider else {
         return;
     };
-    let mut end = body.position;
-    body.position = previous;
-    for _ in 0..SOLVER_PASSES {
-        let remaining = end - body.position;
-        let Some(hit) = first_tile_hit(map, collider, body.position, remaining) else {
-            body.position = end;
-            return;
+
+    let target = body.position;
+    let mut position = previous.as_dvec2();
+    let target = target.as_dvec2();
+    for axis in [0, 1] {
+        let Some(hit) = clip_tile_axis(map, collider, position, axis, target[axis]) else {
+            position[axis] = target[axis];
+            continue;
         };
-        body.position += remaining * hit.time + hit.normal * hit.depth;
-        end = body.position + slide(remaining * (1.0 - hit.time), hit.normal);
-        body.velocity = slide(body.velocity, hit.normal);
-    }
-}
+        position[axis] = hit.coordinate;
+        if axis == 1 && hit.normal.x != 0.0 {
+            if let Collider::Circle { radius } = collider {
+                let tail = DVec2::new(0.0, target.y - position.y);
+                let tail = tail - hit.normal * tail.dot(hit.normal).min(0.0);
+                let normal = hit.normal.as_vec2();
+                body.velocity -= normal * body.velocity.dot(normal).min(0.0);
 
-fn slide(delta: Vec2, normal: Vec2) -> Vec2 {
-    delta - normal * delta.dot(normal).min(0.0)
-}
-
-#[derive(Clone, Copy)]
-struct TileHit {
-    time: f32,
-    normal: Vec2,
-    depth: f32,
-}
-
-impl TileHit {
-    fn sweep(time: f32, normal: Vec2) -> Self {
-        Self {
-            time,
-            normal,
-            depth: 0.0,
+                // Split at the endpoint's height so the lateral leg below
+                // the corner sees the full sides of neighboring tiles.
+                let fraction = (f64::from(radius) * -hit.normal.y / tail.y).clamp(0.0, 1.0);
+                for part in [tail * fraction, tail * (1.0 - fraction)] {
+                    for axis in [0, 1] {
+                        let goal = position[axis] + part[axis];
+                        if let Some(hit) = clip_tile_axis(map, collider, position, axis, goal) {
+                            position[axis] = hit.coordinate;
+                            body.velocity =
+                                clip_axis_velocity(body.velocity, axis, hit.normal[axis]);
+                        } else {
+                            position[axis] = goal;
+                        }
+                    }
+                }
+                continue;
+            }
         }
+        body.velocity = clip_axis_velocity(body.velocity, axis, hit.normal[axis]);
     }
-
-    fn overlap(normal: Vec2, depth: f32) -> Self {
-        Self {
-            time: 0.0,
-            normal,
-            depth,
-        }
-    }
-
-    fn precedes(self, other: Self) -> bool {
-        match (self.depth > 0.0, other.depth > 0.0) {
-            (true, true) => self.depth < other.depth,
-            (true, false) => true,
-            (false, true) => false,
-            (false, false) => self.time < other.time,
-        }
-    }
+    body.position = position.as_vec2();
 }
 
-fn first_tile_hit(map: &Tilemap, collider: Collider, start: Vec2, delta: Vec2) -> Option<TileHit> {
-    let tile = Vec2::new(map.tile_size[0] as f32, map.tile_size[1] as f32);
+fn clip_axis_velocity(mut velocity: Vec2, axis: usize, normal: f64) -> Vec2 {
+    if f64::from(velocity[axis]) * normal < 0.0 {
+        velocity[axis] = 0.0;
+    }
+    velocity
+}
+
+struct AxisHit {
+    coordinate: f64,
+    normal: DVec2,
+}
+
+const TILE_SKIN: f64 = 1e-5;
+
+fn clip_tile_axis(
+    map: &Tilemap,
+    collider: Collider,
+    start: DVec2,
+    axis: usize,
+    target: f64,
+) -> Option<AxisHit> {
+    let direction = (target - start[axis]).signum();
+    if target == start[axis] {
+        return None;
+    }
+    let cross = 1 - axis;
+    let tile = DVec2::new(f64::from(map.tile_size[0]), f64::from(map.tile_size[1]));
     let half = match collider {
-        Collider::Box { size } => Vec2::from_array(size) * 0.5,
-        Collider::Circle { radius } => Vec2::splat(radius),
+        Collider::Box { size } => Vec2::from_array(size).as_dvec2() * 0.5,
+        Collider::Circle { radius } => DVec2::splat(f64::from(radius)),
     };
-    let grid_start = start * Vec2::new(1.0, -1.0);
-    let grid_end = (start + delta) * Vec2::new(1.0, -1.0);
-    let min = ((grid_start.min(grid_end) - half) / tile)
+    let mut end = start;
+    end[axis] = target;
+    let grid = DVec2::new(1.0, -1.0);
+    let (a, b) = (start * grid, end * grid);
+    let padding = half + DVec2::splat(TILE_SKIN);
+    let min = ((a.min(b) - padding) / tile).floor().max(DVec2::ZERO);
+    let max = ((a.max(b) + padding) / tile)
         .floor()
-        .max(Vec2::ZERO);
-    let max = ((grid_start.max(grid_end) + half) / tile)
-        .floor()
-        .min(Vec2::new(map.width as f32, map.height as f32) - Vec2::ONE);
+        .min(DVec2::new(f64::from(map.width), f64::from(map.height)) - DVec2::ONE);
     if min.cmpgt(max).any() {
         return None;
     }
     let (min, max) = (min.as_uvec2(), max.as_uvec2());
-    let mut first = None;
-    let mut record = |hit: TileHit| {
-        if first.is_none_or(|other| hit.precedes(other)) {
-            first = Some(hit);
-        }
+    let face = match (axis, direction > 0.0) {
+        (0, true) => TileDirection::West,
+        (0, false) => TileDirection::East,
+        (_, true) => TileDirection::South,
+        (_, false) => TileDirection::North,
     };
+    let mut first = None;
     for y in min.y..=max.y {
         for x in min.x..=max.x {
-            let center = super::tiles::center(map, x, y);
             let solid = map.is_solid(x, y);
-            if solid {
-                let wall = Collider::Box {
-                    size: tile.to_array(),
-                };
-                if let Some((normal, depth)) = contact(wall, collider, start - center) {
-                    if depth > TILE_CONTACT_EPSILON {
-                        record(TileHit::overlap(normal, depth));
+            if !solid && map.is_passable(x, y, face) {
+                continue;
+            }
+            let top_left = DVec2::new(f64::from(x) * tile.x, -f64::from(y) * tile.y);
+            let center = top_left + tile * grid * 0.5;
+            let edge = center[axis] - direction * tile[axis] * 0.5;
+            let offset = start[cross] - center[cross];
+            let gap = (offset.abs() - tile[cross] * 0.5).max(0.0);
+            let skin = TILE_SKIN.max(start[cross].abs() * f64::from(f32::EPSILON));
+            let (extent, mut normal) = match collider {
+                Collider::Box { .. } => {
+                    if offset.abs() + skin >= tile[cross] * 0.5 + half[cross] {
                         continue;
                     }
+                    (half[axis], DVec2::ZERO)
                 }
-            }
-            for (direction, normal) in [
-                (TileDirection::North, Vec2::Y),
-                (TileDirection::South, Vec2::NEG_Y),
-                (TileDirection::West, Vec2::NEG_X),
-                (TileDirection::East, Vec2::X),
-            ] {
-                if !solid && map.is_passable(x, y, direction) {
-                    continue;
-                }
-                let tangent = Vec2::ONE - normal.abs();
-                let edge = center + normal * (tile * 0.5).dot(normal.abs());
-                let edge_half = (tile * 0.5).dot(tangent);
-                let relative = start - edge;
-                let distance = relative.dot(normal);
-                let approach = -delta.dot(normal);
-                let extent = half.dot(normal.abs());
-                let offset = relative.dot(tangent);
-                let limit = edge_half + half.dot(tangent);
-
-                // Only the exterior side is blocked, unless motion is carrying an
-                // already intersecting body farther through that face.
-                let face_overlap = match collider {
-                    Collider::Box { .. } => offset.abs() < limit,
-                    Collider::Circle { .. } => offset.abs() <= edge_half,
-                };
-                if !solid
-                    && face_overlap
-                    && distance > -extent
-                    && (distance >= 0.0 || approach > 0.0)
-                    && extent - distance > TILE_CONTACT_EPSILON
-                {
-                    record(TileHit::overlap(normal, extent - distance));
-                    continue;
-                }
-
-                let hit = match collider {
-                    Collider::Box { .. } => face_crossing(distance, approach, extent)
-                        .filter(|&time| {
-                            let offset = offset + delta.dot(tangent) * time;
-                            offset.abs() < limit
-                                || (offset.abs() == limit && delta.dot(tangent) * offset < 0.0)
-                        })
-                        .map(|time| TileHit::sweep(time, normal)),
-                    Collider::Circle { radius } => {
-                        circle_edge_crossing(relative, delta, normal, tangent, edge_half, radius)
+                Collider::Circle { .. } => {
+                    let radius = half[axis];
+                    if gap + skin >= radius {
+                        continue;
                     }
-                };
-                if let Some(hit) = hit {
-                    record(hit);
+                    let extent = (radius * radius - gap * gap).sqrt();
+                    let mut normal = DVec2::ZERO;
+                    normal[cross] = offset.signum() * gap / radius;
+                    (extent, normal)
                 }
+            };
+            let coordinate = edge - direction * extent;
+            // Directional faces only block entry; a position already inside
+            // must not be pushed out. Solid faces also catch rounding overlap.
+            let tolerance = if solid {
+                TILE_SKIN.max(coordinate.abs() * f64::from(f32::EPSILON))
+            } else {
+                0.0
+            };
+            if direction * (start[axis] - coordinate) > tolerance
+                || direction * (target - coordinate) <= 0.0
+            {
+                continue;
+            }
+            normal[axis] = if half[axis] > 0.0 {
+                -direction * extent / half[axis]
+            } else {
+                -direction
+            };
+            let coordinate = coordinate as f32;
+            let coordinate =
+                if direction * (f64::from(coordinate) - (edge - direction * extent)) > 0.0 {
+                    if direction > 0.0 {
+                        coordinate.next_down()
+                    } else {
+                        coordinate.next_up()
+                    }
+                } else {
+                    coordinate
+                };
+            let coordinate = f64::from(coordinate);
+            if first
+                .as_ref()
+                .is_none_or(|hit: &AxisHit| direction * (coordinate - hit.coordinate) < 0.0)
+            {
+                first = Some(AxisHit { coordinate, normal });
             }
         }
     }
     first
-}
-
-const TILE_CONTACT_EPSILON: f32 = 1e-5;
-
-fn face_crossing(distance: f32, approach: f32, extent: f32) -> Option<f32> {
-    (approach > 0.0 && distance >= extent - TILE_CONTACT_EPSILON && distance - approach < extent)
-        .then(|| ((distance - extent) / approach).max(0.0))
-}
-
-fn circle_edge_crossing(
-    start: Vec2,
-    delta: Vec2,
-    normal: Vec2,
-    tangent: Vec2,
-    edge_half: f32,
-    radius: f32,
-) -> Option<TileHit> {
-    let distance = start.dot(normal);
-    if distance < 0.0 || radius <= 0.0 {
-        return None;
-    }
-    let mut hit = face_crossing(distance, -delta.dot(normal), radius)
-        .filter(|&time| (start + delta * time).dot(tangent).abs() <= edge_half)
-        .map(|time| TileHit::sweep(time, normal));
-    let speed_squared = delta.length_squared();
-    for side in [-1.0, 1.0] {
-        let offset = start - tangent * (edge_half * side);
-        if offset.dot(tangent) * side > 0.0 {
-            let length = offset.length();
-            if radius - length > TILE_CONTACT_EPSILON {
-                return Some(TileHit::overlap(offset / length, radius - length));
-            }
-        }
-        if speed_squared == 0.0 {
-            continue;
-        }
-        let closest_time = -offset.dot(delta) / speed_squared;
-        let closest = offset + delta * closest_time;
-        let chord_squared = radius * radius - closest.length_squared();
-        if chord_squared <= 0.0 {
-            continue;
-        }
-        let time = (closest_time - (chord_squared / speed_squared).sqrt()).max(0.0);
-        let contact = offset + delta * time;
-        if time < 1.0
-            && contact.dot(normal) >= 0.0
-            && contact.dot(tangent) * side >= 0.0
-            && delta.dot(contact) < -TILE_CONTACT_EPSILON
-            && hit.is_none_or(|earlier| time < earlier.time)
-        {
-            hit = Some(TileHit::sweep(time, contact.normalize()));
-        }
-    }
-    hit
 }
 
 fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
@@ -480,6 +441,85 @@ mod tests {
     }
 
     #[test]
+    fn walks_across_ten_solid_tiles_without_stopping_at_seams() {
+        let map = solid_floor(16, 0);
+        let mut body = walking_body(Collider::Box { size: [2.0; 2] }, Vec2::new(8.0, 0.999995));
+        for step in 1..=144 {
+            let start = body.position;
+            body.position.x += 1.0;
+            resolve_tiles(&mut body, &map, start);
+            assert_eq!(body.position.x, 8.0 + step as f32);
+        }
+    }
+
+    #[test]
+    fn lands_and_walks_when_contact_rounds_to_the_same_position() {
+        let map = solid_floor(16384, 1);
+        let mut body = walking_body(
+            Collider::Circle { radius: 1.0001 },
+            Vec2::new(8.0, -16380.0),
+        );
+        body.velocity = Vec2::new(0.0, -600.0);
+        step_with_tilemap(std::slice::from_mut(&mut body), Some(&map));
+        assert_eq!(body.velocity.y, 0.0);
+        assert!((body.position.y - (-16384.0 + 1.0001)).abs() < 0.002);
+        body.velocity.x = 120.0;
+        for x in 9..=152 {
+            step_with_tilemap(std::slice::from_mut(&mut body), Some(&map));
+            assert_eq!(body.position.x, x as f32);
+        }
+    }
+
+    #[test]
+    fn can_move_deeper_after_entering_through_an_open_side() {
+        let map = directional_tile(TilePassability {
+            north: false,
+            ..TilePassability::default()
+        });
+        for collider in [
+            Collider::Box { size: [2.0; 2] },
+            Collider::Circle { radius: 1.0 },
+        ] {
+            let mut body = walking_body(collider, Vec2::new(4.0, -0.25));
+            resolve_tiles(&mut body, &map, Vec2::new(-2.0, -0.25));
+            assert_eq!(body.position, Vec2::new(4.0, -0.25));
+            let start = body.position;
+            body.position.y -= 2.0;
+            resolve_tiles(&mut body, &map, start);
+            assert_eq!(body.position, Vec2::new(4.0, -2.25));
+        }
+    }
+
+    fn walking_body(collider: Collider, position: Vec2) -> Body {
+        Body {
+            position,
+            velocity: Vec2::X,
+            dynamic: true,
+            collider: Some(collider),
+            is_trigger: false,
+        }
+    }
+
+    fn solid_floor(tile_height: u32, row: u32) -> Tilemap {
+        use nova_core::{TileCell, Tileset};
+        let mut map = Tilemap::new([16, tile_height], 10, row + 1);
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
+        for x in 0..10 {
+            map.set(
+                2,
+                x,
+                row,
+                TileCell {
+                    tileset_id: 0,
+                    tile_id: 2,
+                },
+            )
+            .unwrap();
+        }
+        map
+    }
+
+    #[test]
     fn corner_slide_resweeps_into_tiles_outside_the_original_path() {
         use nova_core::{TileCell, TileFlags, Tileset};
         let mut map = Tilemap::new([4, 16], 3, 1);
@@ -541,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_blocked_face_recovers_boxes_and_circles_on_either_side() {
+    fn overlapping_directional_face_does_not_eject_boxes_or_circles() {
         let map = directional_tile(TilePassability {
             north: false,
             ..TilePassability::default()
@@ -560,8 +600,8 @@ mod tests {
                     is_trigger: false,
                 };
                 resolve_tiles(&mut body, &map, start);
-                assert_eq!(body.position, Vec2::new(8.5, 1.0));
-                assert_eq!(body.velocity, Vec2::new(0.5, 0.0));
+                assert_eq!(body.position, start + Vec2::new(0.5, -2.0));
+                assert_eq!(body.velocity, Vec2::new(0.5, -2.0));
 
                 // A directional edge does not prevent leaving the tile.
                 let start = Vec2::new(8.0, -0.25);
