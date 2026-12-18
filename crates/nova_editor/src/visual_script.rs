@@ -752,6 +752,11 @@ fn node_name(kind: &NodeKind) -> &'static str {
         NodeKind::Rotate => "Rotate",
         NodeKind::SetPosition => "SetPosition",
         NodeKind::Log { .. } => "Log",
+        NodeKind::PlayAnimation { .. } => "PlayAnimation",
+        NodeKind::StopAnimation => "StopAnimation",
+        NodeKind::PlayAudio => "PlayAudio",
+        NodeKind::StopAudio => "StopAudio",
+        NodeKind::SetAudioVolume => "SetAudioVolume",
     }
 }
 
