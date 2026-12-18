@@ -110,10 +110,7 @@ fn editor_ui(
             });
             ui.menu_button("View", |ui| {
                 if ui.button("Visual Script").clicked() {
-                    if let Some(tab) = layout.dock.find_tab(&Panel::VisualScript) {
-                        layout.dock.set_active_tab(tab);
-                        layout.focus_visual_script();
-                    }
+                    layout.show_visual_script();
                     ui.close();
                 }
                 if ui.button("Reset Layout").clicked() {

@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use egui_dock::{DockState, NodeIndex, Surface};
+use egui_dock::{DockState, NodeIndex, Surface, TabDestination};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -79,6 +79,49 @@ impl EditorLayout {
     pub(crate) fn focus_visual_script(&mut self) {
         if let Some((surface, node, _)) = self.dock.find_tab(&Panel::VisualScript) {
             self.dock.set_focused_node_and_surface((surface, node));
+        }
+    }
+
+    pub(crate) fn show_visual_script(&mut self) {
+        let Some((surface, node, tab)) = self.dock.find_tab(&Panel::VisualScript) else {
+            return;
+        };
+        let tree = &mut self.dock[surface];
+        if !surface.is_main() && tree[NodeIndex::root()].is_collapsed() {
+            // egui_dock privately caches fully collapsed floating window sizes.
+            let rect = self
+                .dock
+                .get_window_state_mut(surface)
+                .expect("floating window")
+                .rect();
+            let position = if rect.is_finite() {
+                rect.min
+            } else {
+                egui::pos2(100.0, 100.0)
+            };
+            let expanded =
+                egui::Rect::from_min_size(position, egui::vec2(rect.width().max(420.0), 380.0));
+            self.dock
+                .move_tab((surface, node, tab), TabDestination::Window(expanded));
+        } else {
+            tree[node].set_collapsed(false);
+            let mut parent = node.parent();
+            while let Some(index) = parent {
+                let left = tree[index.left()].collapsed_leaf_count();
+                let right = tree[index.right()].collapsed_leaf_count();
+                let count = if tree[index].is_horizontal() {
+                    left.max(right)
+                } else {
+                    left + right
+                };
+                tree[index].set_collapsed(false);
+                tree[index].set_collapsed_leaf_count(count);
+                parent = index.parent();
+            }
+        }
+        if let Some(tab) = self.dock.find_tab(&Panel::VisualScript) {
+            self.dock.set_active_tab(tab);
+            self.focus_visual_script();
         }
     }
 
@@ -164,7 +207,50 @@ fn decode(text: &str) -> io::Result<DockState<Panel>> {
 mod tests {
     use super::*;
     use egui::Pos2;
-    use egui_dock::{SurfaceIndex, TabDestination};
+    use egui_dock::SurfaceIndex;
+
+    #[test]
+    fn showing_visual_script_expands_a_collapsed_leaf() {
+        let mut layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+        let (surface, node, _) = layout.dock.find_tab(&Panel::VisualScript).unwrap();
+        layout.dock[surface][node].set_collapsed(true);
+        let parent = node.parent().unwrap();
+        layout.dock[surface][parent].set_collapsed(true);
+
+        layout.show_visual_script();
+
+        assert!(layout.visual_script_focused());
+        assert!(!layout.dock[surface][node].is_collapsed());
+        assert!(!layout.dock[surface][parent].is_collapsed());
+    }
+
+    #[test]
+    fn showing_visual_script_reopens_a_fully_collapsed_floating_window() {
+        let mut layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+        let graph_tab = layout.dock.find_tab(&Panel::VisualScript).unwrap();
+        layout.dock.move_tab(
+            graph_tab,
+            TabDestination::Window(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(500.0, 400.0),
+            )),
+        );
+        let (surface, node, _) = layout.dock.find_tab(&Panel::VisualScript).unwrap();
+        layout.dock[surface][node].set_collapsed(true);
+
+        layout.show_visual_script();
+
+        assert!(layout.visual_script_focused());
+        let (new_surface, new_node, _) = layout.dock.find_tab(&Panel::VisualScript).unwrap();
+        assert!(!new_surface.is_main());
+        assert!(!layout.dock[new_surface][new_node].is_collapsed());
+    }
 
     #[test]
     fn layout_round_trip_keeps_rearranged_tabs() {
