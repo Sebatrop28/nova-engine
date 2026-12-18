@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Drag the selected entity in the Scene Viewport, optionally snap it to the
+  grid, and undo or redo the entire move in one step.
+- Add, edit, and remove AudioSource in the Inspector and assign imported audio
+  clips from the Asset Browser, all with undo/redo.
+- Add File → Export Android Project for the saved project scene, with
+  background execution and Console results.
+
 - Add the docked Asset Browser for PNG and audio import and refresh, inspect
   stable asset IDs, and assign PNGs to Sprites with undo/redo.
 - Add undoable Script paths and SpriteAnimation clip, FPS, and looping

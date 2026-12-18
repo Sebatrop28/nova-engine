@@ -15,12 +15,42 @@ use nova_core::{Collider, EntityId, Scene, Sprite};
 
 use crate::document::Document;
 
+const GRID_STEP: f32 = 32.0;
+
 pub(crate) struct Viewport {
     pan: egui::Vec2,
     zoom: f32,
     assets: Option<AssetRegistry>,
     loaded_registry: bool,
     textures: HashMap<PathBuf, Option<TextureHandle>>,
+    pub(crate) snap_to_grid: bool,
+    drag: Option<MoveDrag>,
+}
+
+struct MoveDrag {
+    id: EntityId,
+    pointer: Pos2,
+    translation: Vec2,
+    parent: Affine2,
+    zoom: f32,
+}
+
+impl MoveDrag {
+    fn translation_at(&self, pointer: Pos2, snap: bool) -> Vec2 {
+        let delta = (pointer - self.pointer) / self.zoom;
+        if delta == egui::Vec2::ZERO {
+            return self.translation;
+        }
+        let world_delta = Vec2::new(delta.x, -delta.y);
+        let inverse = self.parent.inverse();
+        if snap {
+            let end = self.parent.transform_point2(self.translation) + world_delta;
+            let snapped = (end / GRID_STEP).round() * GRID_STEP;
+            inverse.transform_point2(snapped)
+        } else {
+            self.translation + inverse.transform_vector2(world_delta)
+        }
+    }
 }
 
 impl Default for Viewport {
@@ -31,6 +61,8 @@ impl Default for Viewport {
             assets: None,
             loaded_registry: false,
             textures: HashMap::new(),
+            snap_to_grid: false,
+            drag: None,
         }
     }
 }
@@ -39,6 +71,7 @@ impl Viewport {
     pub(crate) fn reset_view(&mut self) {
         self.pan = egui::Vec2::ZERO;
         self.zoom = 1.0;
+        self.drag = None;
     }
 
     pub(crate) fn clear_assets(&mut self) {
@@ -47,37 +80,81 @@ impl Viewport {
         self.textures.clear();
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        has_inspector_edits: bool,
+    ) -> Result<(), String> {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        let primary = egui::PointerButton::Primary;
         let rect = response.rect;
-        if response.dragged_by(egui::PointerButton::Middle)
-            || response.dragged_by(egui::PointerButton::Secondary)
-        {
-            self.pan += response.drag_delta();
-        }
-        if let Some(cursor) = response.hover_pos() {
-            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-            let old = self.zoom;
-            self.zoom = (old * (scroll * 0.005).exp()).clamp(0.10, 16.0);
-            self.pan += (cursor - rect.center() - self.pan) * (1.0 - self.zoom / old);
+        let starting = response.drag_started_by(primary);
+        if self.drag.is_none() && !starting {
+            if response.dragged_by(egui::PointerButton::Middle)
+                || response.dragged_by(egui::PointerButton::Secondary)
+            {
+                self.pan += response.drag_delta();
+            }
+            if let Some(cursor) = response.hover_pos() {
+                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+                let old = self.zoom;
+                self.zoom = (old * (scroll * 0.005).exp()).clamp(0.10, 16.0);
+                self.pan += (cursor - rect.center() - self.pan) * (1.0 - self.zoom / old);
+            }
         }
 
         let origin = rect.center() + self.pan;
-        let grid = (32.0 * self.zoom).max(16.0);
+        let mut grid = GRID_STEP * self.zoom;
+        while grid < 16.0 {
+            grid *= 2.0;
+        }
         painter.rect_filled(rect, 0.0, Color32::from_rgb(17, 22, 32));
         paint_grid(&painter, rect, origin, grid);
 
+        let mut transforms = world_transforms(doc.scene(), None);
+        let cancelled = has_inspector_edits
+            || ui.input(|input| !input.focused || input.key_pressed(egui::Key::Escape));
+        if let Some(drag) = self.drag.take() {
+            if !cancelled
+                && doc.selected().is_some_and(|entity| {
+                    entity.id() == drag.id
+                        && entity.transform.translation == drag.translation.to_array()
+                        && parent_transform(&transforms, entity.parent()) == drag.parent
+                })
+            {
+                if let Some(translation) = response
+                    .interact_pointer_pos()
+                    .map(|pointer| drag.translation_at(pointer, self.snap_to_grid))
+                    .filter(|translation| translation.is_finite())
+                {
+                    if response.drag_stopped_by(primary) {
+                        doc.move_entity(drag.id, translation.to_array())
+                            .map_err(|error| error.to_string())?;
+                        transforms = world_transforms(doc.scene(), None);
+                    } else if response.dragged_by(primary) {
+                        transforms = world_transforms(doc.scene(), Some((drag.id, translation)));
+                        self.drag = Some(drag);
+                    }
+                }
+            }
+        }
+
         let scene = doc.scene();
-        let transforms = world_transforms(scene);
         let scene_dir = doc.scene_dir();
         let asset_root = doc.asset_root();
-        let pick = response
+        let click = response
             .interact_pointer_pos()
-            .filter(|_| response.clicked());
+            .filter(|_| response.clicked_by(primary));
+        let drag_origin = (starting && !cancelled)
+            .then(|| ui.input(|input| input.pointer.press_origin()))
+            .flatten();
+        let pick = click.or(drag_origin);
         let zoom = self.zoom;
         let mut hit = None;
         let mut highlight = Vec::new();
+        let mut handle = None;
 
         for entity in scene.entities() {
             let transform = transforms[&entity.id()];
@@ -131,13 +208,32 @@ impl Viewport {
                     mark.left_bottom(),
                 ]);
             }
-            if collider_hit
-                || pick.is_some_and(|point| outlines.iter().any(|points| contains(points, point)))
-            {
+            let body_hit = collider_hit
+                || pick.is_some_and(|point| outlines.iter().any(|points| contains(points, point)));
+            if body_hit {
                 hit = Some(entity.id());
             }
             if doc.selection == Some(entity.id()) {
                 highlight.extend(outlines);
+                if center.is_finite() {
+                    handle = Some(center);
+                    let grab_handle = Rect::from_center_size(center, vec2(16.0, 16.0));
+                    if let Some(pointer) =
+                        drag_origin.filter(|pointer| body_hit || grab_handle.contains(*pointer))
+                    {
+                        let parent = parent_transform(&transforms, entity.parent());
+                        if parent.inverse().is_finite() {
+                            self.drag = Some(MoveDrag {
+                                id: entity.id(),
+                                pointer,
+                                translation: Vec2::from_array(entity.transform.translation),
+                                parent,
+                                zoom,
+                            });
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
             }
         }
 
@@ -145,9 +241,22 @@ impl Viewport {
         for points in highlight {
             painter.add(Shape::closed_line(points, selection));
         }
-        if pick.is_some() {
+        if let Some(center) = handle {
+            painter.circle_filled(center, 7.0, Color32::from_rgb(17, 22, 32));
+            painter.circle_stroke(center, 7.0, selection);
+            painter.line_segment(
+                [center - vec2(4.0, 0.0), center + vec2(4.0, 0.0)],
+                selection,
+            );
+            painter.line_segment(
+                [center - vec2(0.0, 4.0), center + vec2(0.0, 4.0)],
+                selection,
+            );
+        }
+        if click.is_some() {
             doc.selection = hit;
         }
+        Ok(())
     }
 
     fn texture(
@@ -237,7 +346,14 @@ fn paint_grid(painter: &egui::Painter, rect: Rect, origin: Pos2, step: f32) {
     painter.vline(origin.x, rect.y_range(), axis);
 }
 
-fn world_transforms(scene: &Scene) -> HashMap<EntityId, Affine2> {
+fn parent_transform(transforms: &HashMap<EntityId, Affine2>, parent: Option<EntityId>) -> Affine2 {
+    parent.map_or(Affine2::IDENTITY, |id| transforms[&id])
+}
+
+fn world_transforms(
+    scene: &Scene,
+    preview: Option<(EntityId, Vec2)>,
+) -> HashMap<EntityId, Affine2> {
     let mut children = HashMap::<_, Vec<_>>::new();
     for entity in scene.entities() {
         children.entry(entity.parent()).or_default().push(entity);
@@ -247,11 +363,16 @@ fn world_transforms(scene: &Scene) -> HashMap<EntityId, Affine2> {
     while let Some((parent, world)) = pending.pop() {
         for entity in children.get(&parent).into_iter().flatten() {
             let local = entity.transform;
+            let translation = preview
+                .filter(|(id, _)| *id == entity.id())
+                .map_or(Vec2::from_array(local.translation), |(_, translation)| {
+                    translation
+                });
             let global = world
                 * Affine2::from_scale_angle_translation(
                     Vec2::from_array(local.scale),
                     local.rotation,
-                    Vec2::from_array(local.translation),
+                    translation,
                 );
             transforms.insert(entity.id(), global);
             pending.push((Some(entity.id()), global));
@@ -423,9 +544,64 @@ mod tests {
         transform.translation = [4.0, 2.0];
         transform.scale = [2.0, 1.0];
         transform.rotation = std::f32::consts::FRAC_PI_2;
-        assert!(world_transforms(&scene)[&child]
+        assert!(world_transforms(&scene, None)[&child]
             .translation
             .abs_diff_eq(Vec2::new(4.0, 8.0), 0.0001));
+    }
+
+    #[test]
+    fn primary_drag_previews_then_commits_once_with_world_grid_snapping() {
+        let mut scene = Scene::new("World");
+        let parent = scene.spawn("Parent", None).unwrap();
+        let child = scene.spawn("Child", Some(parent)).unwrap();
+        scene.transform_mut(parent).unwrap().scale = [2.0, 4.0];
+        let mut doc = Document::new(scene.clone(), None);
+        doc.selection = Some(child);
+        let mut viewport = Viewport {
+            snap_to_grid: true,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+        let start = screen.center();
+        let middle = start + vec2(40.0, 32.0);
+        let end = start + vec2(70.0, 32.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |events, doc: &mut Document| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        viewport.show(ui, doc, false).unwrap();
+                    });
+                },
+            );
+        };
+        frame(vec![], &mut doc);
+        frame(
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            &mut doc,
+        );
+        frame(vec![egui::Event::PointerMoved(middle)], &mut doc);
+        frame(vec![egui::Event::PointerMoved(end)], &mut doc);
+        assert_eq!(doc.scene(), &scene);
+        assert!(!doc.history.can_undo());
+        frame(vec![button(end, false)], &mut doc);
+        assert_eq!(doc.selected().unwrap().transform.translation, [32.0, -8.0]);
+        doc.navigate(false);
+        assert_eq!(doc.scene(), &scene);
+        assert!(!doc.history.can_undo());
+        doc.navigate(true);
+        assert_eq!(doc.selected().unwrap().transform.translation, [32.0, -8.0]);
     }
 
     #[test]
