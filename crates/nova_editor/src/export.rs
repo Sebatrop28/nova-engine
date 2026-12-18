@@ -16,17 +16,20 @@ pub(crate) type ExportResult = Result<String, String>;
 
 pub(crate) enum Target {
     Desktop,
-    Android(PathBuf),
+    Android(String),
+    Wasm,
 }
 
 impl Target {
     pub(crate) const DESKTOP_LABEL: &str = "Export Desktop Bundle";
     pub(crate) const ANDROID_LABEL: &str = "Export Android Project";
+    pub(crate) const WASM_LABEL: &str = "Export WebAssembly Bundle";
 
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Desktop => Self::DESKTOP_LABEL,
             Self::Android(_) => Self::ANDROID_LABEL,
+            Self::Wasm => Self::WASM_LABEL,
         }
     }
 
@@ -39,9 +42,14 @@ impl Target {
                 command.args([manifest, &runtime, output]);
             }
             Self::Android(config) => {
-                command
-                    .args(["--target", "android"])
-                    .args([manifest, config, output]);
+                command.args(["--target", "android"]).args([
+                    manifest,
+                    Path::new(config.trim()),
+                    output,
+                ]);
+            }
+            Self::Wasm => {
+                command.args(["--target", "wasm"]).args([manifest, output]);
             }
         }
         command
@@ -50,7 +58,7 @@ impl Target {
     fn required_tools(&self) -> &'static str {
         match self {
             Self::Desktop => "nova_export and nova_runtime",
-            Self::Android(_) => "nova_export",
+            Self::Android(_) | Self::Wasm => "nova_export",
         }
     }
 }
@@ -199,6 +207,7 @@ mod tests {
     fn export_rejects_unsaved_and_dirty_documents() {
         let mut doc = Document::new(Scene::new("Test"), None);
         assert!(start(&doc, Target::Desktop, "bundle".into(), None).is_err());
+        assert!(start(&doc, Target::Wasm, "bundle".into(), None).is_err());
         assert!(start(
             &doc,
             Target::Android("android.ron".into()),
@@ -210,6 +219,7 @@ mod tests {
         doc.save(&dir.path().join("scene.ron")).unwrap();
         doc.create(None).unwrap();
         assert!(start(&doc, Target::Desktop, "bundle".into(), None).is_err());
+        assert!(start(&doc, Target::Wasm, "bundle".into(), None).is_err());
         assert!(start(
             &doc,
             Target::Android("android.ron".into()),
@@ -267,5 +277,32 @@ mod tests {
                 "android project"
             ]
         );
+    }
+
+    #[test]
+    fn wasm_invokes_the_exporter_with_only_the_manifest_and_output() {
+        let command = Target::Wasm.command(
+            Path::new("nova_export"),
+            Path::new("project.ron"),
+            Path::new("web bundle"),
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--target", "wasm", "project.ron", "web bundle"]
+        );
+    }
+
+    #[test]
+    fn wasm_worker_reports_missing_saved_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("removed.ron");
+        let mut doc = Document::new(Scene::new("Test"), None);
+        doc.save(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let result = start(&doc, Target::Wasm, dir.path().join("bundle"), None)
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(result.is_err());
     }
 }

@@ -233,7 +233,7 @@ impl TabViewer for Panels<'_> {
             Panel::Hierarchy => self.editor.hierarchy.show(ui, self.document),
             Panel::Inspector => self.editor.inspector.show(ui, self.document),
             Panel::Viewport => {
-                self.editor.viewport(ui, self.document);
+                self.editor.viewport(ui, self.document, self.logs);
                 Ok(())
             }
             Panel::Console => {
@@ -295,14 +295,8 @@ struct Editor {
 enum FileDialog {
     New,
     Open(String),
-    Save {
-        path: String,
-        quit: bool,
-    },
-    Export {
-        output: String,
-        android_config: Option<String>,
-    },
+    Save { path: String, quit: bool },
+    Export { output: String, target: Target },
     Quit,
 }
 
@@ -363,22 +357,25 @@ impl Editor {
             ui.close();
         }
         ui.separator();
-        for (label, directory, android) in [
-            (Target::DESKTOP_LABEL, "desktop-bundle", false),
-            (Target::ANDROID_LABEL, "android-project", true),
+        for (mut target, directory) in [
+            (Target::Desktop, "desktop-bundle"),
+            (Target::Android(String::new()), "android-project"),
+            (Target::Wasm, "wasm-bundle"),
         ] {
             if ui
-                .add_enabled(self.export.is_none(), Button::new(label))
+                .add_enabled(self.export.is_none(), Button::new(target.label()))
                 .on_disabled_hover_text("Another export is running.")
                 .clicked()
             {
                 let root = document
                     .project_root()
                     .unwrap_or_else(|| document.scene_dir());
+                if let Target::Android(config) = &mut target {
+                    *config = root.join("android-config.ron").display().to_string();
+                }
                 self.dialog = Some(FileDialog::Export {
                     output: root.join(directory).display().to_string(),
-                    android_config: android
-                        .then(|| root.join("android-config.ron").display().to_string()),
+                    target,
                 });
                 ui.close();
             }
@@ -447,31 +444,27 @@ impl Editor {
         };
         if let FileDialog::Export {
             mut output,
-            mut android_config,
+            mut target,
         } = dialog
         {
-            let title = if android_config.is_some() {
-                Target::ANDROID_LABEL
-            } else {
-                Target::DESKTOP_LABEL
-            };
+            let label = target.label();
             let mut submit = false;
             let mut cancel = false;
             let response = egui::Modal::new(egui::Id::new("export")).show(ctx, |ui| {
-                ui.heading(title);
-                if let Some(config) = &mut android_config {
+                ui.heading(label);
+                let config_ready = if let Target::Android(config) = &mut target {
                     ui.label("Android config (.ron)");
                     ui.text_edit_singleline(config);
-                }
+                    !config.trim().is_empty()
+                } else {
+                    true
+                };
                 ui.label("New output directory");
                 ui.text_edit_singleline(&mut output);
                 ui.horizontal(|ui| {
                     submit = ui
                         .add_enabled(
-                            !output.trim().is_empty()
-                                && android_config
-                                    .as_ref()
-                                    .is_none_or(|config| !config.trim().is_empty()),
+                            !output.trim().is_empty() && config_ready,
                             Button::new("Export"),
                         )
                         .clicked();
@@ -479,10 +472,6 @@ impl Editor {
                 });
             });
             if submit {
-                let target = android_config.map_or(Target::Desktop, |config| {
-                    Target::Android(PathBuf::from(config.trim()))
-                });
-                let label = target.label();
                 let output = PathBuf::from(output.trim());
                 let play_snapshot = self.playback.as_ref().and_then(Playback::snapshot_path);
                 match export::start(
@@ -498,10 +487,7 @@ impl Editor {
                     Err(error) => self.report(format!("{label}: {error}")),
                 }
             } else if !cancel && !response.should_close() {
-                self.dialog = Some(FileDialog::Export {
-                    output,
-                    android_config,
-                });
+                self.dialog = Some(FileDialog::Export { output, target });
             }
             return;
         }
@@ -610,7 +596,7 @@ impl Editor {
         self.dialog = Some(dialog);
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, document: &mut Document) {
+    fn viewport(&mut self, ui: &mut egui::Ui, document: &mut Document, logs: &LogBuffer) {
         ui.horizontal_wrapped(|ui| {
             if self.playback.is_some() {
                 if ui.button("Stop").clicked() {
@@ -622,7 +608,7 @@ impl Editor {
                 .on_disabled_hover_text("Wait for the export to finish.")
                 .clicked()
             {
-                match Playback::launch(document) {
+                match Playback::launch(document, logs, ui.ctx()) {
                     Ok(playback) => {
                         self.playback = Some(playback);
                         self.error = None;
@@ -655,7 +641,7 @@ impl Editor {
                     info!("Scene playback ended");
                 } else {
                     self.report(format!(
-                        "nova_runtime exited with {status}; see terminal output."
+                        "nova_runtime exited with {status}; see the Console."
                     ));
                 }
             }

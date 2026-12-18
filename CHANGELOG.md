@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add undoable trigger, Health, and Damage authoring in the Inspector.
+- Add File → Export WebAssembly Bundle for saved project scenes, using the
+  background export worker and reporting results in the Console.
+- Stream Play runtime output live to the Console, including logs from Rhai
+  scripts and directly attached visual graphs.
+
 - Run `.vscript.ron` visual scripts directly on scene entities in `nova_runtime`
   (native desktop, Android, and `wasm32`) by parsing `VisualScriptGraph::from_ron`,
   compiling via `compile_rhai()`, and executing inside `ScriptInstance` with full
@@ -9,6 +15,7 @@
   validate and bundle `.vscript.ron` graphs across desktop, Android, and WebAssembly
   in `nova_export`, and add the `assets/scenes/visual_scripted.ron` +
   `assets/scenes/visual_scripted.vscript.ron` sample.
+
 - Add the Visual Script dock tab for undoable node and wire editing, saving
   and reopening `.vscript.ron` drafts, live validation, Rhai preview, and
   export to a `.rhai` file for the Script component.
