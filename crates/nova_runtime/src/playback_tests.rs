@@ -26,7 +26,12 @@ fn playback_scene(script_path: &str) -> Scene {
     scene
 }
 
-fn with_playback_app(script_path: &str, source: &str, test: impl FnOnce(&mut App, Entity)) {
+fn with_playback_app(
+    scene: Scene,
+    script_path: &str,
+    source: &str,
+    test: impl FnOnce(&mut App, Entity),
+) {
     let dir = std::env::temp_dir().join(format!(
         "nova-runtime-playback-{}",
         nova_assets::AssetId::generate()
@@ -34,7 +39,6 @@ fn with_playback_app(script_path: &str, source: &str, test: impl FnOnce(&mut App
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(script_path), source).unwrap();
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let scene = playback_scene(script_path);
     let audio = AudioAssets::resolve(&scene, &assets).unwrap();
     let mut app = headless_app_with_script_root(scene, dir.clone());
     app.insert_resource(audio)
@@ -100,6 +104,7 @@ fn assert_player(app: &App, entity: Entity, volume: Option<f32>) {
 #[test]
 fn rhai_playback_commands_switch_freeze_and_restart() {
     with_playback_app(
+        playback_scene("playback.rhai"),
         "playback.rhai",
         r#"
             fn on_start() {
@@ -190,6 +195,7 @@ fn visual_script_playback_nodes_use_the_same_entity_state() {
         .collect(),
     };
     with_playback_app(
+        playback_scene("playback.vscript.ron"),
         "playback.vscript.ron",
         &graph.to_ron().unwrap(),
         |app, entity| {
@@ -200,6 +206,46 @@ fn visual_script_playback_nodes_use_the_same_entity_state() {
                 assert_playback(app, entity, 2, false, 1.0);
                 assert_player(app, entity, None);
             }
+        },
+    );
+}
+
+#[test]
+fn contact_started_animation_shows_its_first_frame_before_advancing() {
+    let mut scene = playback_scene("contact.rhai");
+    let owner = scene.entities()[0].id();
+    let trigger = scene.spawn("Trigger", None).unwrap();
+    *scene.transform_mut(trigger).unwrap() = scene.entity(owner).unwrap().transform;
+    for entity in [owner, trigger] {
+        *scene.collider_mut(entity).unwrap() = Some(nova_core::Collider::Circle { radius: 2.0 });
+    }
+    *scene.is_trigger_mut(trigger).unwrap() = true;
+    let clip = scene
+        .sprite_animation_mut(owner)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .clips
+        .get_mut("alternate")
+        .unwrap();
+    clip.fps = 180;
+
+    with_playback_app(
+        scene,
+        "contact.rhai",
+        r#"fn on_trigger(other) { if other == "Trigger" { play_animation("alternate"); } }"#,
+        |app, entity| {
+            assert_playback(app, entity, 0, false, 0.65);
+            let fixed_tick = app.world().resource::<Time<Fixed>>().timestep();
+            let step = |app: &mut App| {
+                let world = app.world_mut();
+                world.resource_mut::<Time<Fixed>>().advance_by(fixed_tick);
+                world.run_schedule(FixedUpdate);
+            };
+            step(app);
+            assert_playback(app, entity, 2, false, 0.65);
+            step(app);
+            assert_playback(app, entity, 3, false, 0.65);
         },
     );
 }

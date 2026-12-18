@@ -453,8 +453,8 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
         FixedUpdate,
         (
             step_physics,
-            scripting::apply_playback_commands,
             animation::advance_animations,
+            scripting::apply_playback_commands,
         )
             .chain(),
     );
