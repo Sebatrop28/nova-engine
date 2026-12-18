@@ -3,7 +3,7 @@ use super::{
     IMPORTED_SOURCE,
 };
 use bevy::{asset::AssetMetaCheck, prelude::*};
-use nova_assets::{AssetId, AssetKind};
+use nova_assets::{is_legacy_texture_path, AssetId, AssetKind};
 use std::path::Path;
 use wasm_bindgen::prelude::*;
 
@@ -23,7 +23,10 @@ pub(super) fn script_source(path: &Path) -> Option<&'static str> {
 pub fn start_game() -> Result<(), JsError> {
     let scene =
         Scene::from_ron(content::SCENE).map_err(|error| JsError::new(&error.to_string()))?;
-    validate_sprite_paths(&scene).map_err(|error| JsError::new(&error))?;
+    validate_sprite_paths(&scene, |path| {
+        !path.contains(['\\', ':']) && is_legacy_texture_path(path)
+    })
+    .map_err(|error| JsError::new(&error))?;
     let textures = SpriteTextures::resolve_with(&scene, imported_path, url_path)
         .map_err(|error| JsError::new(&error))?;
     let audio =

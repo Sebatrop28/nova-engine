@@ -5,12 +5,12 @@ use std::{
 };
 
 use bevy::{
-    asset::{AssetPath, RenderAssetUsages},
+    asset::RenderAssetUsages,
     image::{CompressedImageFormats, Image, ImageFormat, ImageSampler, ImageType},
     math::{Affine2, Vec2},
 };
 use egui::{pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Ui};
-use nova_assets::{AssetKind, AssetRegistry};
+use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
 use nova_core::{Collider, EntityId, Scene, Sprite};
 
 use crate::document::Document;
@@ -287,11 +287,7 @@ impl Viewport {
             let record = self.assets.as_ref()?.get(id)?;
             (record.kind == AssetKind::Texture2d).then(|| asset_root.join(&record.relative_path))?
         } else {
-            let path = Path::new(sprite.asset_path.as_ref()?);
-            if AssetPath::from_path(path).is_unapproved() {
-                return None;
-            }
-            scene_dir.join(path)
+            resolve_legacy_texture_path(scene_dir, sprite.asset_path.as_ref()?).ok()?
         };
         self.textures
             .entry(path.clone())

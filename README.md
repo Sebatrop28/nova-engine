@@ -4,10 +4,14 @@ NOVA is a 2D game engine and visual editor built in Rust with Bevy, egui, RON, a
 
 ## Features on `main`
 
-- **Visual Editor (`nova_editor`)**: Dockable Hierarchy, Inspector, Scene Viewport, and Console panels with saved layout, 128-step undo/redo, RON scene open/save, and one-click Play in `nova_runtime`.
+- **Visual Editor (`nova_editor`)**: Dockable Hierarchy, Inspector, Scene Viewport, Asset Browser, Console, and Visual Script tabs with saved layout, 128-step undo/redo, RON scene open/save, and one-click Play in `nova_runtime`.
 - **Scenes & Assets (`nova_core`, `nova_assets`)**: Versioned v2 RON scenes with parent-child hierarchies, 2D transforms, sprites, cameras, 2D rigid bodies/colliders, sprite animations, audio sources, and `.meta.ron` asset sidecars with stable IDs.
-- **Scripting & Input (`nova_scripting`, `nova_runtime`)**: Sandboxed Rhai entity scripts (`on_start` / `on_update(dt)`) with transform, logging, and remappable keyboard input action APIs (`--input-map`).
-- **Desktop Export (`nova_export`)**: Editor-free Linux and Windows bundle packaging with pre-export validation, generated launchers, and automatic headless verification.
+- **Scripting & Input (`nova_scripting`, `nova_runtime`)**: Rhai and visual graph scripts run in a bounded in-process host, with lifecycle and contact hooks, transform and logging APIs, and remappable keyboard actions (`--input-map`).
+- **Export (`nova_export`)**: Validated, editor-free Linux and Windows bundles with launchers and automatic headless verification, plus Android Gradle project and WebAssembly bundle generation.
+
+See the [test report](TEST_REPORT.md) for verification coverage. Android
+APK assembly and device startup, audible windowed playback, and hardware
+GPU rendering are not verified by the workspace audit.
 
 ## Quick Start
 

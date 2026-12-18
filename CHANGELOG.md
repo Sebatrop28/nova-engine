@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reject link and parent traversal in legacy scene texture references and
+  use the same relative path rules in runtime, editor preview, and export.
+- Reconcile release-readiness evidence after PRs #1–#25; see the
+  [test report](TEST_REPORT.md) for current checks and unverified platforms.
 - Add [Star Collector](examples/star_collector/), a playable 2D demo that
   combines sprite-sheet animation, keyboard actions, physics, pickups,
   damage cooldowns, looping WAV audio, Rhai, and a visual-scripted exit.
