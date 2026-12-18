@@ -102,7 +102,9 @@ struct GamePhysics {
 struct BodyBinding {
     entity: Entity,
     initial_local: Vec2,
+    last_local: Vec2,
     initial_world: Vec2,
+    parent_world: Affine3A,
     world_to_parent: Affine3A,
     ancestor_body: Option<usize>,
 }
@@ -341,11 +343,14 @@ impl GamePhysics {
                         Some(RigidBody::Dynamic { velocity }) => Some(Vec2::from_array(velocity)),
                         _ => None,
                     };
+                    let initial_local = Vec2::from_array(entity.transform.translation);
                     let initial_world = Vec3::from(world.translation).truncate();
                     self.bindings.push(BodyBinding {
                         entity: entities[&entity.id()],
-                        initial_local: Vec2::from_array(entity.transform.translation),
+                        initial_local,
+                        last_local: initial_local,
                         initial_world,
+                        parent_world,
                         world_to_parent,
                         ancestor_body,
                     });
@@ -371,12 +376,30 @@ impl GamePhysics {
 }
 
 fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Transform>) {
-    physics::step(&mut physics.bodies);
-    for (body, binding) in physics.bodies.iter().zip(&physics.bindings) {
+    let GamePhysics { bodies, bindings } = &mut *physics;
+    for (body, binding) in bodies.iter_mut().zip(bindings.iter_mut()) {
+        if let Ok(transform) = transforms.get(binding.entity) {
+            let current_local = transform.translation.truncate();
+            if current_local != binding.last_local {
+                let delta_local = current_local - binding.last_local;
+                let delta_world = binding
+                    .parent_world
+                    .transform_vector3(delta_local.extend(0.0))
+                    .truncate();
+                body.position += delta_world;
+                binding.initial_local = current_local;
+                binding.last_local = current_local;
+                binding.initial_world = body.position;
+            }
+        }
+    }
+    physics::step(bodies);
+    for i in 0..bodies.len() {
+        let binding = &bindings[i];
         let ancestor_delta = binding.ancestor_body.map_or(Vec2::ZERO, |index| {
-            physics.bodies[index].position - physics.bindings[index].initial_world
+            bodies[index].position - bindings[index].initial_world
         });
-        let relative_delta = body.position - binding.initial_world - ancestor_delta;
+        let relative_delta = bodies[i].position - binding.initial_world - ancestor_delta;
         let local = binding.initial_local
             + binding
                 .world_to_parent
@@ -385,6 +408,7 @@ fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Tra
         if let Ok(mut transform) = transforms.get_mut(binding.entity) {
             transform.translation.x = local.x;
             transform.translation.y = local.y;
+            bindings[i].last_local = local;
         }
     }
 }
@@ -852,5 +876,56 @@ mod tests {
         let err = scripting::resolve_script_path(&dir, "not_a_file.rhai").unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.contains("regular file"), "err={err}");
+    }
+
+    #[test]
+    fn scripted_platform_movement_updates_physics_collider() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-phys-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("lift.rhai"),
+            r#"
+            fn on_start() {
+                set_position(0.0, 30.0);
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::new("Scripted platform");
+        let platform = scene.spawn("Platform", None).unwrap();
+        *scene.collider_mut(platform).unwrap() = Some(nova_core::Collider::Box {
+            size: [80.0, 10.0],
+        });
+        *scene.script_mut(platform).unwrap() = Some(nova_core::Script {
+            path: "lift.rhai".into(),
+        });
+        let ball = scene.spawn("Ball", None).unwrap();
+        scene.transform_mut(ball).unwrap().translation = [0.0, 60.0];
+        *scene.rigid_body_mut(ball).unwrap() = Some(RigidBody::Dynamic { velocity: [0.0; 2] });
+        *scene.collider_mut(ball).unwrap() = Some(nova_core::Collider::Circle { radius: 5.0 });
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        let tick = app.world().resource::<Time<Fixed>>().timestep();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(tick * 4));
+        for _ in 0..=60 {
+            app.update();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let world = app.world_mut();
+        let positions = world
+            .query::<(&Name, &GlobalTransform)>()
+            .iter(world)
+            .map(|(name, transform)| (name.as_str().to_owned(), transform.translation()))
+            .collect::<HashMap<_, _>>();
+        assert!(
+            positions["Ball"].abs_diff_eq(Vec3::new(0.0, 40.0, 0.0), 1e-3),
+            "ball={:?}",
+            positions["Ball"]
+        );
     }
 }
