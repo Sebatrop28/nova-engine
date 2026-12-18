@@ -29,6 +29,26 @@ pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
         body.velocity.y += GRAVITY * DT;
         body.position += body.velocity * DT;
     }
+    if bodies.iter().any(|body| body.is_trigger) {
+        for (i, b) in bodies.iter().enumerate() {
+            for (j, a) in bodies[..i].iter().enumerate() {
+                if !a.is_trigger && !b.is_trigger {
+                    continue;
+                }
+                if let Some((normal, _)) = body_contact(a, b) {
+                    let pair = (j, i);
+                    contacts.insert(
+                        pair,
+                        Contact {
+                            pair,
+                            normal,
+                            is_trigger: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
     for _ in 0..SOLVER_PASSES {
         for i in 1..bodies.len() {
             let (earlier, rest) = bodies.split_at_mut(i);
@@ -49,8 +69,7 @@ pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
 }
 
 fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
-    let delta = b.position - a.position;
-    let (normal, depth) = contact(a.collider?, b.collider?, delta)?;
+    let (normal, depth) = body_contact(a, b)?;
     let is_trigger = a.is_trigger || b.is_trigger;
     if is_trigger || (!a.dynamic && !b.dynamic) {
         return Some((normal, is_trigger));
@@ -68,6 +87,10 @@ fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
         b.velocity += impulse;
     }
     Some((normal, is_trigger))
+}
+
+fn body_contact(a: &Body, b: &Body) -> Option<(Vec2, f32)> {
+    contact(a.collider?, b.collider?, b.position - a.position)
 }
 
 fn contact(a: Collider, b: Collider, delta: Vec2) -> Option<(Vec2, f32)> {
@@ -188,5 +211,29 @@ mod tests {
             [((0, 1), true), ((0, 2), true), ((1, 2), false)]
         );
         assert_eq!(bodies[0], free_body[0]);
+    }
+
+    #[test]
+    fn floor_resolution_does_not_mask_a_trigger_overlap() {
+        let body = |y, size, dynamic, is_trigger| Body {
+            position: Vec2::new(0.0, y),
+            velocity: Vec2::ZERO,
+            dynamic,
+            collider: Some(Collider::Box { size }),
+            is_trigger,
+        };
+        let mut bodies = [
+            body(0.0, [12.0, 2.0], false, false),
+            body(1.3, [2.0, 2.0], true, false),
+            body(0.0, [2.0, 1.5], false, true),
+        ];
+        let events = step(&mut bodies);
+        assert_eq!(bodies[1].position.y, 2.0);
+        assert!(
+            events
+                .iter()
+                .any(|event| event.pair == (1, 2) && event.is_trigger),
+            "{events:?}"
+        );
     }
 }
