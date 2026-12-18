@@ -193,15 +193,20 @@ fn bind_value(
             NodeKind::Add => format!("{} + {}", operand("a"), operand("b")),
             NodeKind::Mul => format!("{} * {}", operand("a"), operand("b")),
             NodeKind::Compare(comparison) => {
-                let operator = match comparison {
-                    Comparison::Equal => "==",
-                    Comparison::NotEqual => "!=",
-                    Comparison::Less => "<",
-                    Comparison::LessOrEqual => "<=",
-                    Comparison::Greater => ">",
-                    Comparison::GreaterOrEqual => ">=",
+                let (operator, negate) = match comparison {
+                    Comparison::Equal => ("==", false),
+                    Comparison::NotEqual => ("==", true),
+                    Comparison::Less => ("<", false),
+                    Comparison::LessOrEqual => (">", true),
+                    Comparison::Greater => (">", false),
+                    Comparison::GreaterOrEqual => ("<", true),
                 };
-                format!("{} {operator} {}", operand("a"), operand("b"))
+                let expression = format!("{} {operator} {}", operand("a"), operand("b"));
+                if negate {
+                    format!("!({expression})")
+                } else {
+                    expression
+                }
             }
             _ => continue,
         };

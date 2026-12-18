@@ -216,6 +216,47 @@ fn compiles_hand_authored_v1_ron_and_preserves_float_literals() {
 }
 
 #[test]
+fn compare_operators_are_complementary_at_the_rhai_float_tolerance_boundary() {
+    use NodeKind::*;
+    for (comparison, a, b, expected) in [
+        (Comparison::Greater, 1.0, 1.0 - f64::EPSILON, false),
+        (Comparison::LessOrEqual, 1.0, 1.0 - f64::EPSILON, true),
+        (Comparison::Less, 1.0 - f64::EPSILON, 1.0, false),
+        (Comparison::GreaterOrEqual, 1.0 - f64::EPSILON, 1.0, true),
+        (Comparison::Equal, 1.0, 1.0 - f64::EPSILON, true),
+        (Comparison::NotEqual, 1.0, 1.0 - f64::EPSILON, false),
+    ] {
+        let program = graph(
+            vec![
+                (1, OnStart),
+                (2, Number(a)),
+                (3, Number(b)),
+                (4, Compare(comparison)),
+                (5, Branch),
+                (
+                    6,
+                    Log {
+                        message: "true".into(),
+                    },
+                ),
+            ],
+            &[
+                (1, "out", 5, "in"),
+                (2, "value", 4, "a"),
+                (3, "value", 4, "b"),
+                (4, "value", 5, "condition"),
+                (5, "true", 6, "in"),
+            ],
+        );
+        let source = program.compile_rhai().unwrap();
+        let mut script =
+            ScriptInstance::from_source("compare", &source, Transform2d::default()).unwrap();
+        script.on_start().unwrap();
+        assert_eq!(!script.drain_logs().is_empty(), expected, "{comparison:?}");
+    }
+}
+
+#[test]
 fn validates_ports_types_and_connection_cardinality() {
     use NodeKind::*;
     let make = |edges: &[(NodeId, &str, NodeId, &str)]| {
