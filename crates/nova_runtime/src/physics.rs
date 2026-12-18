@@ -98,7 +98,14 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
         position += correction;
         target += correction;
     }
-    for axis in [0, 1] {
+    let mut axes = [0, 1];
+    if let Some((axis, hit)) = first_diagonal_face(map, collider, position, target) {
+        position[axis] = hit.coordinate;
+        target[axis] = hit.coordinate;
+        body.velocity = clip_axis_velocity(body.velocity, axis, hit.normal[axis]);
+        axes = [1 - axis, axis];
+    }
+    for axis in axes {
         let Some(hit) = clip_tile_axis(map, collider, position, axis, target[axis]) else {
             position[axis] = target[axis];
             continue;
@@ -228,6 +235,39 @@ fn clip_tile_axis(
     axis: usize,
     target: f64,
 ) -> Option<AxisHit> {
+    let mut end = start;
+    end[axis] = target;
+    tile_axis_hit(map, collider, start, end, axis, false).map(|(_, hit)| hit)
+}
+
+fn first_diagonal_face(
+    map: &Tilemap,
+    collider: Collider,
+    start: DVec2,
+    end: DVec2,
+) -> Option<(usize, AxisHit)> {
+    if start.x == end.x || start.y == end.y {
+        return None;
+    }
+    let x = tile_axis_hit(map, collider, start, end, 0, true);
+    let y = tile_axis_hit(map, collider, start, end, 1, true);
+    match (x, y) {
+        (Some((tx, hit)), Some((ty, _))) if tx < ty => Some((0, hit)),
+        (_, Some((_, hit))) => Some((1, hit)),
+        (Some((_, hit)), None) => Some((0, hit)),
+        (None, None) => None,
+    }
+}
+
+fn tile_axis_hit(
+    map: &Tilemap,
+    collider: Collider,
+    start: DVec2,
+    end: DVec2,
+    axis: usize,
+    diagonal: bool,
+) -> Option<(f64, AxisHit)> {
+    let target = end[axis];
     let direction = (target - start[axis]).signum();
     if target == start[axis] {
         return None;
@@ -235,8 +275,6 @@ fn clip_tile_axis(
     let cross = 1 - axis;
     let tile = DVec2::new(f64::from(map.tile_size[0]), f64::from(map.tile_size[1]));
     let half = tile_half_extents(collider);
-    let mut end = start;
-    end[axis] = target;
     let grid = DVec2::new(1.0, -1.0);
     let (a, b) = (start * grid, end * grid);
     let padding = half + DVec2::splat(TILE_SKIN);
@@ -264,19 +302,31 @@ fn clip_tile_axis(
             let top_left = DVec2::new(f64::from(x) * tile.x, -f64::from(y) * tile.y);
             let center = top_left + tile * grid * 0.5;
             let edge = center[axis] - direction * tile[axis] * 0.5;
-            let offset = start[cross] - center[cross];
+            let face_time = (edge - direction * half[axis] - start[axis]) / (target - start[axis]);
+            let offset = if diagonal {
+                if !(0.0..1.0).contains(&face_time) {
+                    continue;
+                }
+                start[cross] + (end[cross] - start[cross]) * face_time - center[cross]
+            } else {
+                start[cross] - center[cross]
+            };
             let gap = (offset.abs() - tile[cross] * 0.5).max(0.0);
             let skin = TILE_SKIN.max(start[cross].abs() * f64::from(f32::EPSILON));
             let (extent, mut normal) = match collider {
                 Collider::Box { .. } => {
-                    if offset.abs() + skin >= tile[cross] * 0.5 + half[cross] {
+                    let limit = tile[cross] * 0.5 + half[cross];
+                    let enters_corner = diagonal
+                        && (offset.abs() - limit).abs() <= f64::EPSILON
+                        && offset * (end[cross] - start[cross]) < 0.0;
+                    if offset.abs() + skin >= limit && !enters_corner {
                         continue;
                     }
                     (half[axis], DVec2::ZERO)
                 }
                 Collider::Circle { .. } => {
                     let radius = half[axis];
-                    if gap + skin >= radius {
+                    if gap + skin >= radius || (diagonal && gap > 0.0) {
                         continue;
                     }
                     let extent = (radius * radius - gap * gap).sqrt();
@@ -315,11 +365,10 @@ fn clip_tile_axis(
                     coordinate
                 };
             let coordinate = f64::from(coordinate);
-            if first
-                .as_ref()
-                .is_none_or(|hit: &AxisHit| direction * (coordinate - hit.coordinate) < 0.0)
-            {
-                first = Some(AxisHit { coordinate, normal });
+            if first.as_ref().is_none_or(|(_, hit): &(f64, AxisHit)| {
+                direction * (coordinate - hit.coordinate) < 0.0
+            }) {
+                first = Some((face_time, AxisHit { coordinate, normal }));
             }
         }
     }
@@ -816,6 +865,26 @@ mod tests {
         body.position = Vec2::new(0.0, 1.0);
         resolve_tiles(&mut body, &map, Vec2::new(-2.0, 1.0));
         assert_eq!(body.position, Vec2::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn diagonal_tick_cannot_enter_a_blocked_west_face_from_above() {
+        let directional = directional_tile(TilePassability {
+            west: false,
+            ..TilePassability::default()
+        });
+        let solid = solid_floor(16, 0);
+        for map in [&directional, &solid] {
+            for speed in [160.0, 1200.0] {
+                let start = Vec2::new(-1.8, 1.2);
+                let mut body = walking_body(Collider::Box { size: [2.0; 2] }, start);
+                body.velocity = Vec2::new(speed, -speed);
+                body.position += body.velocity * DT;
+                let target_y = body.position.y;
+                resolve_tiles(&mut body, map, start);
+                assert_eq!(body.position, Vec2::new(-1.0, target_y), "speed: {speed}");
+            }
+        }
     }
 
     #[test]
