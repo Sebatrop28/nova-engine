@@ -6,6 +6,11 @@
   and reopening `.vscript.ron` drafts, live validation, Rhai preview, and
   export to a `.rhai` file for the Script component.
 
+- Add trigger colliders, Rhai `on_collision(other_name)` and
+  `on_trigger(other_name)` hooks, optional Health/Damage components, and Rhai
+  self-health and damage APIs. Add the Combat Lab and `--headless --ticks N`
+  for running a fixed number of simulation ticks without a window.
+
 - Add `nova_export --target wasm` and `export_wasm` to generate a validated,
   standalone web build project, and a browser entry point in `nova_runtime`
   for `wasm32-unknown-unknown`.

@@ -135,6 +135,40 @@ collider: Some(Circle(radius: 24.0))
 
 An entity with a `collider` and no `rigid_body` acts as a static collider (see the platforms in `assets/scenes/physics.ron`).
 
+Set `is_trigger: true` on the entity to detect overlaps without separating
+the colliders or applying collision impulses. The flag defaults to `false`
+and has no effect without a collider.
+
+```ron
+collider: Some(Box(size: (20.0, 40.0))),
+is_trigger: true,
+damage: Some((amount: 3.0)),
+```
+
+`is_trigger` sits beside `collider` so the editor can continue using the
+existing `Collider` shape enum unchanged. It could move into `Collider`
+later with a coordinated editor and scene-format migration.
+
+### Health and Damage (`health`, `damage`)
+
+```ron
+health: Some((current: 10.0, max: 10.0, invulnerable_secs: 0.25)),
+damage: Some((amount: 3.0, knockback: 40.0)),
+```
+
+Both components are optional in v1 and v2 scenes. `max` must be positive,
+`current` must be between zero and `max`, and all values must be finite.
+`invulnerable_secs`, `amount`, and `knockback` must be nonnegative.
+Omitting the cooldown or knockback sets it to zero.
+
+A `damage` collider hits overlapping `health` entities, including through
+triggers. An accepted hit reduces health to no less than zero and starts the
+target's invulnerability. While contact continues, damage can apply again
+after the cooldown expires. `knockback` is a speed change away from the
+attacker for dynamic targets. Zero health does not remove the entity.
+See [Scripting and Input](SCRIPTING_AND_INPUT.md#combat) for the callbacks and
+health API, and `assets/scenes/combat.ron` for a runnable example.
+
 ### SpriteAnimation (`sprite_animation`)
 
 Defines frame regions on a sprite sheet and named playback clips. Requires a textured `sprite` (`asset_id` or `asset_path`) on the same entity; advances deterministically on `FixedUpdate`.

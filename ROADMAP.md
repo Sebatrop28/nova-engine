@@ -8,7 +8,7 @@ platforms are Linux, Windows, Android, and WebAssembly where feasible.
 | --- | --- | --- |
 | P0 | Working desktop editor | A Linux desktop editor opens with a menu, hierarchy, inspector, console, and viewport; the workspace builds, lints, and tests in CI. |
 | P1 | Scene management and asset importing | Create, open, edit, and save versioned scenes; import a 2D asset and show its reference in a scene. Imported PNGs now render by stable ID in the runtime; editor authoring remains open. |
-| P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, and sprite animation. |
+| P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, combat, and sprite animation. |
 | P3 | Scripting and visual programming | Scene entities run Rhai scripts through the bounded host API. Versioned visual graphs compile to Rhai and execute through that same API; visual graph authoring and direct scene integration remain open. |
 | P4 | Independent game runtime | Load and play the sample project in the standalone runtime without editor dependencies. |
 | P5 | Desktop, Android, and web exports | The Linux and Windows CLI bundles a native runtime and verifies it headlessly. Android generates a standalone Gradle/`cargo-ndk` project; APK and device verification remain open. Web generates a standalone build for a browser with WebGL2; see the test report for coverage and open platform checks. |
@@ -18,7 +18,9 @@ See [Project Status](PROJECT_STATUS.md) for what exists and
 [Task Board](TASK_BOARD.md) for independently startable work.
 
 The [Physics Lab](assets/scenes/physics.ron) covers the P2 collision
-foundation, the [animated scene](assets/scenes/animated.ron) demonstrates
-sprite clip playback, and the [audio scene](assets/scenes/audio.ron)
-demonstrates autoplay of an imported WAV. Player input and an example
-combining the systems are still open.
+foundation, and the [Combat Lab](assets/scenes/combat.ron) demonstrates
+contact hooks, triggers, health, and damage cooldowns. The
+[animated scene](assets/scenes/animated.ron) demonstrates sprite clip
+playback, the [playable scene](assets/scenes/playable.ron) demonstrates
+player input, and the [audio scene](assets/scenes/audio.ron) demonstrates
+autoplay of an imported WAV. An example combining the systems is still open.

@@ -71,10 +71,11 @@ Every scripted entity runs in its own isolated `ScriptInstance` with strict reso
 1. **Load & top-level initialization**: When the scene spawns, `nova_runtime` compiles each `.rhai` file and executes its top-level statements once. Top-level `let` variables persist in the script's scope across frames; top-level `const` bindings are exposed inside functions via the `global::` module (for example, `global::SPEED`).
 2. **`fn on_start()`** *(optional, 0 parameters)*: Called once during Bevy `Startup` right after the scene spawns.
 3. **`fn on_update(dt)`** *(optional, 1 parameter)*: Called every `Update` frame with `dt` as the elapsed frame time in seconds (`f64`), alongside a read-only snapshot of the current frame's input actions.
+4. **`fn on_collision(other_name)` / `fn on_trigger(other_name)`** *(optional, 1 parameter each)*: Called for both entities on the first fixed tick of a contact, with the other entity's scene name as a string. If either collider is a trigger, only `on_trigger` runs; otherwise only `on_collision` runs. The callback can fire again after a tick with no contact. Contact damage for the tick is applied before either callback.
 
 ### Error Isolation
 
-Script errors never panic `nova_runtime`. If a script fails during load, `on_start`, or `on_update` (including syntax errors, operation limit exhaustion, or setting a non-finite `NaN`/`inf` transform value), the runtime logs a structured error naming the script path, entity ID, entity name, and phase, and marks that entity's script as failed so the rest of the scene continues running.
+Script errors never panic `nova_runtime`. If a script fails during load or a lifecycle hook (including syntax errors, operation limit exhaustion, or setting a non-finite `NaN`/`inf` transform value), the runtime logs a structured error naming the script path, entity ID, entity name, and phase, and marks that entity's script as failed so the rest of the scene continues running.
 
 ## Host API Reference
 
@@ -90,6 +91,18 @@ All host functions operate on the script's own entity.
 | `set_rotation(radians)` | `radians: f64` | Sets the entity's local Z rotation in radians. |
 | `get_scale()` | `Array` `[sx, sy]` (`f64`) | Returns the entity's local X/Y scale. |
 | `set_scale(x, y)` | `x: f64, y: f64` | Sets the entity's local X/Y scale. |
+
+### Combat
+
+| Function | Signature / Return | Description |
+| --- | --- | --- |
+| `get_health()` | `f64` | Current health, or `0.0` without a Health component. |
+| `get_max_health()` | `f64` | Maximum health, or `0.0` without a Health component. |
+| `apply_damage(amount)` | Accepts an integer or float; returns `bool` | Damages this entity, not the entity named by the callback. Returns `true` only if health decreased. Nonpositive or nonfinite amounts, invulnerability, missing health, and zero remaining health prevent damage. Accepted damage starts the same cooldown as contact damage but imparts no knockback. |
+
+Run `cargo run --locked -p nova_runtime -- --headless --ticks 4 assets/scenes/combat.ron`
+to see `combat.rhai` log the hazard trigger, floor collision, and health
+falling from 10 to 7.
 
 ### Logging
 

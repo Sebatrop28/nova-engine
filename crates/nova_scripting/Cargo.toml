@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+nova_core.workspace = true
 rhai = { workspace = true, features = ["no_closure", "no_object"] }
 ron.workspace = true
 serde.workspace = true

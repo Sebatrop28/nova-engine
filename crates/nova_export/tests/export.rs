@@ -127,6 +127,10 @@ fn cli_generates_a_relocatable_web_project_without_a_toolchain() {
     assert!(!read("build/Cargo.toml").contains("nova_editor"));
     assert!(moved.join("build/Cargo.lock").is_file());
     assert!(moved.join("build/crates/nova_runtime/src/web.rs").is_file());
+    assert_eq!(
+        read("build/crates/nova_core/src/combat.rs"),
+        include_str!("../../nova_core/src/combat.rs")
+    );
     let content = read("build/crates/nova_runtime/src/web_content.rs");
     assert!(content.contains(ENTRY));
     assert!(content.contains("scenes/Relay Area/scripts/relay.rhai"));
@@ -280,6 +284,10 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     assert!(read("crates/nova_runtime/Cargo.toml").contains("crate-type = [\"cdylib\"]"));
     assert!(read("crates/nova_runtime/src/android.rs").contains("#[bevy_main]"));
     assert!(read("crates/nova_runtime/src/audio.rs").contains("struct AudioAssets"));
+    assert_eq!(
+        read("crates/nova_core/src/combat.rs"),
+        include_str!("../../nova_core/src/combat.rs")
+    );
     assert_eq!(
         read("crates/nova_scripting/src/visual.rs"),
         include_str!("../../nova_scripting/src/visual.rs")

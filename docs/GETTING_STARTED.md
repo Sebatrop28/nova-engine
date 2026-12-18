@@ -42,12 +42,13 @@ On startup, `nova_editor` opens `assets/scenes/sample.ron` (*Orbital Relay*) if 
 Run `nova_runtime` directly on any scene file:
 
 ```sh
-cargo run --locked -p nova_runtime -- [--headless] [--assets DIR] [--input-map FILE] [scene.ron]
+cargo run --locked -p nova_runtime -- [--headless [--ticks N]] [--assets DIR] [--input-map FILE] [scene.ron]
 ```
 
 | Flag / Argument | Description |
 | --- | --- |
 | `--headless` | Runs one update tick with `MinimalPlugins` (no window, GPU, or audio device). Useful for CI and export checks. |
+| `--ticks N` | With `--headless`, enable logs and run N fixed simulation ticks after the initial update. For example, pass `--headless --ticks 4 assets/scenes/combat.ron` to observe the Combat Lab's collision and trigger scripts. |
 | `--assets DIR` | Directory containing imported assets and `.meta.ron` sidecars. Defaults to `assets` when no scene argument is passed, or to the scene's parent directory when a scene path is given. |
 | `--input-map FILE` | Path to a RON `InputMap` file that replaces the default keyboard action bindings. See [Scripting and Input](SCRIPTING_AND_INPUT.md). |
 | `[scene.ron]` | Path to a v1 or v2 RON scene file. Omit to run the bundled *Orbital Relay* sample. |

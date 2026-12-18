@@ -10,7 +10,7 @@ nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
 nova_export    -> nova_core, nova_assets, Serde, RON
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
-nova_scripting -> Rhai, Serde, RON
+nova_scripting -> nova_core, Rhai, Serde, RON
 ```
 
 ## Boundaries
@@ -110,9 +110,11 @@ Relative asset paths follow the scene after Save As; assets are not copied.
 ## Script host contract
 
 - Create one `ScriptInstance` per entity from a host-selected UTF-8
-  `.rhai` file or named source string, passing its parent-local 2D transform.
+  `.rhai` file or named source string, passing its parent-local 2D transform
+  and optional health state.
   Top-level statements run once on load. The host calls `on_start()` at
-  startup and `on_update(dt)` each tick (`dt` is a float in seconds).
+  startup, `on_update(dt)` each update (`dt` is a float in seconds), and
+  `on_collision(other_name)` or `on_trigger(other_name)` on contact entry.
   Missing hooks are no-ops. Each instance keeps its own scope across calls;
   hooks can read initialized top-level constants with `global::NAME`.
 - Scripts read position and scale as two-element float arrays with
@@ -151,8 +153,8 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   `ScriptInstance` with its initial local 2D transform, runs `on_start()` after
   spawning entities, and runs `on_update(dt)` each `Update` tick with frame
   delta time in seconds. Script logs are forwarded to Bevy logging. Any load,
-  start, update, or non-finite transform error is logged cleanly and disables
-  only the failing script without panicking or halting other entities.
+  start, update, contact-hook, or non-finite transform error is logged cleanly
+  and disables only the failing script without panicking or halting other entities.
 - Run `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` to
   see the [Scripted Orbit sample](assets/scenes/scripted.ron) driven by
   [scripted.rhai](assets/scenes/scripted.rhai).
@@ -250,7 +252,8 @@ node kinds, and directional connections between named ports:
   the runtime adds a default 2D camera. There is no authored draw order yet.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
-  asset decoding, audio output, or a window.
+  asset decoding, audio output, or a window. Add `--ticks N` to enable logs
+  and run exactly N additional 120 Hz fixed steps with a manual clock.
 
 ## Input actions
 
@@ -463,6 +466,13 @@ simulation; the core scene format only stores the initial authored data.
   `Some(Dynamic(velocity: (vx, vy)))`; omitting velocity starts the body
   at rest. A collider alone is static, while a dynamic body without a
   collider falls freely and does not interact with other bodies.
+- `SceneEntity::is_trigger` is a default-false flag serialized alongside
+  `collider`. This keeps the `Collider` enum API compatible with the editor's
+  constructors and exhaustive shape matches. The flag could move into
+  `Collider` later with a coordinated editor and scene-format migration.
+  It has no effect without a collider. If either collider is a trigger,
+  the solver detects overlaps but neither separates the pair nor applies a
+  collision impulse.
 - Colliders are centered at the entity's world position. Use
   `Some(Box(size: (width, height)))` for an axis-aligned box or
   `Some(Circle(radius: r))` for a circle. Dimensions are positive world
@@ -480,3 +490,31 @@ simulation; the core scene format only stores the initial authored data.
 - Run `cargo run --locked -p nova_runtime -- assets/scenes/physics.ron`
   to see bodies fall onto platforms and land on each other in the
   [Physics Lab](assets/scenes/physics.ron).
+
+## Contact events and combat
+
+- Each fixed tick records the first overlap and normal found for each pair
+  across the solver passes, including static-static pairs. It also checks
+  trigger overlaps before the first pass so separation cannot mask them.
+  Triggers still overlapping after separation use the final contact normal
+  for knockback; otherwise they keep the normal from their first overlap.
+  The runtime processes pairs in ascending body-index order (bodies are
+  attached in breadth-first scene hierarchy order, preserving sibling order). Both scripts
+  receive the other entity's scene name, lower body index first. Callbacks
+  fire once on entry and re-arm after a tick without contact; no exit hook
+  is emitted.
+- Optional scene `health` (`current`, `max`, `invulnerable_secs`) and
+  `damage` (`amount`, `knockback`) default to absent, including in v1
+  scenes. Runtime health is initialized from the scene and is not written
+  back to RON. Damage is attempted in both directions on each tick of either
+  solid or trigger contact; health and damage can coexist. The first accepted
+  hit starts the target's invulnerability (seconds rounded up to fixed ticks)
+  and floors health at zero. Zero health does not despawn or disable the body.
+- Accepted contact hits add a velocity change of magnitude `knockback` along
+  the contact normal away from the attacker, only for dynamic targets.
+  The runtime resolves all contact damage before dispatching the callbacks.
+  Scripts read their own current/max health and apply self-damage through the
+  same cooldown rules, without knockback.
+- Run the [Combat Lab](assets/scenes/combat.ron) with
+  `cargo run --locked -p nova_runtime -- --headless --ticks 4 assets/scenes/combat.ron`
+  to see both hooks and a health reduction without a window.
