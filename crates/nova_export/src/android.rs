@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 
 mod runtime;
 
-const MIN_ANDROID_SDK: u32 = 21;
+const MIN_ANDROID_SDK: u32 = 24;
 const MAX_VERSION_CODE: u32 = 2_100_000_000;
 
 /// Android settings supplied separately from the platform-independent project manifest.
@@ -254,7 +254,7 @@ mod tests {
             ),
             (
                 AndroidExportConfig {
-                    min_sdk: 20,
+                    min_sdk: 23,
                     ..config.clone()
                 },
                 "min_sdk",

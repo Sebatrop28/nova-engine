@@ -3,6 +3,6 @@
     app_name: "Orbital & <Relay> \"Deluxe\"",
     version_code: 42,
     version_name: "1.2's \\ beta",
-    min_sdk: 23,
+    min_sdk: 24,
     target_sdk: 35,
 )

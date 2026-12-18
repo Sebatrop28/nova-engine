@@ -280,7 +280,7 @@ scene/asset validation without needing a prebuilt runtime. Its separate
     app_name: "Orbital Relay",
     version_code: 1,
     version_name: "1.0",
-    min_sdk: 23,
+    min_sdk: 24,
     target_sdk: 35,
 )
 ```
@@ -292,7 +292,7 @@ cargo run --locked -p nova_export -- --target android my-game/project.ron my-gam
 The Android application ID requires at least two ASCII segments that start
 with letters and otherwise use letters, digits, or underscores. The version
 code must be in 1–2,100,000,000, names must be non-blank, and
-`21 <= min_sdk <= target_sdk`. Referenced scripts must be readable UTF-8,
+`24 <= min_sdk <= target_sdk` so the runtime can use Vulkan. Referenced scripts must be readable UTF-8,
 legacy texture paths must use forward slashes, and paths must match file
 name case. Export does not run scripts.
 The equivalent Rust API is `nova_export::export_android` with an

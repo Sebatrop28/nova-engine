@@ -121,11 +121,11 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     for expected in [
         "applicationId = 'io.nova.orbital_relay'",
         "compileSdk = 35",
-        "minSdk = 23",
+        "minSdk = 24",
         "targetSdk = 35",
         "versionCode = 42",
         r"versionName = '1.2\'s \\ beta'",
-        "'cargo', 'ndk', '--platform', '23', '-t', 'arm64-v8a', '-t', 'x86_64'",
+        "'cargo', 'ndk', '--platform', '24', '-t', 'arm64-v8a', '-t', 'x86_64'",
     ] {
         assert!(gradle.contains(expected), "{gradle}");
     }
