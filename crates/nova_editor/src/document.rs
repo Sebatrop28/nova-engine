@@ -96,9 +96,18 @@ impl Document {
     }
 
     pub(crate) fn asset_root(&self) -> PathBuf {
-        let dir = self.scene_dir();
-        if let Some(root) = self.project_root() {
+        self.asset_root_at(self.scene_dir())
+    }
+
+    fn asset_root_at(&self, dir: PathBuf) -> PathBuf {
+        if let Some(root) = find_project_root(&dir) {
             return root.join("assets");
+        }
+        if self.path.is_none() {
+            let assets = dir.join("assets");
+            if assets.is_dir() {
+                return assets;
+            }
         }
         match dir.parent() {
             Some(parent) if dir.ends_with("scenes") && parent.ends_with("assets") => {
@@ -317,6 +326,15 @@ mod tests {
     use nova_core::{
         Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip, SpriteFrames,
     };
+
+    #[test]
+    fn a_new_scene_uses_the_working_directories_assets_folder() {
+        let checkout = tempfile::tempdir().unwrap();
+        let assets = checkout.path().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let doc = Document::new(Scene::new("New"), None);
+        assert_eq!(doc.asset_root_at(checkout.path().into()), assets);
+    }
 
     #[test]
     fn a_sibling_assets_directory_only_takes_precedence_in_a_project() {
