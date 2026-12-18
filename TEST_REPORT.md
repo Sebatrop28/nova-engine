@@ -1,6 +1,6 @@
 # NOVA test report
 
-Local bootstrap verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Local workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. The hosted Linux workflow runs on pull requests; consult the
 pull request checks for its result.
 
@@ -9,7 +9,7 @@ pull request checks for its result.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 5 passed, 0 failed: RON round-trip and invalid input, headless runtime update, and Rhai execution and operation limit. |
+| `cargo test --workspace --locked` | 21 passed, 0 failed, including 16 `nova_assets` tests for PNG/audio headers, sidecar validation, stable IDs across re-import and moves, duplicate IDs, and path rejection. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 without a display. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
