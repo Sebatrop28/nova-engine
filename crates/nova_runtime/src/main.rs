@@ -4,12 +4,13 @@ use nova_core::Project;
 #[derive(Resource)]
 struct GameProject(Project);
 
-fn main() {
+fn main() -> AppExit {
     let project = Project::new("NOVA Runtime");
     let headless = std::env::args_os().any(|arg| arg == "--headless");
 
     if headless {
         headless_app(project).update();
+        AppExit::Success
     } else {
         let title = project.name.clone();
         runtime_app(project)
@@ -20,7 +21,7 @@ fn main() {
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Camera2d);
             })
-            .run();
+            .run()
     }
 }
 

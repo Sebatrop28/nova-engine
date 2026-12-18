@@ -5,7 +5,7 @@ use nova_core::Project;
 #[derive(Resource)]
 struct OpenProject(Project);
 
-fn main() {
+fn main() -> AppExit {
     App::new()
         .insert_resource(OpenProject(Project::new("Untitled Project")))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -21,7 +21,7 @@ fn main() {
             commands.spawn(Camera2d);
         })
         .add_systems(EguiPrimaryContextPass, editor_ui)
-        .run();
+        .run()
 }
 
 fn editor_ui(
