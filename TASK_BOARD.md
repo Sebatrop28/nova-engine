@@ -14,7 +14,6 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | PLAY-02 | Gameplay | P2 | Implemented: optional 2D rigid bodies and colliders in scene v2 with v1 migration, fixed-step runtime simulation, and a Physics Lab sample demonstrating body and platform collisions. |
 | PLAY-03 | Gameplay | P2 | Implemented: trigger colliders, deterministic Rhai contact callbacks, and optional Health/Damage with fixed-tick invulnerability and knockback. Combat Lab and headless tests exercise both hooks and health reduction. |
 | SCRIPT-01 | Scripting | P3 | Done in `nova_scripting`, `nova_core`, and `nova_runtime`: optional `Script` scene component, runtime `on_start`/`on_update(dt)` execution with 2D transform mutation and non-panicking error reporting, sample `assets/scenes/scripted.ron` + `scripted.rhai`, and round-trip/runtime tests. |
-| SCRIPT-02 | Scripting | P3 | Done in `nova_scripting`: versioned RON node graphs, typed ports and validation, and deterministic Rhai generation tested through `ScriptInstance`. Editor authoring and direct scene integration are separate work. |
 | CORE-02 | Core Engine | P4 | The runtime loads and renders standalone 2D RON scenes, including scripted gameplay with keyboard input. Runtime project loading remains open. |
 | EXPORT-03 | Export | P5 | Build the exported sample APK with an installed SDK/NDK, verify scene/assets/scripts on a device or emulator, and document mobile input and graphics constraints. |
 | EXPORT-05 | Export | P5 | Expand web verification to additional browser and graphics configurations and confirm audible playback under browser autoplay policies. |
@@ -31,6 +30,7 @@ QA-01 is the remaining P0 follow-up on this board.
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
 | EDITOR-03 | Editor | P1 | Docked PNG/audio Asset Browser with import, refresh and undoable Sprite assignment; undoable Script and SpriteAnimation Inspector edits; native desktop export from the File menu with background execution and Console results. |
 | EDITOR-04 | Editor | P1 | Drag the selected entity with optional grid snapping and one Undo/Redo step; author AudioSource and assign imported clips with undo; generate an Android project from the current saved scene on the export worker. |
+| SCRIPT-02 | Scripting | P3 | Versioned RON node graphs with typed ports and deterministic Rhai generation; the Visual Script dock tab supports undoable editing, validation, preview, and Rhai export for the existing Script component. |
 | PLAY-03 | Gameplay | P2 | Optional `AudioSource` components with imported audio IDs, volume, looping, and autoplay; includes a WAV chime scene and headless runtime coverage. |
 | EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |
 | EXPORT-02 | Export | P5 | Android CLI and library target with config and content validation, standalone Gradle/native runtime project generation, and SDK-free workspace tests. |
