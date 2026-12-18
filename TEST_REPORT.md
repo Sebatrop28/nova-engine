@@ -254,6 +254,38 @@ validation error in the Console and left the editor open.
 
 ![Linux editor showing imported PNG and audio IDs, Script and SpriteAnimation fields, and desktop export results](docs/evidence/linux-editor-assets-inspector-export.png)
 
+## Viewport drag, AudioSource authoring, and editor Android export
+
+Editor tests drive a snapped pointer drag on a child under a scaled parent:
+the scene remains unchanged while the pointer is held, release creates one
+undoable move, and Redo restores the final coordinates. Document tests
+cover AudioSource add, field edits, clip assignment, removal, and invalid
+volume rejection. Inspector tests verify that even an invalid unapplied clip
+edit activates the pending-edit guard. Export tests check Android CLI arguments
+and rejection of unsaved or dirty scenes. APK assembly and device startup are
+outside these checks.
+
+Local verification on Ubuntu 22.04.5 with Rust 1.100.0:
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 144 passed, 0 failed. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Headless runtime and editor open/close both exited 0. |
+
+On Linux/X11, dragged the Chime entity from (0, 0) to (160, 96) with
+snapping and used Edit → Undo/Redo to restore both positions. Pending
+Inspector edits disabled Assign to AudioSource; after Apply, assigning a
+second WAV changed the clip ID and preserved Looping. After saving, the
+Android exporter used the open audio scene instead of the project's default
+entry and left the original manifest unchanged. Repeating the export to the
+same directory reported an error in the Console without closing the editor.
+Hosted Linux/Windows results are tracked on the pull request.
+
+![Linux editor showing the snapped move handle, assigned audio clip, and Android export success](docs/evidence/linux-editor-gizmo-audio-android.png)
+
 ## 2D physics
 
 Rechecked on Ubuntu 22.04.5 with Rust 1.100.0. The PR workflow runs the

@@ -169,6 +169,7 @@ impl Document {
         *next.collider_mut(id).unwrap() = entity.collider;
         *next.script_mut(id).unwrap() = entity.script;
         *next.sprite_animation_mut(id).unwrap() = entity.sprite_animation;
+        *next.audio_source_mut(id).unwrap() = entity.audio_source;
         // Use the same component validation as opening the document.
         Scene::from_ron(&next.to_ron()?)?;
         self.commit(next);
@@ -180,6 +181,30 @@ impl Document {
         let sprite = entity.sprite.as_mut().ok_or("Add a Sprite first.")?;
         sprite.asset_id = Some(asset);
         self.edit(entity).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn assign_audio_asset(&mut self, asset: AssetId) -> Result<(), String> {
+        let mut entity = self.selected().cloned().ok_or("Select an entity first.")?;
+        let source = entity
+            .audio_source
+            .as_mut()
+            .ok_or("Add an AudioSource first.")?;
+        source.asset_id = asset;
+        self.edit(entity).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn move_entity(
+        &mut self,
+        id: EntityId,
+        translation: [f32; 2],
+    ) -> Result<(), SceneError> {
+        let mut entity = self
+            .scene
+            .entity(id)
+            .cloned()
+            .ok_or(SceneError::UnknownEntity(id))?;
+        entity.transform.translation = translation;
+        self.edit(entity)
     }
 
     pub(crate) fn navigate(&mut self, redo: bool) {
@@ -324,8 +349,84 @@ impl Drop for Playback {
 mod tests {
     use super::*;
     use nova_core::{
-        Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip, SpriteFrames,
+        AudioSource, Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip,
+        SpriteFrames,
     };
+
+    #[test]
+    fn moving_an_entity_undoes_the_entire_move_and_skips_unchanged_positions() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Entity", None).unwrap();
+        scene.transform_mut(id).unwrap().translation = [13.0, -8.0];
+        let mut doc = Document::new(scene.clone(), None);
+        doc.move_entity(id, [13.0, -8.0]).unwrap();
+        assert!(!doc.history.can_undo());
+        doc.move_entity(id, [-32.0, 64.0]).unwrap();
+        let moved = doc.scene().clone();
+        assert_eq!(
+            moved.entity(id).unwrap().transform.translation,
+            [-32.0, 64.0]
+        );
+        doc.navigate(false);
+        assert_eq!(doc.scene(), &scene);
+        assert!(!doc.history.can_undo());
+        doc.navigate(true);
+        assert_eq!(doc.scene(), &moved);
+    }
+
+    #[test]
+    fn audio_source_add_edit_assignment_and_removal_are_undoable() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Speaker", None).unwrap();
+        let mut doc = Document::new(scene.clone(), None);
+        let assigned = AssetId::new("imported-chime").unwrap();
+        assert!(doc.assign_audio_asset(assigned.clone()).is_err());
+        doc.selection = Some(id);
+        assert!(doc.assign_audio_asset(assigned.clone()).is_err());
+        assert!(!doc.history.can_undo());
+
+        let mut entity = doc.selected().unwrap().clone();
+        entity.audio_source = Some(AudioSource {
+            asset_id: AssetId::new("first-chime").unwrap(),
+            volume: 1.0,
+            looping: false,
+            autoplay: true,
+        });
+        doc.edit(entity.clone()).unwrap();
+        let added = doc.scene().clone();
+        let audio = entity.audio_source.as_mut().unwrap();
+        audio.asset_id = AssetId::new("second-chime").unwrap();
+        audio.volume = 0.25;
+        audio.looping = true;
+        audio.autoplay = false;
+        doc.edit(entity.clone()).unwrap();
+        let edited = doc.scene().clone();
+        entity.audio_source.as_mut().unwrap().volume = 2.0;
+        assert!(doc.edit(entity).is_err());
+
+        doc.assign_audio_asset(assigned.clone()).unwrap();
+        let assigned_scene = doc.scene().clone();
+        let mut expected = edited.entity(id).unwrap().audio_source.clone().unwrap();
+        expected.asset_id = assigned;
+        assert_eq!(
+            doc.selected().unwrap().audio_source.as_ref(),
+            Some(&expected)
+        );
+        let mut entity = doc.selected().unwrap().clone();
+        entity.audio_source = None;
+        doc.edit(entity).unwrap();
+        assert_eq!(doc.scene(), &scene);
+
+        for previous in [&assigned_scene, &edited, &added, &scene] {
+            doc.navigate(false);
+            assert_eq!(doc.scene(), previous);
+        }
+        assert!(!doc.history.can_undo());
+        for next in [&added, &edited, &assigned_scene, &scene] {
+            doc.navigate(true);
+            assert_eq!(doc.scene(), next);
+        }
+    }
 
     #[test]
     fn a_new_scene_uses_the_working_directories_assets_folder() {
