@@ -264,10 +264,9 @@ fn is_scene(path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.ends_with(".ron")
-                    && !lower.ends_with(".meta.ron")
-                    && !lower.ends_with(".vscript.ron")
+                name.ends_with(".ron")
+                    && !name.ends_with(".meta.ron")
+                    && !name.to_ascii_lowercase().ends_with(".vscript.ron")
             })
 }
 
