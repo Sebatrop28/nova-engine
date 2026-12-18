@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
 use nova_core::{Camera2D, Collider, RigidBody, SceneEntity, Sprite};
@@ -40,6 +43,15 @@ impl Draft {
                 .map_err(|error| error.to_string())?;
             sprite.asset_path =
                 (!self.asset_path.trim().is_empty()).then(|| self.asset_path.trim().to_owned());
+            if let Some(path) = sprite
+                .asset_path
+                .as_deref()
+                .filter(|_| sprite.asset_id.is_none())
+            {
+                if AssetPath::from_path(Path::new(path)).is_unapproved() {
+                    return Err(format!("Legacy sprite path {path:?} must be relative to and stay inside the scene directory."));
+                }
+            }
         }
         Ok(entity)
     }
@@ -148,15 +160,21 @@ impl Inspector {
             }
         }
 
-        let edited = draft.with_sprite_references()?;
-        let changed = edited != draft.original;
+        let edited = draft.with_sprite_references();
+        let changed = !edited
+            .as_ref()
+            .is_ok_and(|edited| *edited == draft.original);
+        if let Err(error) = &edited {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         let mut result = Ok(());
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(changed, egui::Button::new("Apply"))
+                .add_enabled(changed && edited.is_ok(), egui::Button::new("Apply"))
                 .clicked()
             {
-                result = doc.edit(edited).map_err(|error| error.to_string());
+                result =
+                    edited.and_then(|edited| doc.edit(edited).map_err(|error| error.to_string()));
                 if result.is_ok() {
                     self.0 = None;
                 }
@@ -203,5 +221,34 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
     let mut enabled = component.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
         *component = enabled.then(default);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_only_active_legacy_paths_outside_the_scene_directory() {
+        let mut scene = nova_core::Scene::new("Test");
+        let id = scene.spawn("Sprite", None).unwrap();
+        let mut draft = Draft::new(scene.entity(id).unwrap());
+        draft.entity.sprite = Some(Sprite {
+            asset_id: None,
+            asset_path: None,
+            color: [1.0; 4],
+            size: [32.0; 2],
+        });
+        draft.asset_path = "sprites/atlas.png".into();
+        assert!(draft.with_sprite_references().is_ok());
+        draft.asset_path = "../atlas.png".into();
+        assert!(draft.with_sprite_references().is_err());
+        draft.asset_path = std::path::absolute("atlas.png")
+            .unwrap()
+            .display()
+            .to_string();
+        assert!(draft.with_sprite_references().is_err());
+        draft.asset_id = "atlas".into();
+        assert!(draft.with_sprite_references().is_ok());
     }
 }
