@@ -22,9 +22,9 @@ use nova_assets::{resolve_legacy_texture_path, AssetRegistry};
 use nova_assets::{AssetId, AssetKind};
 use nova_core::{Damage, EntityId, Health, HealthState, RigidBody, Scene, Transform2D};
 #[cfg(not(target_arch = "wasm32"))]
-use nova_core::{InputKey, InputMap};
+use nova_core::{InputKey, InputMap, Project};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, fs, io::ErrorKind, path::Path};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
@@ -37,6 +37,7 @@ const IMPORTED_SOURCE: &str = "imported";
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Args {
+    project: Option<PathBuf>,
     scene: Option<PathBuf>,
     assets: Option<PathBuf>,
     input_map: Option<PathBuf>,
@@ -65,6 +66,12 @@ impl Args {
                         .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
                         .ok_or("--assets requires a directory")?,
                 ));
+            } else if arg == "--project" && options.project.is_none() {
+                options.project = Some(PathBuf::from(
+                    args.next()
+                        .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--project requires a directory")?,
+                ));
             } else if arg == "--input-map" && options.input_map.is_none() {
                 options.input_map = Some(PathBuf::from(
                     args.next()
@@ -81,7 +88,7 @@ impl Args {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--assets DIR] [--input-map FILE] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--project DIR] [--assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
         }
@@ -94,9 +101,29 @@ impl Args {
         Ok(options)
     }
 
-    fn load_input_map(&self) -> Result<InputMap, String> {
+    fn load_project(&self) -> Result<Option<(PathBuf, Project)>, String> {
+        let root = match &self.project {
+            Some(dir) => absolute_path(dir)?,
+            None => {
+                std::env::current_dir().map_err(|error| format!("working directory: {error}"))?
+            }
+        };
+        let path = root.join("project.ron");
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if self.project.is_none() && error.kind() == ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("project manifest {}: {error}", path.display())),
+        };
+        let project = Project::from_ron(&source)
+            .map_err(|error| format!("project manifest {}: {error}", path.display()))?;
+        Ok(Some((root, project)))
+    }
+
+    fn load_input_map(&self, project_map: Option<InputMap>) -> Result<InputMap, String> {
         let Some(path) = &self.input_map else {
-            return Ok(InputMap::default());
+            return Ok(project_map.unwrap_or_default());
         };
         let source = std::fs::read_to_string(path)
             .map_err(|error| format!("input map {}: {error}", path.display()))?;
@@ -112,31 +139,72 @@ impl Args {
             .map_err(|error| format!("input replay {}: {error}", path.display()))?;
         ron::from_str(&source).map_err(|error| format!("input replay {}: {error}", path.display()))
     }
+}
 
-    fn load_scene(&self) -> Result<Scene, String> {
-        let (scene, source) = match &self.scene {
-            Some(path) => (Scene::load(path), path.display().to_string()),
-            None => (Scene::from_ron(SAMPLE_SCENE), "sample scene".into()),
-        };
-        let scene = scene.map_err(|error| format!("{source}: {error}"))?;
-        let root = self.asset_directory()?;
-        validate_sprite_paths(&scene, |path| {
-            resolve_legacy_texture_path(&root, path).is_ok()
-        })
-        .map_err(|error| format!("{source}: {error}"))?;
-        Ok(scene)
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn absolute_path(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))
+}
 
-    fn asset_directory(&self) -> Result<PathBuf, String> {
-        let Some(path) = &self.scene else {
-            return Ok("assets/scenes".into());
-        };
-        let path =
-            std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        path.parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| format!("scene has no parent directory: {}", path.display()))
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn load_scene(
+    path: Option<&Path>,
+    project: Option<&mut (PathBuf, Project)>,
+) -> Result<(Scene, PathBuf), String> {
+    let (scene, directory, source) = if let Some(path) = path {
+        let path = absolute_path(path)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| format!("scene has no parent directory: {}", path.display()))?;
+        let scene = Scene::load(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        (scene, directory.to_path_buf(), path.display().to_string())
+    } else if let Some((root, project)) = project {
+        let source = root.join("project.ron").display().to_string();
+        if project.scenes.is_empty() {
+            return Err(format!("{source}: no entry_scene or embedded scenes"));
+        }
+        (project.scenes.remove(0), root.clone(), source)
+    } else {
+        let scene =
+            Scene::from_ron(SAMPLE_SCENE).map_err(|error| format!("sample scene: {error}"))?;
+        (scene, PathBuf::from("assets/scenes"), "sample scene".into())
+    };
+    validate_sprite_paths(&scene, |path| {
+        resolve_legacy_texture_path(&directory, path).is_ok()
+    })
+    .map_err(|error| format!("{source}: {error}"))?;
+    Ok((scene, directory))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn asset_root(
+    assets: Option<&Path>,
+    project: Option<&(PathBuf, Project)>,
+    standalone_scene_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let root = if let Some(assets) = assets {
+        assets.to_path_buf()
+    } else if let Some((root, project)) = project {
+        if let Some(asset_root) = &project.asset_root {
+            let path = root.join(asset_root);
+            let metadata = fs::metadata(&path)
+                .map_err(|error| format!("assets directory {}: {error}", path.display()))?;
+            if asset_root.as_os_str().is_empty() || !metadata.is_dir() {
+                return Err(format!(
+                    "assets directory {}: expected a directory",
+                    path.display()
+                ));
+            }
+            path
+        } else {
+            root.join("assets")
+        }
+    } else {
+        standalone_scene_dir
+            .unwrap_or_else(|| Path::new("assets"))
+            .to_path_buf()
+    };
+    absolute_path(&root)
 }
 
 fn validate_sprite_paths(scene: &Scene, is_valid: impl Fn(&str) -> bool) -> Result<(), String> {
@@ -270,17 +338,24 @@ fn main() -> AppExit {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run(args: Args) -> Result<AppExit, String> {
-    let scene = args.load_scene()?;
-    let input_map = input::GameInputMap(args.load_input_map()?);
-    let file_path = args.asset_directory()?;
-    let root = args.assets.as_deref().unwrap_or_else(|| {
-        if args.scene.is_some() {
-            file_path.as_path()
-        } else {
-            Path::new("assets")
-        }
-    });
-    let root = std::path::absolute(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let mut project = args.load_project()?;
+    let entry_path = if args.scene.is_none() {
+        project
+            .as_ref()
+            .and_then(|(root, project)| project.entry_scene.as_ref().map(|path| root.join(path)))
+    } else {
+        None
+    };
+    let scene_path = args.scene.as_deref().or(entry_path.as_deref());
+    let (scene, file_path) = load_scene(scene_path, project.as_mut())?;
+    let root = asset_root(
+        args.assets.as_deref(),
+        project.as_ref(),
+        args.scene.as_ref().map(|_| file_path.as_path()),
+    )?;
+    let input_map = input::GameInputMap(
+        args.load_input_map(project.and_then(|(_, project)| project.input_map))?,
+    );
     let textures = SpriteTextures::resolve(&scene, &root)?;
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
@@ -663,8 +738,8 @@ mod tests {
         let args = Args::parse(["--headless".into(), sample.into()]).unwrap();
         assert!(args.headless);
         assert_eq!(
-            args.load_scene().unwrap(),
-            Args::default().load_scene().unwrap()
+            load_scene(args.scene.as_deref(), None).unwrap().0,
+            load_scene(None, None).unwrap().0
         );
         assert!(Args::parse(["one.ron".into(), "two.ron".into()]).is_err());
     }
