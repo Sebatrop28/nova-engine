@@ -182,13 +182,21 @@ impl VisualScriptEditor {
         std::mem::take(&mut self.drag_focus_requested)
     }
 
+    pub(crate) fn can_undo(&self) -> bool {
+        self.document.history.can_undo()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        self.document.history.can_redo()
+    }
+
     pub(crate) fn edit_menu(&mut self, ui: &mut Ui, locale: Locale) {
         if let Some(redo) = history_menu(ui, &self.document.history, locale) {
             self.navigate(redo);
         }
     }
 
-    fn navigate(&mut self, redo: bool) {
+    pub(crate) fn navigate(&mut self, redo: bool) {
         let changed = if redo {
             self.document.history.redo(&mut self.document.state)
         } else {
