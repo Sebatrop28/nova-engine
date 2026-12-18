@@ -1,5 +1,23 @@
 # NOVA project status
 
+## v0.1.0-alpha (prerelease)
+
+The [first alpha](CHANGELOG.md#v010-alpha--2026-12-18-prerelease) covers the
+desktop editor, standalone 2D runtime, scene and asset pipeline, Rhai and
+visual scripts, and Desktop, Android project, and WebAssembly bundle exports.
+The runtime has no dependency on the editor or egui; editor Play launches it
+as a separate process.
+
+The [Linux workspace audit](TEST_REPORT.md) recorded 192 passing tests.
+CI covers Linux and Windows, including headless runtime smoke checks on
+both and an editor startup/close check under Xvfb on Linux.
+
+**Not yet verified:** Android APK assembly and device or emulator startup,
+real-display or hardware GPU rendering, audible windowed audio playback, and
+running Star Collector's WebAssembly build in a real browser. Android and
+WebAssembly export tests verify project generation, not execution on those
+targets. This is an alpha, not a stable release.
+
 ## Bootstrap scope (P0)
 
 - Six workspace crates: `nova_assets`, `nova_core`, `nova_editor`,

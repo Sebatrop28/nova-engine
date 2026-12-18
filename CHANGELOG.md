@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v0.1.0-alpha — 2026-12-18 (prerelease)
+
+This is the first NOVA alpha, not a stable release. The Linux QA audit
+recorded 192 passing workspace tests; desktop CI covers Linux and Windows.
+The standalone runtime does not depend on the editor or egui, so desktop
+game bundles do not ship the editor.
+
+Not yet verified: Android APK assembly and device or emulator startup,
+rendering on a real display or hardware GPU, audible windowed audio
+playback, and Star Collector's WebAssembly execution in a real browser.
+See the [test report](TEST_REPORT.md) for the scope of the checks.
+
 - Reject link and parent traversal in legacy scene texture references and
   use the same relative path rules in runtime, editor preview, and export.
 - Reconcile release-readiness evidence after PRs #1–#25; see the
