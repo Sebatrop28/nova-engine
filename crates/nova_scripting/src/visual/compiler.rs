@@ -1,4 +1,4 @@
-use super::{Comparison, GraphError, NodeId, NodeKind, ValidatedGraph};
+use super::{Comparison, GraphError, NodeId, NodeKind, NodeRef, RpgNodeKind, ValidatedGraph};
 use crate::{MAX_SOURCE_BYTES, MAX_STRING_BYTES, MAX_VARIABLES};
 use std::{
     collections::BTreeSet,
@@ -120,8 +120,10 @@ fn action(
 ) -> Result<(), GraphCompileError> {
     let kind = graph.nodes[&node];
     let mut bound = BTreeSet::new();
-    let capacity =
-        MAX_VARIABLES - parameters - 1 - usize::from(matches!(kind, NodeKind::Translate));
+    let capacity = MAX_VARIABLES
+        - parameters
+        - 1
+        - usize::from(matches!(kind, NodeRef::Base(NodeKind::Translate)));
     let ref_for = |port| value_ref(graph, graph.data[&(node, port)]);
     for input in kind.inputs().iter().filter(|input| input.ty != super::Flow) {
         bind_value(
@@ -140,35 +142,90 @@ fn action(
             .map_or(-1, |&target| i64::from(target))
     };
     let statement = match kind {
-        NodeKind::Branch => format!(
-            "next = if {} {{ {} }} else {{ {} }};",
-            ref_for("condition"),
-            target("true"),
-            target("false")
-        ),
-        NodeKind::Translate => {
-            source.line("                let position = get_position();")?;
-            format!(
-                "set_position(position[0] + {}, position[1] + {});",
-                ref_for("x"),
-                ref_for("y")
-            )
-        }
-        NodeKind::Rotate => format!("set_rotation(get_rotation() + {});", ref_for("radians")),
-        NodeKind::SetPosition => format!("set_position({}, {});", ref_for("x"), ref_for("y")),
-        NodeKind::Log { message } => format!("log_info({});", literal(message, node)?),
-        NodeKind::PlayAnimation { clip } => format!("play_animation({});", literal(clip, node)?),
-        NodeKind::StopAnimation => "stop_animation();".into(),
-        NodeKind::PlayAudio => "play_audio();".into(),
-        NodeKind::StopAudio => "stop_audio();".into(),
-        NodeKind::SetAudioVolume => format!("set_audio_volume({});", ref_for("volume")),
-        _ => return Ok(()),
+        NodeRef::Rpg(kind) => rpg_action(kind, node, ref_for)?,
+        NodeRef::Base(kind) => match kind {
+            NodeKind::Branch => format!(
+                "next = if {} {{ {} }} else {{ {} }};",
+                ref_for("condition"),
+                target("true"),
+                target("false")
+            ),
+            NodeKind::Translate => {
+                source.line("                let position = get_position();")?;
+                format!(
+                    "set_position(position[0] + {}, position[1] + {});",
+                    ref_for("x"),
+                    ref_for("y")
+                )
+            }
+            NodeKind::Rotate => format!("set_rotation(get_rotation() + {});", ref_for("radians")),
+            NodeKind::SetPosition => format!("set_position({}, {});", ref_for("x"), ref_for("y")),
+            NodeKind::Log { message } => format!("log_info({});", literal(message, node)?),
+            NodeKind::PlayAnimation { clip } => {
+                format!("play_animation({});", literal(clip, node)?)
+            }
+            NodeKind::StopAnimation => "stop_animation();".into(),
+            NodeKind::PlayAudio => "play_audio();".into(),
+            NodeKind::StopAudio => "stop_audio();".into(),
+            NodeKind::SetAudioVolume => format!("set_audio_volume({});", ref_for("volume")),
+            _ => return Ok(()),
+        },
     };
     source.line(&format!("                {statement}"))?;
-    if !matches!(kind, NodeKind::Branch) {
+    if !matches!(kind, NodeRef::Base(NodeKind::Branch)) {
         source.line(&format!("                next = {};", target("out")))?;
     }
     Ok(())
+}
+
+fn rpg_action(
+    kind: &RpgNodeKind,
+    node: NodeId,
+    input: impl Fn(&'static str) -> String,
+) -> Result<String, GraphCompileError> {
+    let text = |value| literal(value, node);
+    Ok(match kind {
+        RpgNodeKind::ShowDialogue {
+            speaker,
+            text: message,
+        } => {
+            format!("show_dialogue({}, {});", text(speaker)?, text(message)?)
+        }
+        RpgNodeKind::ShowChoices { prompt, choices } => {
+            let labels = choices
+                .iter()
+                .map(|choice| text(choice))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            format!("show_choices({}, [{labels}]);", text(prompt)?)
+        }
+        RpgNodeKind::SetSwitch { name } => {
+            format!("set_switch({}, {});", text(name)?, input("value"))
+        }
+        RpgNodeKind::SetVar { name } => {
+            format!("set_var({}, {});", text(name)?, input("value"))
+        }
+        RpgNodeKind::GiveItem { item_id } => {
+            format!("give_item({}, {});", text(item_id)?, input("qty"))
+        }
+        RpgNodeKind::RemoveItem { item_id } => {
+            format!("remove_item({}, {});", text(item_id)?, input("qty"))
+        }
+        RpgNodeKind::HealParty => format!("heal_party({});", input("amount")),
+        RpgNodeKind::TransferMap { scene_path } => format!(
+            "transfer_map({}, {}, {});",
+            text(scene_path)?,
+            input("x"),
+            input("y")
+        ),
+        RpgNodeKind::StartBattle { troop_id } => format!("start_battle({});", text(troop_id)?),
+        RpgNodeKind::SaveGame => format!("save_game({});", input("slot")),
+        RpgNodeKind::LoadGame => format!("load_game({});", input("slot")),
+        RpgNodeKind::Base(_)
+        | RpgNodeKind::Bool(_)
+        | RpgNodeKind::GetSwitch { .. }
+        | RpgNodeKind::GetVar { .. } => unreachable!("only flow nodes are emitted as actions"),
+    })
 }
 
 fn bind_value(
@@ -182,7 +239,7 @@ fn bind_value(
     let mut pending = vec![(root, false)];
     while let Some((node, expanded)) = pending.pop() {
         let kind = graph.nodes[&node];
-        if bound.contains(&node) || matches!(kind, NodeKind::OnUpdate) {
+        if bound.contains(&node) || matches!(kind, NodeRef::Base(NodeKind::OnUpdate)) {
             continue;
         }
         if !expanded {
@@ -201,37 +258,47 @@ fn bind_value(
         bound.insert(node);
         let operand = |port| value_ref(graph, graph.data[&(node, port)]);
         let expression = match kind {
-            NodeKind::Number(value) => format!("{value:?}"),
-            NodeKind::GetAxis { negative, positive } => format!(
-                "get_axis({}, {})",
-                literal(negative, node)?,
-                literal(positive, node)?
-            ),
-            NodeKind::IsActionPressed { action } => {
-                format!("is_action_pressed({})", literal(action, node)?)
+            NodeRef::Rpg(RpgNodeKind::Bool(value)) => value.to_string(),
+            NodeRef::Rpg(RpgNodeKind::GetSwitch { name }) => {
+                format!("get_switch({})", literal(name, node)?)
             }
-            NodeKind::IsActionJustPressed { action } => {
-                format!("is_action_just_pressed({})", literal(action, node)?)
+            NodeRef::Rpg(RpgNodeKind::GetVar { name }) => {
+                format!("get_var({})", literal(name, node)?)
             }
-            NodeKind::Add => format!("{} + {}", operand("a"), operand("b")),
-            NodeKind::Mul => format!("{} * {}", operand("a"), operand("b")),
-            NodeKind::Compare(comparison) => {
-                source.uses_comparison = true;
-                let predicate = match comparison {
-                    Comparison::Equal => "== 0",
-                    Comparison::NotEqual => "!= 0",
-                    Comparison::Less => "== -1",
-                    Comparison::LessOrEqual => "in [-1, 0]",
-                    Comparison::Greater => "== 1",
-                    Comparison::GreaterOrEqual => "in [0, 1]",
-                };
-                format!(
-                    "compare_numbers({}, {}) {predicate}",
-                    operand("a"),
-                    operand("b")
-                )
-            }
-            _ => continue,
+            NodeRef::Rpg(_) => unreachable!("only data nodes produce values"),
+            NodeRef::Base(kind) => match kind {
+                NodeKind::Number(value) => format!("{value:?}"),
+                NodeKind::GetAxis { negative, positive } => format!(
+                    "get_axis({}, {})",
+                    literal(negative, node)?,
+                    literal(positive, node)?
+                ),
+                NodeKind::IsActionPressed { action } => {
+                    format!("is_action_pressed({})", literal(action, node)?)
+                }
+                NodeKind::IsActionJustPressed { action } => {
+                    format!("is_action_just_pressed({})", literal(action, node)?)
+                }
+                NodeKind::Add => format!("{} + {}", operand("a"), operand("b")),
+                NodeKind::Mul => format!("{} * {}", operand("a"), operand("b")),
+                NodeKind::Compare(comparison) => {
+                    source.uses_comparison = true;
+                    let predicate = match comparison {
+                        Comparison::Equal => "== 0",
+                        Comparison::NotEqual => "!= 0",
+                        Comparison::Less => "== -1",
+                        Comparison::LessOrEqual => "in [-1, 0]",
+                        Comparison::Greater => "== 1",
+                        Comparison::GreaterOrEqual => "in [0, 1]",
+                    };
+                    format!(
+                        "compare_numbers({}, {}) {predicate}",
+                        operand("a"),
+                        operand("b")
+                    )
+                }
+                _ => continue,
+            },
         };
         source.line(&format!("                let value_{node} = {expression};"))?;
     }
@@ -239,7 +306,7 @@ fn bind_value(
 }
 
 fn value_ref(graph: &ValidatedGraph<'_>, node: NodeId) -> String {
-    if matches!(graph.nodes[&node], NodeKind::OnUpdate) {
+    if matches!(graph.nodes[&node], NodeRef::Base(NodeKind::OnUpdate)) {
         "dt".into()
     } else {
         format!("value_{node}")

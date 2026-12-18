@@ -47,6 +47,67 @@ pub enum NodeKind {
     SetAudioVolume,
 }
 
+/// RPG graphs can also use every node in the base visual graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpgVisualScriptGraph {
+    pub version: u32,
+    pub nodes: Vec<RpgVisualNode>,
+    pub connections: Vec<Connection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpgVisualNode {
+    pub id: NodeId,
+    pub kind: RpgNodeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RpgNodeKind {
+    Base(NodeKind),
+    Bool(bool),
+    ShowDialogue {
+        speaker: String,
+        text: String,
+    },
+    ShowChoices {
+        prompt: String,
+        choices: Vec<String>,
+    },
+    SetSwitch {
+        name: String,
+    },
+    GetSwitch {
+        name: String,
+    },
+    SetVar {
+        name: String,
+    },
+    GetVar {
+        name: String,
+    },
+    GiveItem {
+        item_id: String,
+    },
+    RemoveItem {
+        item_id: String,
+    },
+    HealParty,
+    TransferMap {
+        scene_path: String,
+    },
+    StartBattle {
+        troop_id: String,
+    },
+    SaveGame,
+    LoadGame,
+}
+
+impl From<NodeKind> for RpgNodeKind {
+    fn from(kind: NodeKind) -> Self {
+        Self::Base(kind)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Comparison {
     Equal,
@@ -134,6 +195,57 @@ impl NodeKind {
     }
 }
 
+impl RpgNodeKind {
+    /// Flow inputs are optional. All data inputs are required.
+    pub fn inputs(&self) -> &'static [PortSpec] {
+        match self {
+            Self::Base(kind) => kind.inputs(),
+            Self::Bool(_) | Self::GetSwitch { .. } | Self::GetVar { .. } => &[],
+            Self::ShowDialogue { .. } | Self::ShowChoices { .. } | Self::StartBattle { .. } => {
+                const { &[port("in", Flow)] }
+            }
+            Self::SetSwitch { .. } => const { &[port("in", Flow), port("value", Bool)] },
+            Self::SetVar { .. } => const { &[port("in", Flow), port("value", Number)] },
+            Self::GiveItem { .. } | Self::RemoveItem { .. } => {
+                const { &[port("in", Flow), port("qty", Number)] }
+            }
+            Self::HealParty => const { &[port("in", Flow), port("amount", Number)] },
+            Self::TransferMap { .. } => {
+                const { &[port("in", Flow), port("x", Number), port("y", Number)] }
+            }
+            Self::SaveGame | Self::LoadGame => const { &[port("in", Flow), port("slot", Number)] },
+        }
+    }
+
+    pub fn outputs(&self) -> &'static [PortSpec] {
+        match self {
+            Self::Base(kind) => kind.outputs(),
+            Self::Bool(_) | Self::GetSwitch { .. } => const { &[port("value", Bool)] },
+            Self::GetVar { .. } => const { &[port("value", Number)] },
+            _ => const { &[port("out", Flow)] },
+        }
+    }
+
+    fn valid_fields(&self) -> bool {
+        use crate::rpg::{required_text, valid_choices, valid_name, valid_text};
+        match self {
+            Self::ShowDialogue { speaker, text } => valid_text(speaker) && required_text(text),
+            Self::ShowChoices { prompt, choices } => {
+                valid_text(prompt)
+                    && valid_choices(choices.len(), choices.iter().map(String::as_str))
+            }
+            Self::SetSwitch { name }
+            | Self::GetSwitch { name }
+            | Self::SetVar { name }
+            | Self::GetVar { name } => valid_name(name),
+            Self::GiveItem { item_id } | Self::RemoveItem { item_id } => required_text(item_id),
+            Self::TransferMap { scene_path } => required_text(scene_path),
+            Self::StartBattle { troop_id } => required_text(troop_id),
+            _ => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError {
     UnsupportedVersion {
@@ -147,6 +259,9 @@ pub enum GraphError {
         second: NodeId,
     },
     NonFiniteNumber {
+        node: NodeId,
+    },
+    InvalidRpgFields {
         node: NodeId,
     },
     MissingNode {
@@ -192,6 +307,7 @@ impl fmt::Display for GraphError {
             Self::NonFiniteNumber { node } => {
                 write!(f, "node {node} has a non-finite numeric literal")
             }
+            Self::InvalidRpgFields { node } => write!(f, "node {node} has invalid RPG fields"),
             Self::MissingNode { node } => write!(f, "connection references missing node {node}"),
             Self::UnknownOutput { port } => write!(f, "unknown output {port}"),
             Self::UnknownInput { port } => write!(f, "unknown input {port}"),
@@ -257,14 +373,7 @@ pub use compiler::GraphCompileError;
 impl VisualScriptGraph {
     /// Loads and validates a versioned graph. Use Serde directly for an unfinished draft.
     pub fn from_ron(source: &str) -> Result<Self, GraphRonError> {
-        #[derive(Deserialize)]
-        struct Version {
-            version: u32,
-        }
-
-        let Version { version } = ron::from_str(source).map_err(GraphRonError::Parse)?;
-        check_version(version).map_err(GraphRonError::Invalid)?;
-        let graph: Self = ron::from_str(source).map_err(GraphRonError::Parse)?;
+        let graph: Self = parse_ron(source)?;
         graph.validate().map_err(GraphRonError::Invalid)?;
         Ok(graph)
     }
@@ -277,14 +386,75 @@ impl VisualScriptGraph {
     }
 
     pub fn validate(&self) -> Result<(), GraphError> {
-        ValidatedGraph::new(self).map(|_| ())
+        self.validated().map(|_| ())
     }
 
     /// Compiles to a Rhai source string for `ScriptInstance::from_source`.
     pub fn compile_rhai(&self) -> Result<String, GraphCompileError> {
-        let graph = ValidatedGraph::new(self).map_err(GraphCompileError::Invalid)?;
+        let graph = self.validated().map_err(GraphCompileError::Invalid)?;
         compiler::compile(&graph)
     }
+
+    fn validated(&self) -> Result<ValidatedGraph<'_>, GraphError> {
+        ValidatedGraph::new(
+            self.version,
+            self.nodes
+                .iter()
+                .map(|node| (node.id, NodeRef::Base(&node.kind))),
+            &self.connections,
+        )
+    }
+}
+
+impl RpgVisualScriptGraph {
+    /// Loads and validates an RPG graph. Use Serde directly for an unfinished draft.
+    pub fn from_ron(source: &str) -> Result<Self, GraphRonError> {
+        let graph: Self = parse_ron(source)?;
+        graph.validate().map_err(GraphRonError::Invalid)?;
+        Ok(graph)
+    }
+
+    /// Validates and serializes the RPG graph as pretty RON.
+    pub fn to_ron(&self) -> Result<String, GraphRonError> {
+        self.validate().map_err(GraphRonError::Invalid)?;
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(GraphRonError::Serialize)
+    }
+
+    pub fn validate(&self) -> Result<(), GraphError> {
+        self.validated().map(|_| ())
+    }
+
+    /// Compiles to a Rhai source string for `ScriptInstance::from_source`.
+    pub fn compile_rhai(&self) -> Result<String, GraphCompileError> {
+        let graph = self.validated().map_err(GraphCompileError::Invalid)?;
+        compiler::compile(&graph)
+    }
+
+    fn validated(&self) -> Result<ValidatedGraph<'_>, GraphError> {
+        ValidatedGraph::new(
+            self.version,
+            self.nodes.iter().map(|node| {
+                let kind = match &node.kind {
+                    RpgNodeKind::Base(kind) => NodeRef::Base(kind),
+                    kind => NodeRef::Rpg(kind),
+                };
+                (node.id, kind)
+            }),
+            &self.connections,
+        )
+    }
+}
+
+fn parse_ron<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, GraphRonError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+
+    let Version { version } = ron::from_str(source).map_err(GraphRonError::Parse)?;
+    check_version(version).map_err(GraphRonError::Invalid)?;
+    ron::from_str(source).map_err(GraphRonError::Parse)
 }
 
 fn check_version(version: u32) -> Result<(), GraphError> {
@@ -295,8 +465,30 @@ fn check_version(version: u32) -> Result<(), GraphError> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NodeRef<'a> {
+    Base(&'a NodeKind),
+    Rpg(&'a RpgNodeKind),
+}
+
+impl NodeRef<'_> {
+    fn inputs(self) -> &'static [PortSpec] {
+        match self {
+            Self::Base(kind) => kind.inputs(),
+            Self::Rpg(kind) => kind.inputs(),
+        }
+    }
+
+    fn outputs(self) -> &'static [PortSpec] {
+        match self {
+            Self::Base(kind) => kind.outputs(),
+            Self::Rpg(kind) => kind.outputs(),
+        }
+    }
+}
+
 struct ValidatedGraph<'a> {
-    nodes: BTreeMap<NodeId, &'a NodeKind>,
+    nodes: BTreeMap<NodeId, NodeRef<'a>>,
     data: BTreeMap<(NodeId, &'static str), NodeId>,
     flow: BTreeMap<(NodeId, &'static str), NodeId>,
     start: Option<NodeId>,
@@ -304,26 +496,33 @@ struct ValidatedGraph<'a> {
 }
 
 impl<'a> ValidatedGraph<'a> {
-    fn new(graph: &'a VisualScriptGraph) -> Result<Self, GraphError> {
-        check_version(graph.version)?;
+    fn new(
+        version: u32,
+        nodes_iter: impl Iterator<Item = (NodeId, NodeRef<'a>)>,
+        connections: &[Connection],
+    ) -> Result<Self, GraphError> {
+        check_version(version)?;
         let mut nodes = BTreeMap::new();
         let (mut start, mut update) = (None, None);
-        for node in &graph.nodes {
-            if nodes.insert(node.id, &node.kind).is_some() {
-                return Err(GraphError::DuplicateNode { node: node.id });
+        for (node, kind) in nodes_iter {
+            if nodes.insert(node, kind).is_some() {
+                return Err(GraphError::DuplicateNode { node });
             }
-            let event = match &node.kind {
-                NodeKind::Number(value) if !value.is_finite() => {
-                    return Err(GraphError::NonFiniteNumber { node: node.id });
+            let event = match kind {
+                NodeRef::Base(NodeKind::Number(value)) if !value.is_finite() => {
+                    return Err(GraphError::NonFiniteNumber { node });
                 }
-                NodeKind::OnStart => &mut start,
-                NodeKind::OnUpdate => &mut update,
+                NodeRef::Rpg(kind) if !kind.valid_fields() => {
+                    return Err(GraphError::InvalidRpgFields { node });
+                }
+                NodeRef::Base(NodeKind::OnStart) => &mut start,
+                NodeRef::Base(NodeKind::OnUpdate) => &mut update,
                 _ => continue,
             };
-            if let Some(first) = event.replace(node.id) {
+            if let Some(first) = event.replace(node) {
                 return Err(GraphError::DuplicateEvent {
                     first,
-                    second: node.id,
+                    second: node,
                 });
             }
         }
@@ -332,7 +531,7 @@ impl<'a> ValidatedGraph<'a> {
         let mut data = BTreeMap::new();
         let mut edges = BTreeMap::<NodeId, Vec<(NodeId, PortType)>>::new();
         let mut indegrees: BTreeMap<_, usize> = nodes.keys().map(|&node| (node, 0)).collect();
-        for Connection { from, to } in &graph.connections {
+        for Connection { from, to } in connections {
             let from_kind = nodes
                 .get(&from.node)
                 .ok_or(GraphError::MissingNode { node: from.node })?;
