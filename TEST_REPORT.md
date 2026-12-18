@@ -137,6 +137,18 @@ across load/syntax/start/update failures without interrupting healthy
 entities, and headless execution of `assets/scenes/scripted.ron` +
 `assets/scenes/scripted.rhai`.
 
+### Visual scripting graph coverage
+
+`cargo test --locked -p nova_scripting` includes graph integration tests
+that round-trip RON, compile both lifecycle hooks, and run the generated
+Rhai through `ScriptInstance`. They check input snapshots and press edges,
+arithmetic, branching and merged flow, transform mutations, and escaped
+log strings. Validation cases cover invalid RON, future versions, dangling
+nodes and ports, mismatched and missing data, duplicate IDs and events,
+flow/data cycles, and update-only data in start flow. Tests also check
+source determinism after reordering graph records and report oversized
+generated source, literals, and scopes as typed errors.
+
 ## Automated smoke checks
 
 - **Linux and Windows:** Launch the built runtime with `--headless` and

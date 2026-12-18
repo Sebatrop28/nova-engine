@@ -29,6 +29,10 @@
 
 - Open and save RON scenes in the editor, with the orbital relay sample
   loaded on launch.
+- Add a v1 RON visual scripting graph model to `nova_scripting` with typed
+  connection validation and deterministic Rhai generation for the existing
+  sandbox. Nodes cover lifecycle events, input actions, arithmetic, comparison
+  and branching, 2D transforms, and logging.
 - Edit entity hierarchy and 2D components with undo/redo, preview sprites and
   colliders with pan/zoom and picking, and Play the current scene in the
   standalone runtime.
