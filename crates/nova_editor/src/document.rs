@@ -428,6 +428,29 @@ mod tests {
     }
 
     #[test]
+    fn inspector_edits_preserve_audio_source_through_undo_and_save() {
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/audio.ron")).unwrap();
+        let mut draft = scene.entities()[0].clone();
+        let id = draft.id();
+        let audio = draft.audio_source.clone().unwrap();
+        let mut doc = Document::new(scene, None);
+        draft.script = Some(Script {
+            path: "chime.rhai".into(),
+        });
+        doc.edit(draft).unwrap();
+        doc.navigate(false);
+        doc.navigate(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        doc.save(&path).unwrap();
+        let saved = Document::open(&path).unwrap();
+        let entity = saved.scene().entity(id).unwrap();
+        assert_eq!(entity.audio_source.as_ref(), Some(&audio));
+        assert_eq!(entity.script.as_ref().unwrap().path, "chime.rhai");
+    }
+
+    #[test]
     fn assigning_a_sprite_asset_undoes_and_redoes_without_changing_the_legacy_path() {
         let mut scene = Scene::new("Test");
         let id = scene.spawn("Sprite", None).unwrap();

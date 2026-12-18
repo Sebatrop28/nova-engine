@@ -9,6 +9,11 @@
 - Add File → Export Desktop Bundle for the current saved project scene, with
   background execution and Console results.
 
+- Add optional scene `AudioSource` components and windowed playback from
+  imported WAV, Ogg Vorbis, MP3, and FLAC assets. The runtime validates audio
+  IDs even headlessly, but never opens an audio device in headless mode.
+  Try the chime in `assets/scenes/audio.ron`.
+
 - Open and save RON scenes in the editor, with the orbital relay sample
   loaded on launch.
 - Edit entity hierarchy and 2D components with undo/redo, preview sprites and
