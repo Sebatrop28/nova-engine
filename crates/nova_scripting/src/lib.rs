@@ -9,7 +9,7 @@ use rhai::{
     OptimizationLevel, Position, Scope, AST, FLOAT, INT,
 };
 use std::{
-    cell::RefCell,
+    cell::{Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     fmt,
     fs::File,
@@ -19,13 +19,17 @@ use std::{
     sync::Arc,
 };
 
+mod rpg;
 pub mod visual;
+
+pub use rpg::{RpgEventCommand, RpgState, RpgStateError, MAX_RPG_EVENT_COMMANDS};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_OPERATIONS: u64 = 10_000;
 const MAX_LOG_ENTRIES: usize = 256;
 const MAX_COMMANDS: usize = 256;
 const MAX_STRING_BYTES: usize = 4096;
+const MAX_ARRAY_SIZE: usize = 256;
 const MAX_VARIABLES: usize = 128;
 const MAX_STATE_KEYS: usize = 32;
 const MAX_STATE_KEY_BYTES: usize = 64;
@@ -158,6 +162,7 @@ struct HostState {
     logs: Vec<LogEntry>,
     commands: VecDeque<ScriptCommand>,
     numbers: HashMap<String, FLOAT>,
+    rpg: rpg::RpgHost,
 }
 
 impl HostState {
@@ -247,7 +252,26 @@ impl ScriptInstance {
         transform: Transform2d,
         health: Option<HealthState>,
     ) -> Result<Self, ScriptError> {
-        let name = name.into();
+        Self::initialize(name.into(), source, transform, health, RpgState::default())
+    }
+
+    /// Compiles a script with RPG state available even to its top-level statements.
+    pub fn from_source_with_rpg_state(
+        name: impl Into<String>,
+        source: &str,
+        transform: Transform2d,
+        rpg_state: RpgState,
+    ) -> Result<Self, ScriptError> {
+        Self::initialize(name.into(), source, transform, None, rpg_state)
+    }
+
+    fn initialize(
+        name: String,
+        source: &str,
+        transform: Transform2d,
+        health: Option<HealthState>,
+        rpg_state: RpgState,
+    ) -> Result<Self, ScriptError> {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(ScriptError::source_too_large(&name));
         }
@@ -257,6 +281,7 @@ impl ScriptInstance {
             logs: Vec::new(),
             commands: VecDeque::new(),
             numbers: HashMap::new(),
+            rpg: rpg::RpgHost::new(rpg_state),
         }));
         let mut engine = sandbox_engine();
         bind_host(&mut engine, &host);
@@ -381,6 +406,20 @@ impl ScriptInstance {
         std::mem::take(&mut self.host.borrow_mut().commands).into()
     }
 
+    pub fn rpg_state(&self) -> Ref<'_, RpgState> {
+        Ref::map(self.host.borrow(), |host| &host.rpg.state)
+    }
+
+    /// Accesses the RPG state without creating event commands for host writes.
+    pub fn rpg_state_mut(&mut self) -> RefMut<'_, RpgState> {
+        RefMut::map(self.host.borrow_mut(), |host| &mut host.rpg.state)
+    }
+
+    /// Takes pending RPG requests in call order. A full buffer drops its oldest request.
+    pub fn drain_rpg_commands(&mut self) -> Vec<RpgEventCommand> {
+        std::mem::take(&mut self.host.borrow_mut().rpg.commands).into()
+    }
+
     fn call_hook(
         &mut self,
         options: CallFnOptions<'_>,
@@ -438,11 +477,12 @@ fn sandbox_engine() -> Engine {
         .set_max_variables(MAX_VARIABLES)
         .set_max_functions(64)
         .set_max_string_size(MAX_STRING_BYTES)
-        .set_max_array_size(256);
+        .set_max_array_size(MAX_ARRAY_SIZE);
     engine
 }
 
 fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
+    rpg::bind(engine, host);
     engine.register_fn(
         "is_action_pressed",
         |ctx: NativeCallContext, action: &str| {
