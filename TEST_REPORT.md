@@ -234,6 +234,33 @@ its outline, highlighted Hierarchy row and populated Inspector. Play opened a
 separate Orbital Relay runtime window and the editor reported its clean exit.
 The session screenshot is `/home/ubuntu/screens/editor.png`.
 
+## Asset Browser, Script and SpriteAnimation Inspector, and editor export
+
+Local verification on Ubuntu 22.04.5 with Rust 1.100.0:
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 120 passed, 0 failed. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Runtime loaded without a display; editor opened and closed cleanly under Xvfb. |
+
+Editor tests cover PNG and audio IDs across import and refresh, undo/redo of
+Sprite assignment and Script/SpriteAnimation add/edit/remove, scene
+round-tripping and invalid edits, legacy layout migration, and export path
+handling. Hosted Linux and Windows results are tracked on the pull request.
+
+On Linux/X11, imported a PNG sheet and a WAV file, refreshed the registry,
+assigned the sheet to the selected Sprite, and saved. Its Script path and
+SpriteAnimation clip, FPS, and looping were visible in the Inspector.
+File → Export Desktop Bundle logged success in the Console and used the
+open scene as the exported entry while leaving the original project
+manifest unchanged. A second export to the existing directory logged a
+validation error in the Console and left the editor open.
+
+![Linux editor showing imported PNG and audio IDs, Script and SpriteAnimation fields, and desktop export results](docs/evidence/linux-editor-assets-inspector-export.png)
+
 ## 2D physics
 
 Rechecked on Ubuntu 22.04.5 with Rust 1.100.0. The PR workflow runs the

@@ -1,11 +1,17 @@
+mod asset_browser;
 mod console;
+mod desktop_export;
 mod document;
 mod hierarchy;
 mod inspector;
 mod layout;
 mod viewport;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError},
+    time::Duration,
+};
 
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
@@ -16,7 +22,9 @@ use egui_dock::{DockArea, Style, TabViewer};
 use nova_core::Scene;
 use nova_editor::command::CommandStack;
 
+use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
+use desktop_export::ExportResult;
 use document::{Document, Playback};
 use hierarchy::Hierarchy;
 use inspector::Inspector;
@@ -69,6 +77,7 @@ fn editor_ui(
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.poll_playback(ctx);
+    editor.poll_export(ctx);
     if close.read().last().is_some() && editor.request_quit(&document) {
         exit.write(AppExit::Success);
         return Ok(());
@@ -186,6 +195,7 @@ impl TabViewer for Panels<'_> {
             Panel::Inspector => "Inspector",
             Panel::Viewport => "Scene Viewport",
             Panel::Console => "Console",
+            Panel::AssetBrowser => "Asset Browser",
         }
         .into()
     }
@@ -202,6 +212,17 @@ impl TabViewer for Panels<'_> {
                 self.editor.console.show(ui, self.logs);
                 Ok(())
             }
+            Panel::AssetBrowser => {
+                let pending_edits = self.editor.inspector.has_pending_edits(self.document);
+                self.editor
+                    .assets
+                    .show(ui, self.document, pending_edits)
+                    .map(|refreshed| {
+                        if refreshed {
+                            self.editor.viewport.clear_assets();
+                        }
+                    })
+            }
         };
         if let Err(error) = result {
             self.editor.report(error);
@@ -213,17 +234,25 @@ impl TabViewer for Panels<'_> {
     }
 
     fn scroll_bars(&self, tab: &Panel) -> [bool; 2] {
-        [false, matches!(tab, Panel::Hierarchy | Panel::Inspector)]
+        [
+            false,
+            matches!(
+                tab,
+                Panel::Hierarchy | Panel::Inspector | Panel::AssetBrowser
+            ),
+        ]
     }
 }
 
 #[derive(Default)]
 struct Editor {
+    assets: AssetBrowser,
     console: Console,
     hierarchy: Hierarchy,
     inspector: Inspector,
     viewport: Viewport,
     playback: Option<Playback>,
+    export: Option<Receiver<ExportResult>>,
     dialog: Option<FileDialog>,
     error: Option<String>,
 }
@@ -232,6 +261,7 @@ enum FileDialog {
     New,
     Open(String),
     Save { path: String, quit: bool },
+    Export(String),
     Quit,
 }
 
@@ -252,6 +282,7 @@ impl Editor {
         self.hierarchy = Hierarchy::default();
         self.inspector = Inspector::default();
         self.viewport = Viewport::default();
+        self.assets = AssetBrowser::default();
         self.error = None;
     }
 
@@ -288,6 +319,23 @@ impl Editor {
                 path: path.display().to_string(),
                 quit: false,
             });
+            ui.close();
+        }
+        ui.separator();
+        let label = if self.export.is_some() {
+            "Exporting Desktop Bundle…"
+        } else {
+            "Export Desktop Bundle"
+        };
+        if ui
+            .add_enabled(self.export.is_none(), Button::new(label))
+            .clicked()
+        {
+            let output = document
+                .project_root()
+                .unwrap_or_else(|| document.scene_dir())
+                .join("desktop-bundle");
+            self.dialog = Some(FileDialog::Export(output.display().to_string()));
             ui.close();
         }
     }
@@ -352,6 +400,39 @@ impl Editor {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if let FileDialog::Export(mut path) = dialog {
+            let mut submit = false;
+            let mut cancel = false;
+            let response = egui::Modal::new(egui::Id::new("desktop_export")).show(ctx, |ui| {
+                ui.heading("Export Desktop Bundle");
+                ui.label("Export the saved scene to a new directory on this host.");
+                ui.text_edit_singleline(&mut path);
+                ui.horizontal(|ui| {
+                    submit = ui
+                        .add_enabled(!path.trim().is_empty(), Button::new("Export"))
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if submit {
+                let output = PathBuf::from(path.trim());
+                let play_snapshot = self.playback.as_ref().and_then(Playback::snapshot_path);
+                match desktop_export::start(
+                    document,
+                    output.clone(),
+                    play_snapshot.map(Path::to_path_buf),
+                ) {
+                    Ok(worker) => {
+                        info!("Exporting desktop bundle to {}", output.display());
+                        self.export = Some(worker);
+                    }
+                    Err(error) => self.report(format!("Desktop export: {error}")),
+                }
+            } else if !cancel && !response.should_close() {
+                self.dialog = Some(FileDialog::Export(path));
+            }
+            return;
+        }
         if matches!(dialog, FileDialog::Quit) {
             let modal = egui::Modal::new(egui::Id::new("scene_quit")).show(ctx, |ui| {
                 ui.heading("Quit NOVA Editor?");
@@ -389,7 +470,7 @@ impl Editor {
                 FileDialog::New => ("New Scene", None, false),
                 FileDialog::Open(path) => ("Open Scene", Some(path), false),
                 FileDialog::Save { path, .. } => ("Save Scene", Some(path), true),
-                FileDialog::Quit => unreachable!(),
+                FileDialog::Quit | FileDialog::Export(_) => unreachable!(),
             };
             ui.heading(title);
             let mut valid = true;
@@ -451,7 +532,7 @@ impl Editor {
                         return;
                     }
                 }
-                FileDialog::Quit => unreachable!(),
+                FileDialog::Quit | FileDialog::Export(_) => unreachable!(),
             }
         }
         self.dialog = Some(dialog);
@@ -464,7 +545,11 @@ impl Editor {
                     self.playback = None;
                     info!("Stopped scene playback");
                 }
-            } else if ui.button("▶ Play").clicked() {
+            } else if ui
+                .add_enabled(self.export.is_none(), Button::new("▶ Play"))
+                .on_disabled_hover_text("Wait for the desktop export to finish.")
+                .clicked()
+            {
                 match Playback::launch(document) {
                     Ok(playback) => {
                         self.playback = Some(playback);
@@ -503,6 +588,24 @@ impl Editor {
                 self.report(format!("Could not check nova_runtime: {error}"));
             }
         }
+    }
+
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some(worker) = &self.export else {
+            return;
+        };
+        match worker.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Ok(Ok(message)) => info!("{message}"),
+            Ok(Err(error)) => self.report(format!("Desktop export: {error}")),
+            Err(TryRecvError::Disconnected) => {
+                self.report("Desktop export worker ended unexpectedly.".into())
+            }
+        }
+        self.export = None;
     }
 }
 

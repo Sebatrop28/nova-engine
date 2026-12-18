@@ -1,0 +1,126 @@
+use std::path::{Path, PathBuf};
+
+use egui::{Button, Ui};
+use nova_assets::{AssetKind, AssetRegistry};
+
+use crate::document::Document;
+
+#[derive(Default)]
+pub(crate) struct AssetBrowser {
+    root: Option<PathBuf>,
+    registry: AssetRegistry,
+    error: Option<String>,
+}
+
+impl AssetBrowser {
+    fn reload(&mut self, root: &Path, import: bool) {
+        self.root = Some(root.into());
+        let result = if import {
+            AssetRegistry::import_dir(root)
+        } else if root.is_dir() {
+            AssetRegistry::load_imported_dir(root)
+        } else {
+            Ok(AssetRegistry::default())
+        };
+        match result {
+            Ok(registry) => {
+                self.registry = registry;
+                self.error = None;
+            }
+            Err(error) => {
+                self.registry = AssetRegistry::default();
+                self.error = Some(error.to_string());
+                bevy::log::warn!("Could not index assets in {}: {error}", root.display());
+            }
+        }
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        has_inspector_edits: bool,
+    ) -> Result<bool, String> {
+        let root = doc.asset_root();
+        ui.label(root.display().to_string());
+        let (import, refresh) = ui
+            .horizontal(|ui| {
+                (
+                    ui.button("Import Assets").clicked(),
+                    ui.button("Refresh").clicked(),
+                )
+            })
+            .inner;
+        let reloaded = import || refresh || self.root.as_ref() != Some(&root);
+        if reloaded {
+            self.reload(&root, import);
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if self.registry.is_empty() {
+            ui.weak("No imported PNG or audio assets.");
+        }
+        let has_sprite = doc.selected().is_some_and(|entity| entity.sprite.is_some());
+        let disabled_reason = if has_sprite {
+            "Apply or revert the Inspector edits first."
+        } else {
+            "Select an entity with a Sprite."
+        };
+        let mut records: Vec<_> = self.registry.records().collect();
+        records.sort_unstable_by_key(|record| &record.relative_path);
+        for record in records {
+            ui.separator();
+            ui.strong(&record.relative_path);
+            match record.kind {
+                AssetKind::Texture2d => {
+                    if ui
+                        .add_enabled(
+                            has_sprite && !has_inspector_edits,
+                            Button::new("Assign to Sprite"),
+                        )
+                        .on_disabled_hover_text(disabled_reason)
+                        .clicked()
+                    {
+                        doc.assign_sprite_asset(record.id.clone())?;
+                    }
+                }
+                AssetKind::Audio => {
+                    ui.label("Audio");
+                }
+            }
+            ui.monospace(record.id.as_str());
+        }
+        Ok(reloaded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn import_and_refresh_index_the_same_texture_and_audio_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("sheet.png"),
+            include_bytes!("../../../assets/scenes/signal-sheet.png"),
+        )
+        .unwrap();
+        fs::write(root.join("sound.wav"), b"RIFF\0\0\0\0WAVE").unwrap();
+        let mut browser = AssetBrowser::default();
+        browser.reload(root, false);
+        assert!(browser.registry.is_empty());
+        browser.reload(root, true);
+        assert!(browser.error.is_none());
+        let texture = browser.registry.id_for_path("sheet.png").unwrap().clone();
+        let audio = browser.registry.id_for_path("sound.wav").unwrap().clone();
+        browser.reload(root, false);
+        assert_eq!(
+            browser.registry.get(&texture).unwrap().kind,
+            AssetKind::Texture2d
+        );
+        assert_eq!(browser.registry.get(&audio).unwrap().kind, AssetKind::Audio);
+    }
+}

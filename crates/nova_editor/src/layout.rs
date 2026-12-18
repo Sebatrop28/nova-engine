@@ -13,14 +13,16 @@ pub(crate) enum Panel {
     Inspector,
     Viewport,
     Console,
+    AssetBrowser,
 }
 
 impl Panel {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
         Self::Console,
+        Self::AssetBrowser,
     ];
 }
 
@@ -104,23 +106,30 @@ fn layout_path() -> Option<PathBuf> {
 fn default_dock() -> DockState<Panel> {
     let mut dock = DockState::new(vec![Panel::Viewport]);
     let tree = dock.main_surface_mut();
-    let [viewport, _] = tree.split_left(NodeIndex::root(), 0.20, vec![Panel::Hierarchy]);
-    let [viewport, _] = tree.split_right(viewport, 0.75, vec![Panel::Inspector]);
+    let [viewport, hierarchy] = tree.split_left(NodeIndex::root(), 0.22, vec![Panel::Hierarchy]);
+    let [viewport, _] = tree.split_right(viewport, 0.62, vec![Panel::Inspector]);
     tree.split_below(viewport, 0.68, vec![Panel::Console]);
+    tree.split_below(hierarchy, 0.45, vec![Panel::AssetBrowser]);
     dock
 }
 
 fn decode(text: &str) -> io::Result<DockState<Panel>> {
-    let SavedLayout::V1(dock) = ron::from_str(text).map_err(io::Error::other)?;
+    let SavedLayout::V1(mut dock) = ron::from_str(text).map_err(io::Error::other)?;
     let tabs: Vec<_> = dock.iter_all_tabs().map(|(_, tab)| *tab).collect();
-    if !matches!(dock.iter_surfaces().next(), Some(Surface::Main(_)))
-        || tabs.len() != Panel::ALL.len()
-        || !Panel::ALL.iter().all(|panel| tabs.contains(panel))
-    {
+    let legacy = tabs.len() == Panel::ALL.len() - 1
+        && !tabs.contains(&Panel::AssetBrowser)
+        && Panel::ALL[..4].iter().all(|panel| tabs.contains(panel));
+    let current =
+        tabs.len() == Panel::ALL.len() && Panel::ALL.iter().all(|panel| tabs.contains(panel));
+    if !matches!(dock.iter_surfaces().next(), Some(Surface::Main(_))) || !(legacy || current) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid dock layout",
         ));
+    }
+    if legacy {
+        dock.main_surface_mut()
+            .push_to_first_leaf(Panel::AssetBrowser);
     }
     Ok(dock)
 }
@@ -154,6 +163,21 @@ mod tests {
         assert!(decode("not valid RON").is_err());
         let incomplete = SavedLayout::V1(DockState::new(vec![Panel::Inspector]));
         assert!(decode(&ron::ser::to_string(&incomplete).unwrap()).is_err());
+    }
+
+    #[test]
+    fn old_layouts_gain_the_asset_browser_without_moving_existing_tabs() {
+        let mut old = DockState::new(vec![Panel::Viewport]);
+        let tree = old.main_surface_mut();
+        let [viewport, _] = tree.split_left(NodeIndex::root(), 0.20, vec![Panel::Hierarchy]);
+        let [viewport, _] = tree.split_right(viewport, 0.75, vec![Panel::Inspector]);
+        tree.split_below(viewport, 0.68, vec![Panel::Console]);
+        let text = ron::ser::to_string(&SavedLayout::V1(old.clone())).unwrap();
+        let migrated = decode(&text).unwrap();
+        for panel in &Panel::ALL[..4] {
+            assert_eq!(migrated.find_tab(panel), old.find_tab(panel));
+        }
+        assert!(migrated.find_tab(&Panel::AssetBrowser).is_some());
     }
 
     #[test]

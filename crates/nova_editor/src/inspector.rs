@@ -3,7 +3,10 @@ use std::path::Path;
 use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
-use nova_core::{Camera2D, Collider, RigidBody, SceneEntity, Sprite};
+use nova_core::{
+    Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation, SpriteClip,
+    SpriteFrames,
+};
 
 use crate::document::Document;
 
@@ -15,23 +18,37 @@ struct Draft {
     entity: SceneEntity,
     asset_id: String,
     asset_path: String,
+    new_clip: String,
 }
 
 impl Draft {
     fn new(entity: &SceneEntity) -> Self {
-        let sprite = entity.sprite.as_ref();
+        let (asset_id, asset_path) = Self::sprite_reference_text(entity);
         Self {
             original: entity.clone(),
             entity: entity.clone(),
-            asset_id: sprite
-                .and_then(|sprite| sprite.asset_id.as_ref())
-                .map_or("", AssetId::as_str)
-                .into(),
-            asset_path: sprite
-                .and_then(|sprite| sprite.asset_path.as_deref())
-                .unwrap_or_default()
-                .into(),
+            asset_id: asset_id.into(),
+            asset_path: asset_path.into(),
+            new_clip: String::new(),
         }
+    }
+
+    fn sprite_reference_text(entity: &SceneEntity) -> (&str, &str) {
+        let Some(sprite) = &entity.sprite else {
+            return ("", "");
+        };
+        (
+            sprite.asset_id.as_ref().map_or("", AssetId::as_str),
+            sprite.asset_path.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn has_pending_edits(&self) -> bool {
+        let (asset_id, asset_path) = Self::sprite_reference_text(&self.original);
+        self.entity != self.original
+            || self.asset_id != asset_id
+            || self.asset_path != asset_path
+            || !self.new_clip.is_empty()
     }
 
     fn with_sprite_references(&self) -> Result<SceneEntity, String> {
@@ -53,11 +70,22 @@ impl Draft {
                 }
             }
         }
+        if let Some(script) = &entity.script {
+            if !Script::is_valid_path(&script.path) {
+                return Err("Script path must be a scene-relative .rhai file (use /).".into());
+            }
+        }
         Ok(entity)
     }
 }
 
 impl Inspector {
+    pub(crate) fn has_pending_edits(&self, doc: &Document) -> bool {
+        self.0.as_ref().is_some_and(|draft| {
+            doc.selected() == Some(&draft.original) && draft.has_pending_edits()
+        })
+    }
+
     pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Result<(), String> {
         let Some(selected) = doc.selected() else {
             self.0 = None;
@@ -76,6 +104,24 @@ impl Inspector {
         ui.weak(format!("Entity {}", entity.id()));
         text_field(ui, "Name", &mut entity.name);
         ui.separator();
+
+        optional(ui, "Script", &mut entity.script, || Script {
+            path: String::new(),
+        });
+        if let Some(script) = &mut entity.script {
+            text_field(ui, ".rhai path", &mut script.path);
+        }
+        optional(
+            ui,
+            "SpriteAnimation",
+            &mut entity.sprite_animation,
+            default_animation,
+        );
+        if let Some(animation) = &mut entity.sprite_animation {
+            animation_fields(ui, animation, &mut draft.new_clip);
+        }
+        ui.separator();
+
         ui.strong("Transform 2D");
         vector(ui, "Position", &mut entity.transform.translation, 1.0);
         ui.horizontal(|ui| {
@@ -172,13 +218,17 @@ impl Inspector {
         let changed = !edited
             .as_ref()
             .is_ok_and(|edited| *edited == draft.original);
+        let has_pending_edits = draft.has_pending_edits();
         if let Err(error) = &edited {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         let mut result = Ok(());
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(changed && edited.is_ok(), egui::Button::new("Apply"))
+                .add_enabled(
+                    has_pending_edits && changed && edited.is_ok(),
+                    egui::Button::new("Apply"),
+                )
                 .clicked()
             {
                 result =
@@ -187,7 +237,7 @@ impl Inspector {
                     self.0 = None;
                 }
             } else if ui
-                .add_enabled(changed, egui::Button::new("Revert"))
+                .add_enabled(has_pending_edits, egui::Button::new("Revert"))
                 .clicked()
             {
                 self.0 = None;
@@ -195,6 +245,124 @@ impl Inspector {
         });
         result
     }
+}
+
+fn default_clip() -> SpriteClip {
+    SpriteClip {
+        frames: vec![0],
+        fps: 12,
+        looping: true,
+    }
+}
+
+fn default_animation() -> SpriteAnimation {
+    let initial_clip = "default".to_owned();
+    SpriteAnimation {
+        frames: SpriteFrames::Grid {
+            frame_size: [32, 32],
+            columns: 1,
+            rows: 1,
+        },
+        clips: [(initial_clip.clone(), default_clip())].into(),
+        initial_clip,
+    }
+}
+
+fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut String) {
+    ui.collapsing("Frame layout", |ui| match &mut animation.frames {
+        SpriteFrames::Grid {
+            frame_size,
+            columns,
+            rows,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label("Grid frame (px)");
+                ui.add(DragValue::new(&mut frame_size[0]).range(1..=u32::MAX));
+                ui.add(DragValue::new(&mut frame_size[1]).range(1..=u32::MAX));
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(columns)
+                        .range(1..=u32::MAX)
+                        .prefix("Columns "),
+                );
+                ui.add(DragValue::new(rows).range(1..=u32::MAX).prefix("Rows "));
+            });
+        }
+        SpriteFrames::Rects(rects) => {
+            ui.label(format!("{} explicit frame rectangles", rects.len()));
+        }
+    });
+    egui::ComboBox::from_label("Initial clip")
+        .selected_text(&animation.initial_clip)
+        .show_ui(ui, |ui| {
+            for name in animation.clips.keys() {
+                ui.selectable_value(&mut animation.initial_clip, name.clone(), name);
+            }
+        });
+    let mut remove_clip = None;
+    let can_remove = animation.clips.len() > 1;
+    for (name, clip) in &mut animation.clips {
+        egui::CollapsingHeader::new(format!("Clip: {name}"))
+            .id_salt(("animation_clip", name))
+            .default_open(name == &animation.initial_clip)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        DragValue::new(&mut clip.fps)
+                            .range(1..=u32::MAX)
+                            .prefix("FPS "),
+                    );
+                    ui.checkbox(&mut clip.looping, "Looping");
+                });
+                ui.label("Frame indices (0-based)");
+                let mut remove_frame = None;
+                for (index, frame) in clip.frames.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(DragValue::new(frame));
+                            if ui.small_button("Remove frame").clicked() {
+                                remove_frame = Some(index);
+                            }
+                        });
+                    });
+                }
+                if let Some(index) = remove_frame {
+                    clip.frames.remove(index);
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Add frame").clicked() {
+                        clip.frames.push(0);
+                    }
+                    if ui
+                        .add_enabled(can_remove, egui::Button::new("Remove clip"))
+                        .clicked()
+                    {
+                        remove_clip = Some(name.clone());
+                    }
+                });
+            });
+    }
+    if let Some(name) = remove_clip {
+        animation.clips.remove(&name);
+        if name == animation.initial_clip {
+            if let Some(next) = animation.clips.keys().next() {
+                animation.initial_clip.clone_from(next);
+            }
+        }
+    }
+    let name = new_clip.trim();
+    if ui
+        .add_enabled(
+            !name.is_empty() && !animation.clips.contains_key(name),
+            egui::Button::new("Add clip"),
+        )
+        .clicked()
+    {
+        animation.clips.insert(name.to_owned(), default_clip());
+        new_clip.clear();
+    }
+    text_field(ui, "New clip name", new_clip);
 }
 
 fn text_field(ui: &mut Ui, label: &str, value: &mut String) {
@@ -248,6 +416,48 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_edits_only_block_asset_assignment_for_the_current_entity() {
+        let mut scene = nova_core::Scene::new("Test");
+        let first = scene.spawn("First", None).unwrap();
+        let second = scene.spawn("Second", None).unwrap();
+        let mut doc = Document::new(scene, None);
+        doc.selection = Some(first);
+        let mut inspector = Inspector(Some(Draft::new(doc.selected().unwrap())));
+        assert!(!inspector.has_pending_edits(&doc));
+        inspector.0.as_mut().unwrap().entity.name = "Unapplied".into();
+        assert!(inspector.has_pending_edits(&doc));
+        doc.selection = Some(second);
+        assert!(!inspector.has_pending_edits(&doc));
+        doc.selection = Some(first);
+        let mut draft = Draft::new(doc.selected().unwrap());
+        draft.new_clip = "Unfinished clip".into();
+        inspector.0 = Some(draft);
+        assert!(inspector.has_pending_edits(&doc));
+    }
+
+    #[test]
+    fn untouched_legacy_sprite_paths_do_not_block_asset_assignment() {
+        for path in [" padded.png ", "../outside.png"] {
+            let mut scene = nova_core::Scene::new("Test");
+            let id = scene.spawn("Sprite", None).unwrap();
+            *scene.sprite_mut(id).unwrap() = Some(Sprite {
+                asset_path: Some(path.into()),
+                asset_id: None,
+                color: [1.0; 4],
+                size: [32.0; 2],
+            });
+            let mut doc = Document::new(scene, None);
+            doc.selection = Some(id);
+            let mut inspector = Inspector(Some(Draft::new(doc.selected().unwrap())));
+            assert!(!inspector.has_pending_edits(&doc), "{path:?}");
+            inspector.0.as_mut().unwrap().asset_path = "edited.png".into();
+            assert!(inspector.has_pending_edits(&doc));
+            inspector.0 = Some(Draft::new(doc.selected().unwrap()));
+            assert!(!inspector.has_pending_edits(&doc));
+        }
+    }
 
     #[test]
     fn opacity_arrow_keys_stay_within_range_without_touching_rgb() {
