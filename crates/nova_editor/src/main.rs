@@ -824,7 +824,16 @@ impl Editor {
         let root = document
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
+        let scene_path = document.path.as_deref();
         if self.tilemap.dirty() {
+            let target = root.join("tilemap.ron");
+            if scene_path == Some(target.as_path()) {
+                self.report(format!(
+                    "Cannot save tilemap: {} is the active scene file",
+                    target.display()
+                ));
+                return false;
+            }
             match self.tilemap.save_in_root(&root) {
                 Ok(path) => info!("Saved {}", path.display()),
                 Err(error) => {
@@ -834,6 +843,14 @@ impl Editor {
             }
         }
         if self.database.dirty() {
+            let target = root.join(database::DATABASE_FILENAME);
+            if scene_path == Some(target.as_path()) {
+                self.report(format!(
+                    "Cannot save RPG database: {} is the active scene file",
+                    target.display()
+                ));
+                return false;
+            }
             match self.database.save_in_root(&root) {
                 Ok(path) => info!("Saved {}", path.display()),
                 Err(error) => {
