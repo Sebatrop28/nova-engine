@@ -283,6 +283,14 @@ fn validate_scene(
                     "{context}: asset ID {id} is not a texture"
                 )));
             }
+            if let Some(paths) = packaged {
+                let mut sidecar = assets.join(&record.relative_path).into_os_string();
+                sidecar.push(".meta.ron");
+                paths.require_exact_path(
+                    Path::new(&sidecar),
+                    &format!("{context}, sidecar for asset ID {id}"),
+                )?;
+            }
         } else if let Some(relative) = &sprite.asset_path {
             let texture = Path::new(relative);
             if relative.ends_with(std::path::is_separator)

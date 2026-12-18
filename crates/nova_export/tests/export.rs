@@ -190,6 +190,31 @@ fn android_rejects_bad_project_content_and_config_without_creating_output() {
 }
 
 #[test]
+fn android_rejects_a_referenced_texture_with_a_mis_cased_sidecar() {
+    let sample = Sample::new();
+    let config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();
+    let expected_sidecar = sample.project.join(SIDECAR);
+    fs::remove_file(&expected_sidecar).unwrap();
+    let mis_cased_sidecar = "assets/textures/Orbital-relay.png.meta.ron";
+    sample.write(mis_cased_sidecar, METADATA);
+
+    let error = export_android(&sample.manifest, &config, &sample.bundle)
+        .unwrap_err()
+        .to_string();
+    let expected_error = if expected_sidecar.is_file() {
+        "sidecar for asset ID orbital-relay-patch"
+    } else {
+        "missing asset ID orbital-relay-patch"
+    };
+    assert!(error.contains(expected_error), "{error}");
+    assert!(!sample.bundle.exists());
+
+    fs::remove_file(sample.project.join(mis_cased_sidecar)).unwrap();
+    sample.write(SIDECAR, METADATA);
+    export_android(&sample.manifest, &config, &sample.bundle).unwrap();
+}
+
+#[test]
 fn rejects_invalid_manifest_and_missing_entry_scene_before_copying() {
     let sample = Sample::new();
     sample.write("project.ron", r#"(version: 1, name: "Incomplete")"#);

@@ -43,7 +43,8 @@ windowed rendering or graphics-driver compatibility.
 
 `cargo test --locked -p nova_export` covers Android app ID, name, version
 and SDK validation; missing assets and scripts, non-UTF-8 referenced scripts,
-and missing or malformed scenes. The CLI test removes Android tool
+missing or malformed scenes, and case-mismatched imported texture sidecars.
+The CLI test removes Android tool
 environment variables and clears PATH, then removes the source project and
 relocates the output before checking Gradle settings, NativeActivity and
 export manifests, app label escaping, native runtime sources, and copied
