@@ -1,26 +1,36 @@
 # Changelog
 
-## Unreleased
+## v0.2.0-alpha (prerelease)
+
+This is an alpha prerelease, not a stable release. See
+[GitHub Releases](https://github.com/Sebatrop28/nova-engine/releases/tag/v0.2.0-alpha)
+for the standalone Windows and Linux x86-64 archives and their SHA-256
+checksums.
 
 - Guard the standalone runtime against editor and egui dependencies in CI
   and smoke-test it without Cargo on Linux and Windows (#29).
-- Load standalone projects from `project.ron` or `--project DIR`, with
-  project-relative scene and asset paths, inline input maps, and CLI
-  overrides (#31).
-- Add an editor Project Manager for creating and opening projects, switching
+- Load standalone projects from `project.ron` in the working directory or
+  the directory passed to `--project DIR`, with project-relative scene and
+  asset paths, inline input maps, and CLI overrides (#31).
+- Add **File > Project Manager** for creating and opening projects, switching
   with unsaved-change confirmation, and reopening recent projects. Editor
-  Play and export can use bundled sibling executables without Cargo (#32).
-- Add bounded Rhai and Visual Script animation and audio commands and
-  apply them to entity playback in the native and WebAssembly runtime
-  (#30, #33).
-- Package custom project asset roots under bundled `assets/` and preserve
-  input maps in Desktop, Android, and WebAssembly exports (#34).
-- Add persistent English, Spanish, Portuguese, French, and German editor
-  UI preferences via View → Language (#35).
+  Play and Export launch the bundled sibling binaries without Cargo (#32).
+- Add bounded Rhai and Visual Script controls to play or stop sprite
+  animations and audio and set audio volume on the scripted entity in the
+  native and WebAssembly runtimes (#30, #33).
+- Package a custom project `asset_root` under bundled `assets/` and preserve
+  `input_map` in Desktop, Android, and WebAssembly exports (#34).
+- Add persistent English (EN), Spanish (ES), Portuguese (PT), French (FR),
+  and German (DE) editor UI preferences via **View > Language** (#35).
 - Record the [Dynamic Workflow integration run](TEST_REPORT.md#dynamic-workflow-milestone-integration):
   226 workspace tests passed on Linux, with no failures or ignored tests.
-- Publish standalone Windows and Linux x86-64 archives containing the editor,
-  runtime, exporter, samples, and SHA-256 checksums on GitHub Releases.
+- Package the editor, runtime, exporter, and samples in the standalone
+  archives.
+
+The milestone run did not verify Android APK assembly or device/emulator
+startup, browser execution of the current WebAssembly bundle, audible
+playback, real-display or hardware GPU rendering, or manual visual review
+of the editor or its translations.
 
 ## v0.1.0-alpha — 2026-12-18 (prerelease)
 
