@@ -91,12 +91,7 @@ impl Viewport {
             if let Some(sprite) = &entity.sprite {
                 let points = quad(Vec2::from_array(sprite.size)).map(project);
                 if points.iter().all(|point| point.is_finite()) {
-                    let tint = Color32::from_rgba_unmultiplied(
-                        channel(sprite.color[0]),
-                        channel(sprite.color[1]),
-                        channel(sprite.color[2]),
-                        channel(sprite.color[3]),
-                    );
+                    let tint = sprite_tint(sprite.color);
                     if let Some(texture) = self.texture(ui.ctx(), &scene_dir, &asset_root, sprite) {
                         paint_sprite(&painter, points, tint, texture);
                     } else {
@@ -325,8 +320,14 @@ fn cross(a: egui::Vec2, b: egui::Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
 
-fn channel(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+fn sprite_tint([red, green, blue, alpha]: [f32; 4]) -> Color32 {
+    let alpha = alpha.clamp(0.0, 1.0);
+    // bevy_egui decodes the vertex RGB to linear before premultiplied blending.
+    let [red, green, blue] = [red, green, blue].map(|channel| {
+        let linear = egui::ecolor::linear_from_gamma(channel.clamp(0.0, 1.0));
+        egui::ecolor::gamma_u8_from_linear_f32(linear * alpha)
+    });
+    Color32::from_rgba_premultiplied(red, green, blue, (alpha * 255.0).round() as u8)
 }
 
 fn paint_sprite(
@@ -355,6 +356,14 @@ fn paint_sprite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprite_tint_premultiplies_in_linear_space_for_the_viewport_shader() {
+        let [r, g, b, _] = [0.94, 0.75, 0.38, 1.0];
+        assert_eq!(sprite_tint([r, g, b, 0.5]).to_array(), [176, 140, 69, 128]);
+        assert_eq!(sprite_tint([r, g, b, 1.0]).to_array(), [240, 191, 97, 255]);
+        assert_eq!(sprite_tint([r, g, b, 0.0]), Color32::TRANSPARENT);
+    }
 
     #[test]
     fn colliders_use_world_center_and_unscaled_axis_aligned_dimensions() {
