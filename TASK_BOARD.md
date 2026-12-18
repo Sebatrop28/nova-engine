@@ -14,7 +14,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | PLAY-02 | Gameplay | P2 | Implemented: optional 2D rigid bodies and colliders in scene v2 with v1 migration, fixed-step runtime simulation, and a Physics Lab sample demonstrating body and platform collisions. |
 | SCRIPT-01 | Scripting | P3 | Done in `nova_scripting`, `nova_core`, and `nova_runtime`: optional `Script` scene component, runtime `on_start`/`on_update(dt)` execution with 2D transform mutation and non-panicking error reporting, sample `assets/scenes/scripted.ron` + `scripted.rhai`, and round-trip/runtime tests. |
 | CORE-02 | Core Engine | P4 | The runtime loads and renders standalone 2D RON scenes, including scripted gameplay with keyboard input. Runtime project loading remains open. |
-| EXPORT-02 | Export | P5 | Inventory Android toolchain and packaging constraints; define an Android format and sample launch check for the independent runtime. |
+| EXPORT-03 | Export | P5 | Build the exported sample APK with an installed SDK/NDK, verify scene/assets/scripts on a device or emulator, and document mobile input and graphics constraints. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
 
 QA-01 is the remaining P0 follow-up on this board.
@@ -28,3 +28,4 @@ QA-01 is the remaining P0 follow-up on this board.
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
 | PLAY-03 | Gameplay | P2 | Optional `AudioSource` components with imported audio IDs, volume, looping, and autoplay; includes a WAV chime scene and headless runtime coverage. |
 | EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |
+| EXPORT-02 | Export | P5 | Android CLI and library target with config and content validation, standalone Gradle/native runtime project generation, and SDK-free workspace tests. |
