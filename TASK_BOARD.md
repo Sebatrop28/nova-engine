@@ -1,6 +1,6 @@
 # NOVA task board
 
-All tasks below are open and scoped to start independently on separate branches.
+Open tasks below are scoped to start independently on separate branches.
 Use stand-in data or fixtures rather than waiting for another specialist's
 implementation; integrate through the contracts in [Architecture](ARCHITECTURE.md).
 Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
@@ -19,3 +19,9 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 
 Start with QA-01, the only remaining P0 follow-up on this board. CORE-01,
 EDITOR-01, and ASSET-01 are the first parallel P1 candidates.
+
+## Completed
+
+| ID | Area | Priority | Delivered |
+| --- | --- | --- | --- |
+| EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |

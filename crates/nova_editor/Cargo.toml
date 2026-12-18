@@ -7,4 +7,9 @@ edition.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
 egui.workspace = true
+egui_dock = { version = "=0.18.0", features = ["serde"] }
 nova_core.workspace = true
+ron.workspace = true
+serde.workspace = true
+tracing = "=0.1.45"
+tracing-subscriber = "=0.3.24"
