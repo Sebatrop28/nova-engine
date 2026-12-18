@@ -15,6 +15,17 @@ GPU rendering are not verified by the workspace audit.
 
 ## Quick Start
 
+### Download a release
+
+Download the **Windows x86-64** `.zip` or **Linux x86-64** `.tar.gz` from
+[GitHub Releases](https://github.com/Sebatrop28/nova-engine/releases). Extract
+the archive and launch `nova_editor.exe` (Windows) or `./nova_editor` (Linux)
+from the extracted directory. Keep `nova_runtime` and `nova_export` beside the
+editor so Play and Export work. No Rust or Cargo installation is needed.
+The Linux build uses the system's X11, graphics, and ALSA runtime libraries.
+
+### Build from source
+
 Install [Rustup](https://rustup.rs/) (the repository pins Rust `1.100.0` in `rust-toolchain.toml`).
 
 On Ubuntu/Debian, install the X11, graphics, and ALSA development libraries first:

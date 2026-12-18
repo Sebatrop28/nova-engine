@@ -1,0 +1,186 @@
+name: Release binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: "Release tag to build and upload binaries for (e.g. v0.1.0-alpha)"
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  resolve:
+    name: Resolve tagged source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.tag.outputs.commit_sha }}
+    steps:
+      - name: Resolve release tag to a commit
+        id: tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z.+_-]*$ ]]; then
+            echo "Expected a release tag starting with v and containing only letters, digits, '.', '+', '_', or '-'." >&2
+            exit 1
+          fi
+
+          endpoint="repos/$GITHUB_REPOSITORY/git"
+          object=$(gh api "$endpoint/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
+          read -r type sha <<< "$object"
+          while [[ "$type" == tag ]]; do
+            object=$(gh api "$endpoint/tags/$sha" --jq '[.object.type, .object.sha] | @tsv')
+            read -r type sha <<< "$object"
+          done
+          if [[ "$type" != commit || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Release tag '$TAG' does not point to a commit." >&2
+            exit 1
+          fi
+          printf 'commit_sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: resolve
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            archive_ext: tar.gz
+          - os: windows-latest
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            archive_ext: zip
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE_EXT: ${{ matrix.archive_ext }}
+    steps:
+      - name: Check out workflow tooling
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Check out tagged source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.resolve.outputs.commit_sha }}
+          path: source
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
+            openbox wmctrl xauth xvfb
+      - name: Install pinned Rust toolchain
+        working-directory: source
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: source
+          shared-key: release
+      - name: Build release binaries
+        working-directory: source
+        run: cargo build --release --locked -p nova_editor -p nova_runtime -p nova_export
+      - name: Package release and write checksum
+        shell: bash
+        env:
+          BIN_DIR: source/target/${{ matrix.target }}/release
+        run: |
+          name="nova-${TAG}-${PLATFORM}"
+          archive="${name}.${ARCHIVE_EXT}"
+          stage="dist/${name}"
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          mkdir -p "$stage"
+          for bin in nova_editor nova_runtime nova_export; do
+            cp "$BIN_DIR/$bin$suffix" "$stage/"
+          done
+          for item in source/assets source/README.md source/LICENSE*; do
+            if [[ -e "$item" ]]; then cp -a "$item" "$stage/"; fi
+          done
+          if [[ -d source/examples/star_collector ]]; then
+            mkdir "$stage/examples"
+            cp -a source/examples/star_collector "$stage/examples/"
+          fi
+          cd dist
+          if [[ "$ARCHIVE_EXT" == zip ]]; then
+            python -m zipfile -c "$archive" "$name"
+          else
+            tar -czf "$archive" "$name"
+          fi
+          sha256sum "$archive" > "${archive}.sha256"
+      - name: Smoke-test extracted release
+        shell: bash
+        run: |
+          name="nova-${TAG}-${PLATFORM}"
+          archive="$PWD/dist/${name}.${ARCHIVE_EXT}"
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf "$smoke_dir"' EXIT
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -e "$archive" "$smoke_dir"
+            (
+              cd "$smoke_dir/$name"
+              ./nova_export.exe --help
+              python "$GITHUB_WORKSPACE/.github/smoke_test.py" .
+            )
+          else
+            tar -xzf "$archive" -C "$smoke_dir"
+            (
+              cd "$smoke_dir/$name"
+              ./nova_export --help
+              xvfb-run -a --server-args="-screen 0 1600x900x24" python3 "$GITHUB_WORKSPACE/.github/smoke_test.py" .
+            )
+          fi
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.${{ matrix.archive_ext }}
+            dist/*.${{ matrix.archive_ext }}.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload assets to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null; then
+            flags=(--verify-tag --generate-notes)
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" "${flags[@]}"
+          fi
+          gh release upload "$TAG" dist/* --clobber
