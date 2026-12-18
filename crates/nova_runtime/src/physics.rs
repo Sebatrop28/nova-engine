@@ -83,8 +83,8 @@ pub fn step_with_tilemap(bodies: &mut [Body], map: Option<&Tilemap>) -> Vec<Cont
     contacts.into_values().collect()
 }
 
-fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
-    if body.is_trigger {
+pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
+    if !body.dynamic || body.is_trigger {
         return;
     }
     let Some(collider) = body.collider else {

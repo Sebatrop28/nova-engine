@@ -755,7 +755,11 @@ fn step_physics(
                     .parent_world
                     .transform_vector3(delta_local.extend(0.0))
                     .truncate();
+                let previous = body.position;
                 body.position += delta_world;
+                if let Some(map) = &scene.0.tilemap {
+                    physics::resolve_tiles(body, map, previous);
+                }
             }
         }
     }
@@ -1602,6 +1606,63 @@ mod tests {
         let err = scripting::resolve_script_path(&dir, "not_a_file.rhai").unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.contains("regular file"), "err={err}");
+    }
+
+    #[test]
+    fn scripted_player_movement_respects_directional_tile_collision() {
+        use nova_core::{TileCell, TileFlags, TilePassability, Tilemap, Tileset};
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-wall-{}",
+            nova_assets::AssetId::generate()
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("move.rhai"),
+            "fn on_start() { set_position(16.0, -8.0); }",
+        )
+        .unwrap();
+        let mut map = Tilemap::new([16, 16], 2, 1);
+        let mut tileset = Tileset::nova_palette(map.tile_size);
+        tileset.flags.insert(
+            1,
+            TileFlags {
+                passability: TilePassability {
+                    west: false,
+                    ..TilePassability::default()
+                },
+                ..TileFlags::default()
+            },
+        );
+        map.tilesets.push(tileset);
+        map.set(
+            2,
+            1,
+            0,
+            TileCell {
+                tileset_id: 0,
+                tile_id: 1,
+            },
+        )
+        .unwrap();
+        let mut scene = Scene::new("Directional barrier");
+        scene.tilemap = Some(map);
+        let player = scene.spawn("Player", None).unwrap();
+        scene.transform_mut(player).unwrap().translation = [14.0, -8.0];
+        *scene.rigid_body_mut(player).unwrap() = Some(RigidBody::Dynamic { velocity: [0.0; 2] });
+        *scene.collider_mut(player).unwrap() = Some(nova_core::Collider::Box { size: [2.0; 2] });
+        *scene.script_mut(player).unwrap() = Some(nova_core::Script {
+            path: "move.rhai".into(),
+        });
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        let tick = app.world().resource::<Time<Fixed>>().timestep();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(tick));
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<GamePhysics>().bodies[0].position.x,
+            15.0
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
