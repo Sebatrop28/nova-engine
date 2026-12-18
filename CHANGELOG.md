@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Publish standalone Windows and Linux x86-64 archives containing the editor,
+  runtime, exporter, samples, and SHA-256 checksums on GitHub Releases.
+
 ## v0.1.0-alpha — 2026-12-18 (prerelease)
 
 This is the first NOVA alpha, not a stable release. The Linux QA audit

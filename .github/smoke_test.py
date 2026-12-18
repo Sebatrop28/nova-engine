@@ -6,7 +6,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 TIMEOUT = 30
-BIN_DIR = Path(__file__).resolve().parents[1] / "target" / "debug"
+BIN_DIR = (
+    Path(sys.argv[1]).resolve()
+    if len(sys.argv) > 1
+    else Path(__file__).resolve().parents[1] / "target" / "debug"
+)
 
 
 @contextmanager
