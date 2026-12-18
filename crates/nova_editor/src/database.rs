@@ -512,7 +512,9 @@ impl DatabaseEditor {
                 }
                 DatabaseSection::Quests => {
                     if let Some(entry) = self.db.quests.get_mut(idx) {
-                        show_quest_editor(ui, entry, locale);
+                        ui.push_id(entry.id, |ui| {
+                            show_quest_editor(ui, entry, &self.db.switches, locale);
+                        });
                     }
                 }
                 DatabaseSection::Dialogues => {
@@ -1005,7 +1007,7 @@ fn show_enemy_editor(ui: &mut Ui, entry: &mut Enemy, locale: Locale) {
         });
 }
 
-fn show_quest_editor(ui: &mut Ui, entry: &mut Quest, locale: Locale) {
+fn show_quest_editor(ui: &mut Ui, entry: &mut Quest, switches: &[SwitchDef], locale: Locale) {
     egui::Grid::new("db_quest_grid")
         .num_columns(2)
         .show(ui, |ui| {
@@ -1021,6 +1023,36 @@ fn show_quest_editor(ui: &mut Ui, entry: &mut Quest, locale: Locale) {
             );
             edit_stat(ui, locale, TextKey::DbGoldReward, &mut entry.reward.gold);
         });
+    let mut removed = None;
+    for (index, objective) in entry.objectives.iter().enumerate() {
+        let QuestObjective::SetSwitch { switch_id, value } = objective else {
+            continue;
+        };
+        ui.push_id(index, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr(locale, TextKey::DbRequiredSwitch));
+                let name = switches
+                    .iter()
+                    .find(|switch| switch.id == *switch_id)
+                    .map_or("", |switch| switch.name.as_str());
+                ui.label(format!("#{switch_id}: {name}"));
+                ui.label(tr(
+                    locale,
+                    if *value {
+                        TextKey::PortTrue
+                    } else {
+                        TextKey::PortFalse
+                    },
+                ));
+                if ui.small_button(tr(locale, TextKey::Delete)).clicked() {
+                    removed = Some(index);
+                }
+            });
+        });
+    }
+    if let Some(index) = removed {
+        entry.objectives.remove(index);
+    }
 }
 
 fn new_dialogue_node(id: u32) -> DialogueNode {
@@ -1235,6 +1267,65 @@ mod tests {
         }
         assert_eq!(editor.db, before);
         editor.db.validate().unwrap();
+    }
+
+    #[test]
+    fn removing_a_quest_switch_objective_allows_deleting_its_switch() {
+        let mut db = RpgDatabase::starter_defaults();
+        let switch_index = db.add_switch();
+        let switch_id = db.switches[switch_index].id;
+        let target = RecordRef::Switch(switch_id);
+        let unrelated = db.quests[0].objectives.clone();
+        db.quests[0].objectives.push(QuestObjective::SetSwitch {
+            switch_id,
+            value: true,
+        });
+        let locale = Locale::Fr;
+        assert!(check_delete(&db, target, locale)
+            .unwrap_err()
+            .contains(&db.quests[0].name));
+
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_quest_editor(ui, &mut db.quests[0], &db.switches, locale);
+                    });
+                },
+            )
+        };
+        let pos = frame(Vec::new())
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == tr(locale, TextKey::Delete) => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("quest switch objective has a localized delete control");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        let _ = frame(vec![click(false)]);
+
+        assert_eq!(db.quests[0].objectives, unrelated);
+        check_delete(&db, target, locale).unwrap();
+        db.switches.remove(switch_index);
+        db.validate().unwrap();
     }
 
     #[test]
