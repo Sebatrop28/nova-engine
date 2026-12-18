@@ -282,6 +282,43 @@ impl TilemapDraft {
         true
     }
 
+    pub(crate) fn paint_line(
+        &mut self,
+        kind: TileLayerKind,
+        from: (u32, u32),
+        to: (u32, u32),
+        tile: Option<u16>,
+    ) -> bool {
+        let mut x0 = from.0 as i64;
+        let mut y0 = from.1 as i64;
+        let x1 = to.0 as i64;
+        let y1 = to.1 as i64;
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let mut changed = false;
+        loop {
+            if x0 >= 0 && y0 >= 0 && self.set(kind, x0 as u32, y0 as u32, tile) {
+                changed = true;
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn fill_rect(
         &mut self,
         kind: TileLayerKind,
@@ -433,6 +470,7 @@ pub(crate) struct TilemapEditor {
     pub(crate) zoom: f32,
     pan: egui::Vec2,
     stroke_snapshot: Option<TilemapDraft>,
+    last_stroke_cell: Option<(u32, u32)>,
     rect_anchor: Option<(u32, u32)>,
     loaded_root: Option<PathBuf>,
     width_input: u32,
@@ -455,6 +493,7 @@ impl Default for TilemapEditor {
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             stroke_snapshot: None,
+            last_stroke_cell: None,
             rect_anchor: None,
             loaded_root: None,
         }
@@ -890,14 +929,19 @@ impl TilemapEditor {
                     }
                 } else if response.drag_started_by(PointerButton::Primary) {
                     self.stroke_snapshot = Some(self.draft.clone());
+                    self.last_stroke_cell = hovered_cell;
                     if let Some((x, y)) = hovered_cell {
                         self.draft.set(self.active_layer, x, y, brush_value);
                     }
                 } else if primary_down && self.stroke_snapshot.is_some() {
-                    if let Some((x, y)) = hovered_cell {
-                        self.draft.set(self.active_layer, x, y, brush_value);
+                    if let Some(cell) = hovered_cell {
+                        let start = self.last_stroke_cell.unwrap_or(cell);
+                        self.draft
+                            .paint_line(self.active_layer, start, cell, brush_value);
+                        self.last_stroke_cell = Some(cell);
                     }
                 } else if let Some(before) = self.stroke_snapshot.take() {
+                    self.last_stroke_cell = None;
                     if before != self.draft {
                         let after = std::mem::replace(&mut self.draft, before);
                         self.commit(after);
@@ -1052,5 +1096,18 @@ mod tests {
 
         assert_eq!(editor.draft.get(TileLayerKind::Decoration, 1, 1), None);
         assert!(!editor.draft.layer(TileLayerKind::Decoration).visible);
+    }
+
+    #[test]
+    fn paint_line_interpolates_continuous_strokes_without_gaps() {
+        let mut map = TilemapDraft::new(8, 8, 32);
+        assert!(map.paint_line(TileLayerKind::Ground, (1, 1), (5, 3), Some(3)));
+        for (x, y) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)] {
+            assert_eq!(map.get(TileLayerKind::Ground, x, y), Some(3));
+        }
+        assert!(map.paint_line(TileLayerKind::Ground, (5, 3), (1, 1), None));
+        for (x, y) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)] {
+            assert_eq!(map.get(TileLayerKind::Ground, x, y), None);
+        }
     }
 }
