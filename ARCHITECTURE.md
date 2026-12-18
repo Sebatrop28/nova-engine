@@ -49,8 +49,10 @@ in bootstrap CI.
 - Transforms are parent-local, with XY translation and scale, and
   counterclockwise rotation in radians. A sprite has an sRGBA tint, a
   size in world units and an optional image path. For a scene passed to
-  the runtime, PNG paths are relative to that scene file's directory;
-  without an image the sprite is a solid rectangle. This does not
+  the runtime, PNG paths are relative to that scene file's directory.
+  The runtime rejects absolute paths or relative paths that escape that
+  directory before creating a window. Without an image the sprite is a
+  solid rectangle. This does not
   implement importing or an asset registry.
 - `cargo run --locked -p nova_runtime -- [scene.ron]` renders a scene.
   With no path, the runtime uses the embedded

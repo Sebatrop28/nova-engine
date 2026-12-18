@@ -36,10 +36,13 @@ impl Args {
     }
 
     fn load_scene(&self) -> Result<Scene, String> {
-        match &self.scene {
-            Some(path) => Scene::load(path).map_err(|error| format!("{}: {error}", path.display())),
-            None => Scene::from_ron(SAMPLE_SCENE).map_err(|error| format!("sample scene: {error}")),
-        }
+        let (scene, source) = match &self.scene {
+            Some(path) => (Scene::load(path), path.display().to_string()),
+            None => (Scene::from_ron(SAMPLE_SCENE), "sample scene".into()),
+        };
+        let scene = scene.map_err(|error| format!("{source}: {error}"))?;
+        validate_sprite_paths(&scene).map_err(|error| format!("{source}: {error}"))?;
+        Ok(scene)
     }
 
     fn asset_directory(&self) -> Result<String, String> {
@@ -58,6 +61,24 @@ impl Args {
                 )
             })
     }
+}
+
+fn validate_sprite_paths(scene: &Scene) -> Result<(), String> {
+    for entity in scene.entities() {
+        if let Some(path) = entity
+            .sprite
+            .as_ref()
+            .and_then(|sprite| sprite.asset_path.as_deref())
+        {
+            if AssetPath::from_path(Path::new(path)).is_unapproved() {
+                return Err(format!(
+                    "sprite texture path {path:?} for entity {} must be relative to and stay inside the scene directory",
+                    entity.id()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Resource)]
@@ -203,6 +224,31 @@ mod tests {
             Args::default().load_scene().unwrap()
         );
         assert!(Args::parse(["one.ron".into(), "two.ron".into()]).is_err());
+    }
+
+    #[test]
+    fn sprite_texture_paths_must_stay_inside_the_scene_directory() {
+        let mut scene = Scene::new("Textures");
+        let sprite = scene.spawn("Ship", None).unwrap();
+        for (path, valid) in [
+            ("textures/ship.png", true),
+            ("textures/../../ship.png", false),
+            ("../textures/ship.png", false),
+            ("/textures/ship.png", false),
+        ] {
+            *scene.sprite_mut(sprite).unwrap() = Some(nova_core::Sprite {
+                asset_path: Some(path.into()),
+                color: [1.0; 4],
+                size: [32.0; 2],
+            });
+            if valid {
+                validate_sprite_paths(&scene).unwrap();
+            } else {
+                let error = validate_sprite_paths(&scene).unwrap_err();
+                assert!(error.contains(path));
+                assert!(error.contains("must be relative to and stay inside the scene directory"));
+            }
+        }
     }
 
     #[test]
