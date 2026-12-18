@@ -1,4 +1,6 @@
-use nova_export::{export, ExportManifest};
+use nova_export::{
+    export, export_android, AndroidExportConfig, AndroidExportManifest, ExportManifest,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,6 +16,8 @@ const TEXTURE: &str = "assets/textures/orbital-relay.png";
 const PNG: &[u8] = include_bytes!("../../../assets/textures/orbital-relay.png");
 const SIDECAR: &str = "assets/textures/orbital-relay.png.meta.ron";
 const METADATA: &str = include_str!("../../../assets/textures/orbital-relay.png.meta.ron");
+const ANDROID: &str = include_str!("fixtures/android.ron");
+const AUDIO_SCENE: &str = include_str!("../../../assets/scenes/audio.ron");
 
 struct Sample {
     dir: TempDir,
@@ -63,6 +67,176 @@ impl Sample {
         assert!(error.to_string().contains(expected), "{error}");
         assert!(!self.bundle.exists());
     }
+}
+
+#[test]
+fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
+    let sample = Sample::new();
+    let config = sample.project.join("android.ron");
+    fs::write(&config, ANDROID).unwrap();
+    sample.write("scenes/audio.ron", AUDIO_SCENE);
+    sample.write(
+        "assets/audio/chime.wav",
+        include_bytes!("../../../assets/audio/chime.wav"),
+    );
+    sample.write(
+        "assets/audio/chime.wav.meta.ron",
+        include_str!("../../../assets/audio/chime.wav.meta.ron"),
+    );
+    assert_success(
+        Command::new(EXPORTER)
+            .args(["--target", "android"])
+            .arg(&sample.manifest)
+            .arg(&config)
+            .arg(&sample.bundle)
+            .env_remove("ANDROID_HOME")
+            .env_remove("ANDROID_SDK_ROOT")
+            .env_remove("ANDROID_NDK_HOME")
+            .env_remove("JAVA_HOME")
+            .env("PATH", "")
+            .output()
+            .unwrap(),
+    );
+    let expected: Vec<_> = [
+        ENTRY,
+        "scenes/second.ron",
+        "scenes/audio.ron",
+        "assets/audio/chime.wav",
+        "assets/audio/chime.wav.meta.ron",
+        TEXTURE,
+        SIDECAR,
+        "scenes/Relay Area/scripts/relay.rhai",
+        "scripts/common.rhai",
+    ]
+    .into_iter()
+    .map(|path| (path, fs::read(sample.project.join(path)).unwrap()))
+    .collect();
+    fs::remove_dir_all(&sample.project).unwrap();
+    let moved = sample.dir.path().join("relocated android project");
+    fs::rename(sample.bundle, &moved).unwrap();
+    let read = |path| fs::read_to_string(moved.join(path)).unwrap();
+    let assets = moved.join("src/main/assets");
+    for (path, bytes) in expected {
+        assert_eq!(fs::read(assets.join(path)).unwrap(), bytes, "{path}");
+    }
+    let manifest: AndroidExportManifest =
+        ron::from_str(&read("src/main/assets/export.ron")).unwrap();
+    assert_eq!(manifest.version, 1);
+    assert_eq!(manifest.name, "Orbital Relay Export");
+    assert_eq!(manifest.platform, "android");
+    assert_eq!(manifest.entry_scene, ENTRY);
+    assert_eq!(manifest.assets_dir, "assets");
+    assert_eq!(
+        manifest.android,
+        ron::from_str::<AndroidExportConfig>(ANDROID).unwrap()
+    );
+    let gradle = read("build.gradle");
+    for expected in [
+        "applicationId = 'io.nova.orbital_relay'",
+        "compileSdk = 35",
+        "minSdk = 24",
+        "targetSdk = 35",
+        "versionCode = 42",
+        r"versionName = '1.2\'s \\ beta'",
+        "'cargo', 'ndk', '--platform', '24', '-t', 'arm64-v8a', '-t', 'x86_64'",
+    ] {
+        assert!(gradle.contains(expected), "{gradle}");
+    }
+    assert!(read("settings.gradle").contains("google()"));
+    let xml = read("src/main/AndroidManifest.xml");
+    for expected in [
+        "android.app.NativeActivity",
+        "android:label=\"@string/app_name\"",
+        "android:exported=\"true\"",
+        "android:configChanges=\"orientation|screenSize|keyboardHidden|uiMode\"",
+        "android:name=\"android.app.lib_name\" android:value=\"nova_runtime\"",
+        "android.intent.category.LAUNCHER",
+    ] {
+        assert!(xml.contains(expected), "{xml}");
+    }
+    assert!(read("src/main/res/values/strings.xml")
+        .contains(r#"&amp; &lt;Relay&gt; \&quot;Deluxe\&quot;"#));
+    assert!(read("README.md").contains("gradle assembleDebug"));
+    assert!(read("Cargo.toml").contains("android-native-activity"));
+    assert!(read("crates/nova_runtime/Cargo.toml").contains("crate-type = [\"cdylib\"]"));
+    assert!(read("crates/nova_runtime/src/android.rs").contains("#[bevy_main]"));
+    assert!(read("crates/nova_runtime/src/audio.rs").contains("struct AudioAssets"));
+    let content = read("crates/nova_runtime/src/packaged.rs");
+    assert!(content.contains(&format!("const ENTRY_SCENE: &str = {ENTRY:?};")));
+    assert!(content.contains("scenes/Relay Area/scripts/relay.rhai"));
+    assert!(content.contains("export.ron"));
+}
+
+#[test]
+fn android_rejects_bad_project_content_and_config_without_creating_output() {
+    let sample = Sample::new();
+    let mut config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();
+    let expect_error = |config: &AndroidExportConfig, expected: &str| {
+        let error = export_android(&sample.manifest, config, &sample.bundle)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!sample.bundle.exists());
+    };
+    let application_id = std::mem::replace(&mut config.application_id, "io.1relay".into());
+    expect_error(&config, "application_id");
+    config.application_id = application_id;
+    fs::remove_file(sample.project.join(TEXTURE)).unwrap();
+    expect_error(&config, "missing asset ID orbital-relay-patch");
+    sample.write(TEXTURE, PNG);
+    sample.write("scenes/audio.ron", AUDIO_SCENE);
+    expect_error(&config, "missing asset ID nova-chime");
+    sample.write(
+        "scenes/audio.ron",
+        AUDIO_SCENE.replace("nova-chime", "orbital-relay-patch"),
+    );
+    expect_error(
+        &config,
+        "asset ID orbital-relay-patch is not an audio asset",
+    );
+    fs::remove_file(sample.project.join("scenes/audio.ron")).unwrap();
+    let mut entry = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = entry.entities()[0].id();
+    *entry.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "missing.rhai".into(),
+    });
+    sample.write(ENTRY, entry.to_ron().unwrap());
+    expect_error(&config, "missing.rhai");
+    sample.write("scenes/Relay Area/missing.rhai", [0xff]);
+    expect_error(&config, "UTF-8");
+    fs::remove_file(sample.project.join("scenes/Relay Area/missing.rhai")).unwrap();
+    sample.write("scenes/Relay Area/Missing.rhai", "fn on_start() {}");
+    expect_error(&config, "script on entity");
+    sample.write(ENTRY, TEXTURED);
+    sample.write("scenes/second.ron", "malformed!");
+    expect_error(&config, "second.ron");
+    fs::remove_file(sample.project.join(ENTRY)).unwrap();
+    expect_error(&config, "entry scene");
+}
+
+#[test]
+fn android_rejects_a_referenced_texture_with_a_mis_cased_sidecar() {
+    let sample = Sample::new();
+    let config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();
+    let expected_sidecar = sample.project.join(SIDECAR);
+    fs::remove_file(&expected_sidecar).unwrap();
+    let mis_cased_sidecar = "assets/textures/Orbital-relay.png.meta.ron";
+    sample.write(mis_cased_sidecar, METADATA);
+
+    let error = export_android(&sample.manifest, &config, &sample.bundle)
+        .unwrap_err()
+        .to_string();
+    let expected_error = if expected_sidecar.is_file() {
+        "sidecar for asset ID orbital-relay-patch"
+    } else {
+        "missing asset ID orbital-relay-patch"
+    };
+    assert!(error.contains(expected_error), "{error}");
+    assert!(!sample.bundle.exists());
+
+    fs::remove_file(sample.project.join(mis_cased_sidecar)).unwrap();
+    sample.write(SIDECAR, METADATA);
+    export_android(&sample.manifest, &config, &sample.bundle).unwrap();
 }
 
 #[test]

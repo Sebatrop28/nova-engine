@@ -56,6 +56,20 @@ must then make the launcher fail. The existing Linux and Windows workspace
 CI jobs run this test. It verifies startup and asset resolution, not
 windowed rendering or graphics-driver compatibility.
 
+## Android export coverage
+
+`cargo test --locked -p nova_export` covers Android app ID, name, version
+and SDK validation; missing assets and scripts, non-UTF-8 referenced scripts,
+missing or malformed scenes, and case-mismatched imported texture sidecars.
+The CLI test removes Android tool
+environment variables and clears PATH, then removes the source project and
+relocates the output before checking Gradle settings, NativeActivity and
+export manifests, app label escaping, native runtime sources, and copied
+content (including scene-relative scripts and asset sidecars).
+
+The tests are in the existing Linux and Windows workspace CI matrix and
+require no JDK, Gradle, Android SDK, or NDK. They do not build or run an APK.
+
 ## Input action coverage
 
 - `nova_core`: standalone binding maps parse custom action names, reject
