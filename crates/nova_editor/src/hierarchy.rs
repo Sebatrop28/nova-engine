@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use egui::Ui;
 use nova_core::{EntityId, SceneEntity};
+use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::document::Document;
 
@@ -11,14 +12,23 @@ pub(crate) struct Hierarchy {
 }
 
 impl Hierarchy {
-    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Result<(), String> {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        locale: Locale,
+    ) -> Result<(), String> {
+        let t = |key| tr(locale, key);
         let mut action = Ok(());
         ui.horizontal(|ui| {
-            if ui.button("+ Root").clicked() {
+            if ui.button(t(TextKey::AddRoot)).clicked() {
                 action = doc.create(None);
             }
             if ui
-                .add_enabled(doc.selection.is_some(), egui::Button::new("+ Child"))
+                .add_enabled(
+                    doc.selection.is_some(),
+                    egui::Button::new(t(TextKey::AddChild)),
+                )
                 .clicked()
             {
                 action = doc.create(doc.selection);
@@ -75,7 +85,7 @@ impl Hierarchy {
             }
         }
         if doc.scene().entities().is_empty() {
-            ui.weak("This scene has no entities.");
+            ui.weak(t(TextKey::NoEntities));
         }
         doc.selection = selection;
 
@@ -88,10 +98,10 @@ impl Hierarchy {
                 .selected_text(
                     current_parent
                         .and_then(|id| doc.scene().entity(id))
-                        .map_or("Root", |entity| &entity.name),
+                        .map_or(t(TextKey::Root), |entity| &entity.name),
                 )
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut parent, None, "Root");
+                    ui.selectable_value(&mut parent, None, t(TextKey::Root));
                     for candidate in doc
                         .scene()
                         .entities()
@@ -110,12 +120,12 @@ impl Hierarchy {
             }
 
             ui.horizontal(|ui| {
-                if ui.button("Rename").clicked() {
+                if ui.button(t(TextKey::Rename)).clicked() {
                     self.rename = doc.selected().map(|entity| (id, entity.name.clone()));
                 }
                 if ui
-                    .button("Delete")
-                    .on_hover_text("Delete this entity and its descendants")
+                    .button(t(TextKey::Delete))
+                    .on_hover_text(t(TextKey::DeleteEntityHelp))
                     .clicked()
                 {
                     action = doc.delete(id);
@@ -129,12 +139,12 @@ impl Hierarchy {
         {
             ui.horizontal(|ui| {
                 let response = ui.text_edit_singleline(&mut name);
-                if ui.button("Apply").clicked()
+                if ui.button(t(TextKey::Apply)).clicked()
                     || (response.lost_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter)))
                 {
                     action = doc.rename(id, name);
-                } else if !ui.button("Cancel").clicked() {
+                } else if !ui.button(t(TextKey::Cancel)).clicked() {
                     self.rename = Some((id, name));
                 }
             });

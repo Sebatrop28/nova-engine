@@ -6,17 +6,18 @@ use std::thread::{self, JoinHandle};
 
 use bevy::log::BoxedLayer;
 use bevy::prelude::{App, Resource};
+use nova_editor::i18n::{tr, Locale, TextKey};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 const LOG_LIMIT: usize = 512;
-const LEVELS: [(Level, &str); 5] = [
-    (Level::TRACE, "All levels"),
-    (Level::DEBUG, "Debug and above"),
-    (Level::INFO, "Info and above"),
-    (Level::WARN, "Warnings and errors"),
-    (Level::ERROR, "Errors only"),
+const LEVELS: [(Level, TextKey); 5] = [
+    (Level::TRACE, TextKey::AllLevels),
+    (Level::DEBUG, TextKey::DebugAndAbove),
+    (Level::INFO, TextKey::InfoAndAbove),
+    (Level::WARN, TextKey::WarningsAndErrors),
+    (Level::ERROR, TextKey::ErrorsOnly),
 ];
 
 #[derive(Clone, Resource)]
@@ -173,35 +174,36 @@ impl Default for Console {
 }
 
 impl Console {
-    fn toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+    fn toolbar(&mut self, ui: &mut egui::Ui, locale: Locale) -> egui::Response {
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("log_level")
-                .selected_text(
+                .selected_text(tr(
+                    locale,
                     LEVELS
                         .iter()
                         .find(|(level, _)| *level == self.level)
                         .unwrap()
                         .1,
-                )
+                ))
                 .show_ui(ui, |ui| {
                     for (level, label) in LEVELS {
-                        ui.selectable_value(&mut self.level, level, label);
+                        ui.selectable_value(&mut self.level, level, tr(locale, label));
                     }
                 });
-            ui.button("Clear")
+            ui.button(tr(locale, TextKey::Clear))
         })
         .inner
     }
 
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, buffer: &LogBuffer) {
-        if self.toolbar(ui).clicked() {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, buffer: &LogBuffer, locale: Locale) {
+        if self.toolbar(ui, locale).clicked() {
             buffer.clear();
         }
         ui.separator();
 
         let records = buffer.matching(self.level);
         if records.is_empty() {
-            ui.weak("No log entries match the current filter.");
+            ui.weak(tr(locale, TextKey::NoLogs));
         }
         egui::ScrollArea::both()
             .stick_to_bottom(true)
@@ -320,7 +322,7 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let toolbar_top = ui.cursor().top();
                 let right = ui.clip_rect().right();
-                let clear = console.toolbar(ui);
+                let clear = console.toolbar(ui, Locale::En);
 
                 assert!(clear.rect.top() >= toolbar_top + ui.spacing().interact_size.y);
                 assert!(clear.rect.right() <= right);

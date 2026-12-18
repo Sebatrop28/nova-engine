@@ -4,6 +4,7 @@ use nova_core::{
     AudioSource, Camera2D, Collider, Damage, Health, RigidBody, SceneEntity, Script, Sprite,
     SpriteAnimation, SpriteClip, SpriteFrames,
 };
+use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::document::Document;
 
@@ -134,10 +135,16 @@ impl Inspector {
         })
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Result<(), String> {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        locale: Locale,
+    ) -> Result<(), String> {
+        let t = |key| tr(locale, key);
         let Some(selected) = doc.selected() else {
             self.0 = None;
-            ui.weak("Select an entity to inspect it.");
+            ui.weak(t(TextKey::InspectEmpty));
             return Ok(());
         };
         if self
@@ -149,50 +156,55 @@ impl Inspector {
         }
         let draft = self.0.as_mut().unwrap();
         let entity = &mut draft.entity;
-        ui.weak(format!("Entity {}", entity.id()));
-        text_field(ui, "Name", &mut entity.name);
+        ui.weak(format!("{} {}", t(TextKey::Entity), entity.id()));
+        text_field(ui, t(TextKey::Name), &mut entity.name);
         ui.separator();
 
-        optional(ui, "Script", &mut entity.script, || Script {
+        optional(ui, t(TextKey::Script), &mut entity.script, || Script {
             path: String::new(),
         });
         if let Some(script) = &mut entity.script {
-            text_field(ui, "Script path", &mut script.path);
+            text_field(ui, t(TextKey::ScriptPath), &mut script.path);
         }
         optional(
             ui,
-            "SpriteAnimation",
+            t(TextKey::SpriteAnimation),
             &mut entity.sprite_animation,
             default_animation,
         );
         if let Some(animation) = &mut entity.sprite_animation {
-            animation_fields(ui, animation, &mut draft.new_clip);
+            animation_fields(ui, animation, &mut draft.new_clip, locale);
         }
         ui.separator();
 
-        ui.strong("Transform 2D");
-        vector(ui, "Position", &mut entity.transform.translation, 1.0);
+        ui.strong(t(TextKey::Transform2d));
+        vector(
+            ui,
+            t(TextKey::Position),
+            &mut entity.transform.translation,
+            1.0,
+        );
         ui.horizontal(|ui| {
-            ui.label("Rotation");
+            ui.label(t(TextKey::Rotation));
             ui.add(
                 DragValue::new(&mut entity.transform.rotation)
                     .speed(0.01)
                     .suffix(" rad"),
             );
         });
-        vector(ui, "Scale", &mut entity.transform.scale, 0.01);
+        vector(ui, t(TextKey::Scale), &mut entity.transform.scale, 0.01);
         ui.separator();
 
-        optional(ui, "Sprite", &mut entity.sprite, || Sprite {
+        optional(ui, t(TextKey::Sprite), &mut entity.sprite, || Sprite {
             asset_id: None,
             asset_path: None,
             color: [1.0; 4],
             size: [32.0; 2],
         });
         if let Some(sprite) = &mut entity.sprite {
-            vector(ui, "Size", &mut sprite.size, 1.0);
+            vector(ui, t(TextKey::Size), &mut sprite.size, 1.0);
             ui.horizontal(|ui| {
-                ui.label("Tint");
+                ui.label(t(TextKey::Tint));
                 let [red, green, blue, _] = sprite.color;
                 let original =
                     [red, green, blue].map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -208,22 +220,27 @@ impl Inspector {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Opacity");
+                ui.label(t(TextKey::Opacity));
                 opacity(ui, &mut sprite.color[3]);
             });
-            text_field(ui, "Asset ID", &mut draft.asset_id);
-            text_field(ui, "Legacy path", &mut draft.asset_path);
+            text_field(ui, t(TextKey::AssetId), &mut draft.asset_id);
+            text_field(ui, t(TextKey::LegacyPath), &mut draft.asset_path);
         }
-        optional(ui, "Camera2D", &mut entity.camera, Camera2D::default);
+        optional(
+            ui,
+            t(TextKey::Camera2d),
+            &mut entity.camera,
+            Camera2D::default,
+        );
         if let Some(camera) = &mut entity.camera {
-            positive(ui, "Zoom", &mut camera.zoom, 0.01);
+            positive(ui, t(TextKey::Zoom), &mut camera.zoom, 0.01);
         }
-        optional(ui, "RigidBody", &mut entity.rigid_body, || {
+        optional(ui, t(TextKey::RigidBody), &mut entity.rigid_body, || {
             RigidBody::Static
         });
         if let Some(body) = &mut entity.rigid_body {
             let mut dynamic = matches!(body, RigidBody::Dynamic { .. });
-            if ui.checkbox(&mut dynamic, "Dynamic").changed() {
+            if ui.checkbox(&mut dynamic, t(TextKey::Dynamic)).changed() {
                 *body = if dynamic {
                     RigidBody::Dynamic { velocity: [0.0; 2] }
                 } else {
@@ -231,23 +248,31 @@ impl Inspector {
                 };
             }
             if let RigidBody::Dynamic { velocity } = body {
-                vector(ui, "Velocity", velocity, 0.1);
+                vector(ui, t(TextKey::Velocity), velocity, 0.1);
             }
         }
-        optional(ui, "Collider", &mut entity.collider, || Collider::Box {
-            size: [32.0; 2],
+        optional(ui, t(TextKey::Collider), &mut entity.collider, || {
+            Collider::Box { size: [32.0; 2] }
         });
         if let Some(collider) = &mut entity.collider {
             let mut circle = matches!(collider, Collider::Circle { .. });
             egui::ComboBox::from_id_salt("collider_shape")
-                .selected_text(if circle { "Circle" } else { "Box" })
+                .selected_text(if circle {
+                    t(TextKey::Circle)
+                } else {
+                    t(TextKey::Box)
+                })
                 .show_ui(ui, |ui| {
-                    if ui.selectable_value(&mut circle, false, "Box").clicked()
+                    if ui
+                        .selectable_value(&mut circle, false, t(TextKey::Box))
+                        .clicked()
                         && matches!(collider, Collider::Circle { .. })
                     {
                         *collider = Collider::Box { size: [32.0; 2] };
                     }
-                    if ui.selectable_value(&mut circle, true, "Circle").clicked()
+                    if ui
+                        .selectable_value(&mut circle, true, t(TextKey::Circle))
+                        .clicked()
                         && matches!(collider, Collider::Box { .. })
                     {
                         *collider = Collider::Circle { radius: 16.0 };
@@ -255,56 +280,70 @@ impl Inspector {
                 });
             match collider {
                 Collider::Box { size } => {
-                    positive(ui, "Width", &mut size[0], 1.0);
-                    positive(ui, "Height", &mut size[1], 1.0);
+                    positive(ui, t(TextKey::Width), &mut size[0], 1.0);
+                    positive(ui, t(TextKey::Height), &mut size[1], 1.0);
                 }
-                Collider::Circle { radius } => positive(ui, "Radius", radius, 1.0),
+                Collider::Circle { radius } => positive(ui, t(TextKey::Radius), radius, 1.0),
             }
-            ui.checkbox(&mut entity.is_trigger, "Is Trigger");
+            ui.checkbox(&mut entity.is_trigger, t(TextKey::IsTrigger));
         }
-        optional(ui, "Health", &mut entity.health, || Health {
+        optional(ui, t(TextKey::Health), &mut entity.health, || Health {
             current: 100.0,
             max: 100.0,
             invulnerable_secs: 0.0,
         });
         if let Some(health) = &mut entity.health {
-            positive(ui, "Max", &mut health.max, 1.0);
-            nonnegative(ui, "Current", &mut health.current, health.max, 1.0);
+            positive(ui, t(TextKey::Max), &mut health.max, 1.0);
             nonnegative(
                 ui,
-                "Invulnerability (s)",
+                t(TextKey::Current),
+                &mut health.current,
+                health.max,
+                1.0,
+            );
+            nonnegative(
+                ui,
+                t(TextKey::Invulnerability),
                 &mut health.invulnerable_secs,
                 f32::MAX,
                 0.01,
             );
         }
-        optional(ui, "Damage", &mut entity.damage, || Damage {
+        optional(ui, t(TextKey::Damage), &mut entity.damage, || Damage {
             amount: 1.0,
             knockback: 0.0,
         });
         if let Some(damage) = &mut entity.damage {
-            nonnegative(ui, "Amount", &mut damage.amount, f32::MAX, 1.0);
-            nonnegative(ui, "Knockback", &mut damage.knockback, f32::MAX, 1.0);
+            nonnegative(ui, t(TextKey::Amount), &mut damage.amount, f32::MAX, 1.0);
+            nonnegative(
+                ui,
+                t(TextKey::Knockback),
+                &mut damage.knockback,
+                f32::MAX,
+                1.0,
+            );
         }
 
-        optional(ui, "AudioSource", &mut draft.audio, || AudioDraft {
-            clip: String::new(),
-            volume: 1.0,
-            looping: false,
-            autoplay: true,
+        optional(ui, t(TextKey::AudioSource), &mut draft.audio, || {
+            AudioDraft {
+                clip: String::new(),
+                volume: 1.0,
+                looping: false,
+                autoplay: true,
+            }
         });
         if let Some(audio) = &mut draft.audio {
-            text_field(ui, "Clip Asset ID", &mut audio.clip);
+            text_field(ui, t(TextKey::ClipAssetId), &mut audio.clip);
             ui.horizontal(|ui| {
-                ui.label("Volume");
+                ui.label(t(TextKey::Volume));
                 ui.add(
                     DragValue::new(&mut audio.volume)
                         .speed(0.01)
                         .range(0.0..=1.0),
                 );
             });
-            ui.checkbox(&mut audio.looping, "Looping");
-            ui.checkbox(&mut audio.autoplay, "Autoplay");
+            ui.checkbox(&mut audio.looping, t(TextKey::Looping));
+            ui.checkbox(&mut audio.autoplay, t(TextKey::Autoplay));
         }
 
         let edited = draft.edited_entity();
@@ -320,7 +359,7 @@ impl Inspector {
             if ui
                 .add_enabled(
                     has_pending_edits && changed && edited.is_ok(),
-                    egui::Button::new("Apply"),
+                    egui::Button::new(t(TextKey::Apply)),
                 )
                 .clicked()
             {
@@ -330,7 +369,7 @@ impl Inspector {
                     self.0 = None;
                 }
             } else if ui
-                .add_enabled(has_pending_edits, egui::Button::new("Revert"))
+                .add_enabled(has_pending_edits, egui::Button::new(t(TextKey::Revert)))
                 .clicked()
             {
                 self.0 = None;
@@ -361,32 +400,48 @@ fn default_animation() -> SpriteAnimation {
     }
 }
 
-fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut String) {
-    ui.collapsing("Frame layout", |ui| match &mut animation.frames {
-        SpriteFrames::Grid {
-            frame_size,
-            columns,
-            rows,
-        } => {
-            ui.horizontal(|ui| {
-                ui.label("Grid frame (px)");
-                ui.add(DragValue::new(&mut frame_size[0]).range(1..=u32::MAX));
-                ui.add(DragValue::new(&mut frame_size[1]).range(1..=u32::MAX));
-            });
-            ui.horizontal(|ui| {
-                ui.add(
-                    DragValue::new(columns)
-                        .range(1..=u32::MAX)
-                        .prefix("Columns "),
-                );
-                ui.add(DragValue::new(rows).range(1..=u32::MAX).prefix("Rows "));
-            });
-        }
-        SpriteFrames::Rects(rects) => {
-            ui.label(format!("{} explicit frame rectangles", rects.len()));
-        }
-    });
-    egui::ComboBox::from_label("Initial clip")
+fn animation_fields(
+    ui: &mut Ui,
+    animation: &mut SpriteAnimation,
+    new_clip: &mut String,
+    locale: Locale,
+) {
+    let t = |key| tr(locale, key);
+    egui::CollapsingHeader::new(t(TextKey::FrameLayout))
+        .id_salt("frame_layout")
+        .show(ui, |ui| match &mut animation.frames {
+            SpriteFrames::Grid {
+                frame_size,
+                columns,
+                rows,
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t(TextKey::GridFrame));
+                    ui.add(DragValue::new(&mut frame_size[0]).range(1..=u32::MAX));
+                    ui.add(DragValue::new(&mut frame_size[1]).range(1..=u32::MAX));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        DragValue::new(columns)
+                            .range(1..=u32::MAX)
+                            .prefix(format!("{} ", t(TextKey::Columns))),
+                    );
+                    ui.add(
+                        DragValue::new(rows)
+                            .range(1..=u32::MAX)
+                            .prefix(format!("{} ", t(TextKey::Rows))),
+                    );
+                });
+            }
+            SpriteFrames::Rects(rects) => {
+                ui.label(format!(
+                    "{}: {}",
+                    t(TextKey::ExplicitFrameRectangles),
+                    rects.len()
+                ));
+            }
+        });
+    egui::ComboBox::new("initial_clip", t(TextKey::InitialClip))
         .selected_text(&animation.initial_clip)
         .show_ui(ui, |ui| {
             for name in animation.clips.keys() {
@@ -396,7 +451,7 @@ fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut
     let mut remove_clip = None;
     let can_remove = animation.clips.len() > 1;
     for (name, clip) in &mut animation.clips {
-        egui::CollapsingHeader::new(format!("Clip: {name}"))
+        egui::CollapsingHeader::new(format!("{}: {name}", t(TextKey::Clip)))
             .id_salt(("animation_clip", name))
             .default_open(name == &animation.initial_clip)
             .show(ui, |ui| {
@@ -406,15 +461,15 @@ fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut
                             .range(1..=u32::MAX)
                             .prefix("FPS "),
                     );
-                    ui.checkbox(&mut clip.looping, "Looping");
+                    ui.checkbox(&mut clip.looping, t(TextKey::Looping));
                 });
-                ui.label("Frame indices (0-based)");
+                ui.label(t(TextKey::FrameIndices));
                 let mut remove_frame = None;
                 for (index, frame) in clip.frames.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
                             ui.add(DragValue::new(frame));
-                            if ui.small_button("Remove frame").clicked() {
+                            if ui.small_button(t(TextKey::RemoveFrame)).clicked() {
                                 remove_frame = Some(index);
                             }
                         });
@@ -424,11 +479,11 @@ fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut
                     clip.frames.remove(index);
                 }
                 ui.horizontal(|ui| {
-                    if ui.small_button("Add frame").clicked() {
+                    if ui.small_button(t(TextKey::AddFrame)).clicked() {
                         clip.frames.push(0);
                     }
                     if ui
-                        .add_enabled(can_remove, egui::Button::new("Remove clip"))
+                        .add_enabled(can_remove, egui::Button::new(t(TextKey::RemoveClip)))
                         .clicked()
                     {
                         remove_clip = Some(name.clone());
@@ -448,14 +503,14 @@ fn animation_fields(ui: &mut Ui, animation: &mut SpriteAnimation, new_clip: &mut
     if ui
         .add_enabled(
             !name.is_empty() && !animation.clips.contains_key(name),
-            egui::Button::new("Add clip"),
+            egui::Button::new(t(TextKey::AddClip)),
         )
         .clicked()
     {
         animation.clips.insert(name.to_owned(), default_clip());
         new_clip.clear();
     }
-    text_field(ui, "New clip name", new_clip);
+    text_field(ui, t(TextKey::NewClipName), new_clip);
 }
 
 fn text_field(ui: &mut Ui, label: &str, value: &mut String) {
@@ -648,6 +703,60 @@ mod tests {
             inspector.0 = Some(Draft::new(doc.selected().unwrap()));
             assert!(!inspector.has_pending_edits(&doc));
         }
+    }
+
+    #[test]
+    fn translated_grid_height_wraps_inside_a_narrow_panel() {
+        let mut animation = default_animation();
+        animation.frames = SpriteFrames::Grid {
+            frame_size: [32, 64],
+            columns: 1,
+            rows: 1,
+        };
+        let mut new_clip = String::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(205.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                animation_fields(ui, &mut animation, &mut new_clip, Locale::Es);
+            });
+        });
+        let field = |value| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == value => {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clipped.clip_rect.contains_rect(bounds));
+                        Some(bounds)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    let rendered = output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) => Some((text.galley.text(), text.pos)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    panic!("frame dimension {value} was not rendered: {rendered:?}");
+                })
+        };
+        let width = field("32");
+        let height = field("64");
+        let label = field(tr(Locale::Es, TextKey::GridFrame));
+        assert!(height.top() >= label.bottom());
+        assert!(height.top() >= width.top());
     }
 
     #[test]

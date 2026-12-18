@@ -12,6 +12,7 @@ use bevy::{
 use egui::{pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Ui};
 use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
 use nova_core::{Collider, EntityId, Scene, Sprite};
+use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::document::Document;
 
@@ -23,7 +24,7 @@ pub(crate) struct Viewport {
     assets: Option<AssetRegistry>,
     loaded_registry: bool,
     textures: HashMap<PathBuf, Option<TextureHandle>>,
-    pub(crate) snap_to_grid: bool,
+    snap_to_grid: bool,
     drag: Option<MoveDrag>,
 }
 
@@ -78,7 +79,16 @@ impl Default for Viewport {
 }
 
 impl Viewport {
-    pub(crate) fn reset_view(&mut self) {
+    pub(crate) fn view_controls(&mut self, ui: &mut Ui, locale: Locale) {
+        let t = |key| tr(locale, key);
+        if ui.button(t(TextKey::ResetView)).clicked() {
+            self.reset_view();
+        }
+        ui.checkbox(&mut self.snap_to_grid, t(TextKey::SnapToGrid));
+        ui.weak(t(TextKey::ViewportHelp));
+    }
+
+    fn reset_view(&mut self) {
         self.pan = egui::Vec2::ZERO;
         self.zoom = 1.0;
         self.drag = None;
