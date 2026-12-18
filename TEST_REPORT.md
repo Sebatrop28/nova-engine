@@ -1,8 +1,8 @@
 # NOVA test report
 
 Local workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
-Rust 1.100.0. The hosted Linux workflow runs on pull requests; consult the
-pull request checks for its result.
+Rust 1.100.0. Hosted CI runs on Linux and Windows; consult the pull request
+checks for the result on each platform.
 
 | Local check | Observed result |
 | --- | --- |
@@ -14,7 +14,30 @@ pull request checks for its result.
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
-## Linux runtime smoke check
+## Automated smoke checks
+
+- **Linux and Windows:** Launch the built runtime with `--headless` and
+  display environment variables removed. Require a clean exit after the
+  runtime loads the built-in sample scene and updates once.
+- **Linux:** Launch the built editor under Xvfb and Openbox, wait for its
+  window to appear, send a window close request, and require a clean exit.
+  This checks the application lifecycle, not the visual layout or File menu.
+
+To reproduce from the workspace root on Linux with the CI dependencies
+installed:
+
+```sh
+cargo build --workspace --locked
+xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py
+```
+
+On Windows, after the workspace build, run `python .github/smoke_test.py`
+for the runtime-only check.
+
+Both Linux smoke launches exited with code 0 locally; the editor used Mesa
+llvmpipe.
+
+## Manual Linux runtime smoke check
 
 Launched `target/debug/nova_runtime assets/scenes/sample.ron` on X11
 using Mesa llvmpipe through Vulkan. Visually verified that the satellite's
@@ -24,7 +47,7 @@ closed with exit 0.
 
 ![Orbital Relay sample rendered by NOVA Runtime](docs/evidence/linux-runtime.png)
 
-## Linux editor smoke check (bootstrap)
+## Manual Linux editor smoke check (bootstrap)
 
 Launched the editor on X11 using Mesa llvmpipe through Vulkan. Visually
 verified the window title, menu bar, hierarchy, inspector, console, and
@@ -32,6 +55,6 @@ viewport; File → Quit closed the window and exited with code 0.
 
 ![NOVA Editor running on Linux](docs/evidence/linux-editor.png)
 
-Other operating systems and textured sprite rendering were not smoke
-tested for this change. The editor does not yet implement asset import,
-scene editing, gameplay, or exports.
+Desktop launches outside Linux and textured sprite rendering are not covered.
+The editor does not yet implement asset import, scene editing, gameplay, or
+exports.
