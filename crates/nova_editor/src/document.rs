@@ -196,7 +196,14 @@ impl Document {
         Ok(file)
     }
 
-    fn play_snapshot(&self) -> Result<NamedTempFile, SceneError> {
+    fn play_source(&self) -> Result<PlaySource, String> {
+        if let Some(path) = self.path.as_ref().filter(|_| !self.dirty()) {
+            return Ok(PlaySource::Saved(path.clone()));
+        }
+        self.play_snapshot().map(PlaySource::Snapshot)
+    }
+
+    fn play_snapshot(&self) -> Result<NamedTempFile, String> {
         let needs_scene_dir = self.scene.entities().iter().any(|entity| {
             entity.script.is_some()
                 || entity
@@ -206,12 +213,36 @@ impl Document {
         });
         let dir = self.scene_dir();
         self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
+            .map_err(|error| {
+                if needs_scene_dir {
+                    format!(
+                        "Could not write the Play snapshot beside the scene in {}: {error}. Relative scripts and textures require a writable scene directory for unsaved playback.",
+                        dir.display()
+                    )
+                } else {
+                    format!("Could not write the temporary Play snapshot: {error}")
+                }
+            })
+    }
+}
+
+enum PlaySource {
+    Saved(PathBuf),
+    Snapshot(NamedTempFile),
+}
+
+impl PlaySource {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Saved(path) => path,
+            Self::Snapshot(file) => file.path(),
+        }
     }
 }
 
 pub(crate) struct Playback {
     child: Child,
-    _snapshot: NamedTempFile,
+    _source: PlaySource,
 }
 
 impl Playback {
@@ -219,13 +250,11 @@ impl Playback {
         let runtime = env::current_exe()
             .map_err(|error| error.to_string())?
             .with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
-        let snapshot = document
-            .play_snapshot()
-            .map_err(|error| format!("Could not save Play snapshot: {error}"))?;
+        let source = document.play_source()?;
         let child = Process::new(&runtime)
             .arg("--assets")
             .arg(document.asset_root())
-            .arg(snapshot.path())
+            .arg(source.path())
             .spawn()
             .map_err(|error| {
                 format!(
@@ -235,7 +264,7 @@ impl Playback {
             })?;
         Ok(Self {
             child,
-            _snapshot: snapshot,
+            _source: source,
         })
     }
 
@@ -349,6 +378,30 @@ mod tests {
         let entity = saved.entity(id).unwrap();
         assert_eq!(entity.name, "Edited animated sprite");
         assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
+    fn play_reuses_a_clean_saved_scripted_scene_without_writing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        scene.save(&path).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        let source = doc.play_source().unwrap();
+        assert!(matches!(&source, PlaySource::Saved(_)));
+        assert_eq!(source.path(), path);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        doc.create(None).unwrap();
+        assert!(matches!(
+            doc.play_source().unwrap(),
+            PlaySource::Snapshot(_)
+        ));
+        doc.path = Some(dir.path().join("missing").join("scene.ron"));
+        let Err(error) = doc.play_source() else {
+            panic!("expected a sibling snapshot error")
+        };
+        assert!(error.contains("Relative scripts and textures require a writable scene directory"));
     }
 
     #[test]
