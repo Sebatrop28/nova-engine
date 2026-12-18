@@ -304,7 +304,7 @@ impl<'a> TileGrid<'a> {
                     }
                     let normal = if axis == 1 && sign > 0.0 && motion.y < 0.0 {
                         at.normalize()
-                    } else if (axis == 0 || solid) && approach > 0.0 {
+                    } else if approach > 0.0 {
                         normal
                     } else {
                         continue;
@@ -581,6 +581,44 @@ mod tests {
         let mut clear_paths = 0;
         let mut recoveries = 0;
         for case in 0..1200 {
+            if case % 12 == 6 {
+                let row = random() % 8;
+                let face = -((row + 1) as f32) * 16.0;
+                let radius = 1.25_f32;
+                let gap = if case % 24 == 6 {
+                    0.75
+                } else {
+                    (1 + random() % 19) as f32 / 16.0
+                };
+                let x = if random() % 2 == 0 { -gap } else { 16.0 + gap };
+                let contact =
+                    f64::from(face) - (f64::from(radius).powi(2) - f64::from(gap).powi(2)).sqrt();
+                let start_y = if case % 24 == 6 {
+                    face - 1.0
+                } else {
+                    face - 2.0
+                };
+                let ceiling = directional_tile_at(
+                    row,
+                    TilePassability {
+                        south: false,
+                        ..TilePassability::default()
+                    },
+                );
+                let mut body = walking_body(Collider::Circle { radius }, Vec2::new(x, face + 1.0));
+                body.velocity = Vec2::Y;
+                resolve_tiles(&mut body, &ceiling, Vec2::new(x, start_y));
+                assert!(
+                    f64::from(body.position.y) <= contact,
+                    "case {case}: crossed south endpoint"
+                );
+                assert!(
+                    f64::from(body.position.y.next_up()) >= contact,
+                    "case {case}: stopped before contact {contact} at {:?}",
+                    body.position
+                );
+                assert_eq!(body.velocity.y, 0.0);
+            }
             if case % 12 == 0 {
                 let row = 1 + random() % 8;
                 let face = -(row as f32) * 16.0;
@@ -1038,6 +1076,19 @@ mod tests {
         body.position.x = 17.0;
         resolve_tiles(&mut body, &map, landed);
         assert_eq!(body.position.x, 17.0);
+    }
+
+    #[test]
+    fn rising_circle_hits_the_end_of_a_blocked_south_face() {
+        let map = directional_tile(TilePassability {
+            south: false,
+            ..TilePassability::default()
+        });
+        let mut body = walking_body(Collider::Circle { radius: 1.0 }, Vec2::new(-0.8, -15.5));
+        body.velocity = Vec2::Y;
+        resolve_tiles(&mut body, &map, Vec2::new(-0.8, -18.0));
+        assert!((body.position.y + 16.6).abs() < 1e-5, "{body:?}");
+        assert_eq!(body.velocity, Vec2::ZERO);
     }
 
     fn directional_tile(passability: TilePassability) -> Tilemap {
