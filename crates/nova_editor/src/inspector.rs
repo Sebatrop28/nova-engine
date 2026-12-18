@@ -68,6 +68,16 @@ impl Draft {
 }
 
 impl Inspector {
+    pub(crate) fn has_pending_edits(&self, doc: &Document) -> bool {
+        self.0.as_ref().is_some_and(|draft| {
+            doc.selected() == Some(&draft.original)
+                && (!draft.new_clip.is_empty()
+                    || !draft
+                        .with_sprite_references()
+                        .is_ok_and(|edited| edited == draft.original))
+        })
+    }
+
     pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Result<(), String> {
         let Some(selected) = doc.selected() else {
             self.0 = None;
@@ -200,6 +210,7 @@ impl Inspector {
         let changed = !edited
             .as_ref()
             .is_ok_and(|edited| *edited == draft.original);
+        let can_revert = changed || !draft.new_clip.is_empty();
         if let Err(error) = &edited {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -215,7 +226,7 @@ impl Inspector {
                     self.0 = None;
                 }
             } else if ui
-                .add_enabled(changed, egui::Button::new("Revert"))
+                .add_enabled(can_revert, egui::Button::new("Revert"))
                 .clicked()
             {
                 self.0 = None;
@@ -394,6 +405,26 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_edits_only_block_asset_assignment_for_the_current_entity() {
+        let mut scene = nova_core::Scene::new("Test");
+        let first = scene.spawn("First", None).unwrap();
+        let second = scene.spawn("Second", None).unwrap();
+        let mut doc = Document::new(scene, None);
+        doc.selection = Some(first);
+        let mut inspector = Inspector(Some(Draft::new(doc.selected().unwrap())));
+        assert!(!inspector.has_pending_edits(&doc));
+        inspector.0.as_mut().unwrap().entity.name = "Unapplied".into();
+        assert!(inspector.has_pending_edits(&doc));
+        doc.selection = Some(second);
+        assert!(!inspector.has_pending_edits(&doc));
+        doc.selection = Some(first);
+        let mut draft = Draft::new(doc.selected().unwrap());
+        draft.new_clip = "Unfinished clip".into();
+        inspector.0 = Some(draft);
+        assert!(inspector.has_pending_edits(&doc));
+    }
 
     #[test]
     fn opacity_arrow_keys_stay_within_range_without_touching_rgb() {

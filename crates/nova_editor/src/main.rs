@@ -212,11 +212,17 @@ impl TabViewer for Panels<'_> {
                 self.editor.console.show(ui, self.logs);
                 Ok(())
             }
-            Panel::AssetBrowser => self.editor.assets.show(ui, self.document).map(|refreshed| {
-                if refreshed {
-                    self.editor.viewport.clear_assets();
-                }
-            }),
+            Panel::AssetBrowser => {
+                let pending_edits = self.editor.inspector.has_pending_edits(self.document);
+                self.editor
+                    .assets
+                    .show(ui, self.document, pending_edits)
+                    .map(|refreshed| {
+                        if refreshed {
+                            self.editor.viewport.clear_assets();
+                        }
+                    })
+            }
         };
         if let Err(error) = result {
             self.editor.report(error);

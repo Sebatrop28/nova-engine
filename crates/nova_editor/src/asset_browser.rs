@@ -35,7 +35,12 @@ impl AssetBrowser {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Result<bool, String> {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        has_inspector_edits: bool,
+    ) -> Result<bool, String> {
         let root = doc.asset_root();
         ui.label(root.display().to_string());
         let (import, refresh) = ui
@@ -55,7 +60,12 @@ impl AssetBrowser {
         } else if self.registry.is_empty() {
             ui.weak("No imported PNG or audio assets.");
         }
-        let can_assign = doc.selected().is_some_and(|entity| entity.sprite.is_some());
+        let has_sprite = doc.selected().is_some_and(|entity| entity.sprite.is_some());
+        let disabled_reason = if has_sprite {
+            "Apply or revert the Inspector edits first."
+        } else {
+            "Select an entity with a Sprite."
+        };
         let mut records: Vec<_> = self.registry.records().collect();
         records.sort_unstable_by_key(|record| &record.relative_path);
         for record in records {
@@ -64,8 +74,11 @@ impl AssetBrowser {
             match record.kind {
                 AssetKind::Texture2d => {
                     if ui
-                        .add_enabled(can_assign, Button::new("Assign to Sprite"))
-                        .on_disabled_hover_text("Select an entity with a Sprite.")
+                        .add_enabled(
+                            has_sprite && !has_inspector_edits,
+                            Button::new("Assign to Sprite"),
+                        )
+                        .on_disabled_hover_text(disabled_reason)
                         .clicked()
                     {
                         doc.assign_sprite_asset(record.id.clone())?;
