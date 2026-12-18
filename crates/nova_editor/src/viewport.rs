@@ -212,7 +212,16 @@ fn load_texture(
         ImageSampler::Default,
         RenderAssetUsages::MAIN_WORLD,
     )?
-    .try_into_dynamic()?
+    .try_into_dynamic()?;
+    let max_side = u32::try_from(ctx.input(|input| input.max_texture_side)).unwrap_or(u32::MAX);
+    if max_side == 0 {
+        return Err(std::io::Error::other("viewport texture limit is zero").into());
+    }
+    let image = if image.width() > max_side || image.height() > max_side {
+        image.thumbnail(max_side, max_side)
+    } else {
+        image
+    }
     .into_rgba8();
     let size = [image.width() as usize, image.height() as usize];
     Ok(ctx.load_texture(
@@ -317,6 +326,22 @@ fn paint_sprite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_preview_fits_the_active_egui_limit() {
+        let ctx = egui::Context::default();
+        let texture = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/textures/orbital-relay.png"
+        ));
+        let input = egui::RawInput {
+            max_texture_side: Some(128),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            assert_eq!(load_texture(ctx, texture).unwrap().size(), [128, 96]);
+        });
+    }
 
     #[test]
     fn world_transforms_follow_parent_links_even_when_parent_is_later_in_scene() {
