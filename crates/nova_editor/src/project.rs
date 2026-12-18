@@ -349,7 +349,16 @@ impl ProjectManager {
     pub(crate) fn sync_document(&mut self, document: &Document) {
         if self.scene_path != document.path {
             self.scene_path.clone_from(&document.path);
-            self.active = ActiveProject::from_document(document);
+            let active = ActiveProject::from_document(document);
+            let switched = active.as_ref().is_some_and(|project| {
+                self.active
+                    .as_ref()
+                    .is_none_or(|previous| previous.root != project.root)
+            });
+            self.active = active;
+            if switched {
+                self.record_active();
+            }
         }
     }
 
@@ -538,6 +547,30 @@ impl ProjectDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_scene_in_another_project_updates_persisted_recents() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, first_scene) = create_project(&dir.path().join("first"), "First").unwrap();
+        let (second, second_scene) = create_project(&dir.path().join("second"), "Second").unwrap();
+        let alternate = second_scene.with_file_name("alternate.ron");
+        Scene::new("Alternate").save(&alternate).unwrap();
+        let recents = dir.path().join("recent_projects.ron");
+        let mut manager = ProjectManager::load_from(
+            &Document::open(&first_scene).unwrap(),
+            Some(recents.clone()),
+        );
+        manager.sync_document(&Document::open(&alternate).unwrap());
+        let loaded = RecentProjects::load_from(&recents);
+        assert_eq!(loaded.entries[0].root, second.root);
+        assert_eq!(loaded.entries[0].name, "Second");
+        assert_eq!(loaded.entries[1].name, "First");
+
+        manager.recents.remove(&second.root);
+        manager.save_recents().unwrap();
+        manager.sync_document(&Document::open(&second_scene).unwrap());
+        assert_eq!(RecentProjects::load_from(&recents).entries.len(), 1);
+    }
 
     #[test]
     fn startup_records_the_active_project_and_unsaved_scenes_have_no_project() {
