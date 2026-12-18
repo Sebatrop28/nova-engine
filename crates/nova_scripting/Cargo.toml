@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rhai.workspace = true
+rhai = { workspace = true, features = ["no_closure", "no_object"] }

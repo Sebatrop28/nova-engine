@@ -12,7 +12,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | ASSET-01 | Assets | P1 | Implemented in `nova_assets`: PNG and audio import with path and header validation, stable IDs in versioned RON sidecars, and rename/move tests. No core scene model or editor changes. |
 | ASSET-02 | Assets | P1 | Done: scenes reference imported PNGs by stable asset ID; the standalone runtime renders them and still loads v1 scenes and legacy texture paths. |
 | PLAY-01 | Gameplay | P2 | Prototype fixed-step 2D movement and sprite-frame advancement in a standalone Bevy example; test it with fixture inputs and no editor or project loader. |
-| SCRIPT-01 | Scripting | P3 | Define a bounded Rhai host-call contract in `nova_scripting`; test a mock entity API and document errors and limits before integration. |
+| SCRIPT-01 | Scripting | P3 | Done in `nova_scripting`: bounded Rhai lifecycle, 2D transform and log bindings, and typed diagnostics, with unit and integration tests. Scene/runtime attachment remains future work. |
 | CORE-02 | Core Engine | P4 | Done for static 2D scenes: the runtime loads RON and renders a sample using the documented scene-to-ECS contract. Gameplay and project loading remain open. |
 | EXPORT-01 | Export | P5 | Inventory Windows and Android toolchains, target constraints, and smoke-test requirements; produce a packaging plan that uses only `nova_runtime`. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
