@@ -1,24 +1,24 @@
 # NOVA task board
 
-Open tasks below are scoped to start independently on separate branches.
+Open tasks are scoped to start independently on separate branches.
 Use stand-in data or fixtures rather than waiting for another specialist's
 implementation; integrate through the contracts in [Architecture](ARCHITECTURE.md).
 Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 
 | ID | Area | Priority | Next task and acceptance |
 | --- | --- | --- | --- |
-| CORE-01 | Core Engine | P1 | Design the first versioned scene schema and compatibility policy in `nova_core`; prove version dispatch using current and proposed RON fixtures. Do not wire file I/O or Bevy entities. |
+| CORE-01 | Core Engine | P1 | Done: the shared v1 scene model supports stable IDs, hierarchy edits and versioned RON file I/O, with tests for compatibility and version dispatch. |
 | EDITOR-01 | Editor | P1 | Implement hierarchy selection and read-only inspector binding for in-memory fixture entities in `nova_editor`; selecting a row updates the inspector without loading a project. |
 | ASSET-01 | Assets | P1 | Implemented in `nova_assets`: PNG and audio import with path and header validation, stable IDs in versioned RON sidecars, and rename/move tests. No core scene model or editor changes. |
 | PLAY-01 | Gameplay | P2 | Prototype fixed-step 2D movement and sprite-frame advancement in a standalone Bevy example; test it with fixture inputs and no editor or project loader. |
 | SCRIPT-01 | Scripting | P3 | Define a bounded Rhai host-call contract in `nova_scripting`; test a mock entity API and document errors and limits before integration. |
-| CORE-02 | Core Engine | P4 | Define the runtime scene-to-ECS contract in an architecture decision; use the current model as a fixture and spell out unsupported data. Do not implement scene loading yet. |
+| CORE-02 | Core Engine | P4 | Done for static 2D scenes: the runtime loads RON and renders a sample using the documented scene-to-ECS contract. Gameplay and project loading remain open. |
 | EXPORT-01 | Export | P5 | Inventory Windows and Android toolchains, target constraints, and smoke-test requirements; produce a packaging plan that uses only `nova_runtime`. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
 | DOCS-01 | Docs | P6 | Draft a Linux quickstart and a release documentation checklist using only today’s supported bootstrap commands; mark all future workflow steps as planned. |
 
-Start with QA-01, the only remaining P0 follow-up on this board. CORE-01 and
-EDITOR-01 are the remaining parallel P1 candidates.
+QA-01 is the remaining P0 follow-up on this board. EDITOR-01 is the
+remaining open P1 task.
 
 ## Completed
 
