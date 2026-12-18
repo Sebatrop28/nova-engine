@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -153,8 +153,20 @@ impl GraphDocument {
     }
 
     pub(crate) fn add(&mut self, kind: NodeKind, position: [f32; 2]) -> Result<NodeId, String> {
+        let graph = &self.state.graph;
+        let reserved: BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .map(|node| node.id)
+            .chain(
+                graph
+                    .connections
+                    .iter()
+                    .flat_map(|edge| [edge.from.node, edge.to.node]),
+            )
+            .collect();
         let id = (1..=NodeId::MAX)
-            .find(|id| self.state.graph.nodes.iter().all(|node| node.id != *id))
+            .find(|id| !reserved.contains(id))
             .ok_or("No free node IDs")?;
         self.edit(|state| {
             state.graph.nodes.push(VisualNode { id, kind });
@@ -365,6 +377,23 @@ mod tests {
         assert_eq!(doc.state.positions, previous.positions);
         assert!(doc.history.undo(&mut doc.state));
         assert!(doc.state == previous);
+    }
+
+    #[test]
+    fn adding_a_node_does_not_claim_either_dangling_wire_endpoint() {
+        let mut doc = GraphDocument::default();
+        let wire = Connection {
+            from: port(1, "out"),
+            to: port(2, "in"),
+        };
+        doc.state.graph.connections.push(wire.clone());
+
+        assert_eq!(doc.add(NodeKind::OnStart, [10.0, 10.0]).unwrap(), 3);
+        assert_eq!(doc.state.graph.connections, [wire]);
+        assert!(matches!(
+            doc.state.graph.validate(),
+            Err(nova_scripting::visual::GraphError::MissingNode { node: 1 })
+        ));
     }
 
     #[test]
