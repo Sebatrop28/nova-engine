@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
+use bevy::window::WindowCloseRequested;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
@@ -32,6 +33,7 @@ fn main() -> AppExit {
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
+                    close_when_requested: false,
                     primary_window: Some(Window {
                         title: "NOVA Editor".into(),
                         resolution: (1200, 760).into(),
@@ -62,10 +64,15 @@ fn editor_ui(
     mut layout: ResMut<EditorLayout>,
     logs: Res<LogBuffer>,
     mut editor: Local<Editor>,
+    mut close: MessageReader<WindowCloseRequested>,
     mut exit: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.poll_playback(ctx);
+    if close.read().last().is_some() && editor.request_quit(&document) {
+        exit.write(AppExit::Success);
+        return Ok(());
+    }
 
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -73,7 +80,9 @@ fn editor_ui(
                 editor.file_menu(ui, &mut document);
                 ui.separator();
                 if ui.button("Quit").clicked() {
-                    exit.write(AppExit::Success);
+                    if editor.request_quit(&document) {
+                        exit.write(AppExit::Success);
+                    }
                     ui.close();
                 }
             });
@@ -120,7 +129,7 @@ fn editor_ui(
             },
         );
 
-    editor.file_dialog(ctx, &mut document);
+    editor.file_dialog(ctx, &mut document, &mut exit);
     let focus = ctx.memory(|memory| memory.focused());
     let editing_text = focus.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
     if editor.dialog.is_none() && !editing_text {
@@ -222,7 +231,14 @@ struct Editor {
 enum FileDialog {
     New,
     Open(String),
-    Save(String),
+    Save { path: String, quit: bool },
+    Quit,
+}
+
+enum QuitDecision {
+    Save,
+    Discard,
+    Cancel,
 }
 
 impl Editor {
@@ -256,7 +272,10 @@ impl Editor {
             if let Some(path) = document.path.clone() {
                 self.save(document, &path);
             } else {
-                self.dialog = Some(FileDialog::Save("untitled.ron".into()));
+                self.dialog = Some(FileDialog::Save {
+                    path: "untitled.ron".into(),
+                    quit: false,
+                });
             }
             ui.close();
         }
@@ -265,7 +284,10 @@ impl Editor {
                 .path
                 .as_deref()
                 .unwrap_or_else(|| Path::new("untitled.ron"));
-            self.dialog = Some(FileDialog::Save(path.display().to_string()));
+            self.dialog = Some(FileDialog::Save {
+                path: path.display().to_string(),
+                quit: false,
+            });
             ui.close();
         }
     }
@@ -285,10 +307,80 @@ impl Editor {
         }
     }
 
-    fn file_dialog(&mut self, ctx: &egui::Context, document: &mut Document) {
+    fn request_quit(&mut self, document: &Document) -> bool {
+        if !document.dirty() {
+            return true;
+        }
+        if !matches!(
+            self.dialog,
+            Some(FileDialog::Quit | FileDialog::Save { quit: true, .. })
+        ) {
+            self.dialog = Some(FileDialog::Quit);
+            self.error = None;
+        }
+        false
+    }
+
+    fn confirm_quit(&mut self, document: &mut Document, decision: QuitDecision) -> bool {
+        self.dialog = None;
+        match decision {
+            QuitDecision::Discard => true,
+            QuitDecision::Cancel => false,
+            QuitDecision::Save => {
+                if let Some(path) = document.path.clone() {
+                    if self.save(document, &path) {
+                        return true;
+                    }
+                    self.dialog = Some(FileDialog::Quit);
+                } else {
+                    self.dialog = Some(FileDialog::Save {
+                        path: "untitled.ron".into(),
+                        quit: true,
+                    });
+                }
+                false
+            }
+        }
+    }
+
+    fn file_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        document: &mut Document,
+        exit: &mut MessageWriter<AppExit>,
+    ) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if matches!(dialog, FileDialog::Quit) {
+            let modal = egui::Modal::new(egui::Id::new("scene_quit")).show(ctx, |ui| {
+                ui.heading("Quit NOVA Editor?");
+                ui.label("Save changes to the current scene before quitting?");
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        Some(QuitDecision::Save)
+                    } else if ui.button("Discard").clicked() {
+                        Some(QuitDecision::Discard)
+                    } else if ui.button("Cancel").clicked() {
+                        Some(QuitDecision::Cancel)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+            });
+            if let Some(decision) = modal.inner {
+                if self.confirm_quit(document, decision) {
+                    exit.write(AppExit::Success);
+                }
+            } else if !modal.should_close() {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
         let dirty = document.dirty();
         let mut submit = false;
         let mut cancel = false;
@@ -296,7 +388,8 @@ impl Editor {
             let (title, path, saving) = match &mut dialog {
                 FileDialog::New => ("New Scene", None, false),
                 FileDialog::Open(path) => ("Open Scene", Some(path), false),
-                FileDialog::Save(path) => ("Save Scene", Some(path), true),
+                FileDialog::Save { path, .. } => ("Save Scene", Some(path), true),
+                FileDialog::Quit => unreachable!(),
             };
             ui.heading(title);
             let mut valid = true;
@@ -350,11 +443,15 @@ impl Editor {
                         }
                     }
                 }
-                FileDialog::Save(path) => {
+                FileDialog::Save { path, quit } => {
                     if self.save(document, Path::new(path.trim())) {
+                        if *quit {
+                            exit.write(AppExit::Success);
+                        }
                         return;
                     }
                 }
+                FileDialog::Quit => unreachable!(),
             }
         }
         self.dialog = Some(dialog);
@@ -417,6 +514,34 @@ mod tests {
     use nova_editor::command::Command;
 
     struct AppendToName(char);
+
+    #[test]
+    fn dirty_quit_cancels_discards_or_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let mut document = Document::new(Scene::new("Test"), None);
+        let mut editor = Editor::default();
+        assert!(editor.request_quit(&document));
+        document.create(None).unwrap();
+        assert!(!editor.request_quit(&document));
+        assert!(matches!(editor.dialog, Some(FileDialog::Quit)));
+        assert!(!editor.confirm_quit(&mut document, QuitDecision::Cancel));
+        assert!(editor.dialog.is_none());
+        assert!(document.dirty());
+        assert!(editor.confirm_quit(&mut document, QuitDecision::Discard));
+        assert!(document.dirty());
+        assert!(!editor.confirm_quit(&mut document, QuitDecision::Save));
+        assert!(!editor.request_quit(&document));
+        assert!(matches!(
+            editor.dialog,
+            Some(FileDialog::Save { quit: true, .. })
+        ));
+        document.save(&path).unwrap();
+        document.create(None).unwrap();
+        assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
+        assert!(!document.dirty());
+        assert_eq!(&Scene::load(&path).unwrap(), document.scene());
+    }
 
     impl Command<Project> for AppendToName {
         fn execute(&mut self, project: &mut Project) {
