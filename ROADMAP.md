@@ -1,0 +1,18 @@
+# NOVA roadmap
+
+NOVA aims to be a professional 2D game engine with a visual desktop editor.
+The editor and exported game runtime are separate applications. Target
+platforms are Linux, Windows, Android, and WebAssembly where feasible.
+
+| Priority | Milestone | Exit criteria |
+| --- | --- | --- |
+| P0 | Working desktop editor | A Linux desktop editor opens with a menu, hierarchy, inspector, console, and viewport; the workspace builds, lints, and tests in CI. |
+| P1 | Scene management and asset importing | Create, open, edit, and save versioned scenes; import a 2D asset and show its reference in a scene. |
+| P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, and sprite animation. |
+| P3 | Scripting and visual programming | Attach a bounded Rhai script to a scene entity and run a minimal visual program through a documented execution interface. |
+| P4 | Independent game runtime | Load and play the sample project in the standalone runtime without editor dependencies. |
+| P5 | Windows and Android exports | Produce repeatable Windows and Android builds, and launch the sample game on both. Assess WebAssembly feasibility separately. |
+| P6 | Documentation and commercial release | Publish versioned tutorials and release documentation, complete QA, and obtain owner approval before a public stable release. |
+
+See [Project Status](PROJECT_STATUS.md) for what exists and
+[Task Board](TASK_BOARD.md) for independently startable work.

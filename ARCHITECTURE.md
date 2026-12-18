@@ -1,0 +1,34 @@
+# NOVA architecture
+
+NOVA uses a Rust 2021 Cargo workspace. Arrows point from a crate to its
+direct dependencies.
+
+```text
+nova_editor    -> nova_core, Bevy, bevy_egui, egui
+nova_runtime   -> nova_core, Bevy
+nova_core      -> Serde, RON
+nova_scripting -> Rhai
+```
+
+## Boundaries
+
+- **Editor:** owns desktop authoring UI and its in-memory editing state.
+  It uses a shared `Project` and displays placeholder panels, not a game
+  viewport. Neither binary imports the other.
+- **Runtime:** owns game execution and eventual platform entry points.
+  It consumes shared game data and must not depend directly or transitively
+  on `nova_editor`, `bevy_egui`, or `egui`. Its `--headless` flag drives one
+  update without window or renderer plugins for smoke checks. Build it
+  independently with `cargo build -p nova_runtime --locked`.
+- **Core:** owns platform-independent project, scene, and entity data and
+  RON conversion. The schema is provisional; do not introduce incompatible
+  persisted formats without versioning and a documented migration strategy.
+- **Scripting:** owns Rhai integration. The current crate evaluates integer
+  expressions with an operation budget; it has no NOVA host bindings and
+  neither binary runs scripts. The budget is not a general-purpose security
+  sandbox.
+
+The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
+through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
+Wayland support are deliberately not enabled. Linux is the only platform
+in bootstrap CI.

@@ -1,0 +1,7 @@
+[package]
+name = "nova_scripting"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rhai.workspace = true

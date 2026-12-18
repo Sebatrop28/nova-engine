@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/nova_core", "crates/nova_editor", "crates/nova_runtime", "crates/nova_scripting"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+nova_core = { path = "crates/nova_core" }
+bevy = { version = "=0.17.3", default-features = false, features = ["std", "async_executor", "bevy_core_pipeline", "bevy_log", "bevy_winit", "x11"] }
+bevy_egui = { version = "=0.38.0", default-features = false, features = ["render"] }
+egui = { version = "=0.33.3", default-features = false, features = ["default_fonts"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+ron = "=0.11.0"
+rhai = "=1.25.1"
+
+[profile.dev]
+debug = "line-tables-only"
