@@ -85,7 +85,9 @@ impl Viewport {
                 let world = transform.transform_point2(point);
                 origin + vec2(world.x, -world.y) * zoom
             };
+            let center = project(Vec2::ZERO);
             let mut outlines = Vec::new();
+            let mut collider_hit = false;
             if let Some(sprite) = &entity.sprite {
                 let points = quad(Vec2::from_array(sprite.size)).map(project);
                 if points.iter().all(|point| point.is_finite()) {
@@ -108,28 +110,18 @@ impl Viewport {
                 }
             }
             if let Some(collider) = entity.collider {
-                let points: Vec<_> = match collider {
-                    Collider::Box { size } => quad(Vec2::from_array(size))
-                        .into_iter()
-                        .map(project)
-                        .collect(),
-                    Collider::Circle { radius } => (0..32)
-                        .map(|step| {
-                            let angle = step as f32 * std::f32::consts::TAU / 32.0;
-                            project(radius * Vec2::from_angle(angle))
-                        })
-                        .collect(),
-                };
+                let (points, hit) = collider_geometry(collider, center, zoom, pick);
                 if points.iter().all(|point| point.is_finite()) {
                     painter.add(Shape::closed_line(
                         points.clone(),
                         Stroke::new(1.0_f32, Color32::from_rgb(112, 213, 165)),
                     ));
-                    outlines.push(points);
+                    collider_hit = hit;
+                    if doc.selection == Some(entity.id()) {
+                        highlight = vec![points];
+                    }
                 }
-            }
-            if outlines.is_empty() {
-                let center = project(Vec2::ZERO);
+            } else if outlines.is_empty() {
                 if !center.is_finite() {
                     continue;
                 }
@@ -144,11 +136,13 @@ impl Viewport {
                     mark.left_bottom(),
                 ]);
             }
-            if pick.is_some_and(|point| outlines.iter().any(|points| contains(points, point))) {
+            if collider_hit
+                || pick.is_some_and(|point| outlines.iter().any(|points| contains(points, point)))
+            {
                 hit = Some(entity.id());
             }
             if doc.selection == Some(entity.id()) {
-                highlight = outlines;
+                highlight.extend(outlines);
             }
         }
 
@@ -281,6 +275,41 @@ fn quad(size: Vec2) -> [Vec2; 4] {
     ]
 }
 
+fn collider_geometry(
+    collider: Collider,
+    center: Pos2,
+    zoom: f32,
+    pick: Option<Pos2>,
+) -> (Vec<Pos2>, bool) {
+    match collider {
+        Collider::Box { size } => {
+            let rect = Rect::from_center_size(center, vec2(size[0], size[1]) * zoom);
+            (
+                vec![
+                    rect.left_top(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                    rect.left_bottom(),
+                ],
+                pick.is_some_and(|point| rect.contains(point)),
+            )
+        }
+        Collider::Circle { radius } => {
+            let radius = radius * zoom;
+            let points = (0..32)
+                .map(|step| {
+                    let angle = step as f32 * std::f32::consts::TAU / 32.0;
+                    center + radius * vec2(angle.cos(), angle.sin())
+                })
+                .collect();
+            (
+                points,
+                pick.is_some_and(|point| center.distance(point) <= radius),
+            )
+        }
+    }
+}
+
 fn contains(points: &[Pos2], point: Pos2) -> bool {
     let mut positive = false;
     let mut negative = false;
@@ -326,6 +355,22 @@ fn paint_sprite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colliders_use_world_center_and_unscaled_axis_aligned_dimensions() {
+        let center = pos2(10.0, 20.0);
+        let shape = Collider::Box { size: [4.0, 2.0] };
+        let (points, hit) = collider_geometry(shape, center, 2.0, Some(pos2(13.5, 21.5)));
+        assert_eq!(
+            Rect::from_points(&points),
+            Rect::from_min_max(pos2(6.0, 18.0), pos2(14.0, 22.0))
+        );
+        assert!(hit);
+        assert!(!collider_geometry(shape, center, 2.0, Some(pos2(10.0, 23.0))).1);
+        let circle = Collider::Circle { radius: 2.0 };
+        assert!(collider_geometry(circle, center, 2.0, Some(pos2(10.0, 24.0))).1);
+        assert!(!collider_geometry(circle, center, 2.0, Some(pos2(14.0, 24.0))).1);
+    }
 
     #[test]
     fn texture_preview_fits_the_active_egui_limit() {
