@@ -115,12 +115,7 @@ impl Inspector {
             });
             ui.horizontal(|ui| {
                 ui.label("Opacity");
-                ui.add(
-                    DragValue::new(&mut sprite.color[3])
-                        .speed(0.01)
-                        .range(0.0..=1.0)
-                        .clamp_existing_to_range(false),
-                );
+                opacity(ui, &mut sprite.color[3]);
             });
             text_field(ui, "Asset ID", &mut draft.asset_id);
             text_field(ui, "Legacy path", &mut draft.asset_path);
@@ -230,6 +225,19 @@ fn positive(ui: &mut Ui, label: &str, value: &mut f32, speed: f32) {
     });
 }
 
+fn opacity(ui: &mut Ui, value: &mut f32) -> egui::Response {
+    let response = ui.add(
+        DragValue::new(value)
+            .speed(0.01)
+            .range(0.0..=1.0)
+            .clamp_existing_to_range(false),
+    );
+    if response.changed() {
+        *value = value.clamp(0.0, 1.0);
+    }
+    response
+}
+
 fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: impl FnOnce() -> T) {
     let mut enabled = component.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
@@ -240,6 +248,39 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opacity_arrow_keys_stay_within_range_without_touching_rgb() {
+        for (start, key, expected) in [
+            (1.0, egui::Key::ArrowUp, 1.0),
+            (0.0, egui::Key::ArrowDown, 0.0),
+            (0.0, egui::Key::ArrowUp, 0.01),
+        ] {
+            let ctx = egui::Context::default();
+            let mut color = [0.123, 0.456, 0.789, start];
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    opacity(ui, &mut color[3]).request_focus();
+                });
+            });
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    opacity(ui, &mut color[3]);
+                });
+            });
+            assert_eq!(color, [0.123, 0.456, 0.789, expected]);
+        }
+    }
 
     #[test]
     fn rejects_only_active_legacy_paths_outside_the_scene_directory() {
