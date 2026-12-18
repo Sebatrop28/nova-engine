@@ -21,3 +21,9 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 
 QA-01 is the remaining P0 follow-up on this board. EDITOR-01 is the
 remaining open P1 task.
+
+## Completed
+
+| ID | Area | Priority | Delivered |
+| --- | --- | --- | --- |
+| EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
