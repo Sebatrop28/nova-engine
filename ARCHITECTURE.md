@@ -44,7 +44,8 @@ on Linux and Windows, with an editor window smoke test on Linux.
   `.rhai` file or named source string, passing its parent-local 2D transform.
   Top-level statements run once on load. The host calls `on_start()` at
   startup and `on_update(dt)` each tick (`dt` is a float in seconds).
-  Missing hooks are no-ops. Each instance keeps its own scope across calls.
+  Missing hooks are no-ops. Each instance keeps its own scope across calls;
+  hooks can read initialized top-level constants with `global::NAME`.
 - Scripts read position and scale as two-element float arrays with
   `get_position()` and `get_scale()`, and counterclockwise radians with
   `get_rotation()`. They write with `set_position(x, y)`,
@@ -63,6 +64,10 @@ on Linux and Windows, with an editor window smoke test on Linux.
   independently get 10,000 Rhai operations. Call depth and expression
   depth are capped at 32; strings at 4,096 bytes, arrays at 256 entries,
   and the numbers of variables and functions at 128 and 64, respectively.
+  Persistent scope is checked again after initialization and each hook.
+  If a hook leaves oversized state, that scope is discarded and later
+  calls to defined hooks return the size error without running the script.
+  The boundary check does not inspect transient values that Rhai discards.
   Object maps and closure captures are disabled. These are in-process
   interpreter limits, not OS isolation or a general CPU/memory quota.
 - `ScriptError` reports the script name, line and column when available,

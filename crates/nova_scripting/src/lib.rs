@@ -130,6 +130,7 @@ pub struct ScriptInstance {
     host: Rc<RefCell<HostState>>,
     has_start: bool,
     has_update: bool,
+    invalid_scope: Option<ScriptError>,
 }
 
 impl ScriptInstance {
@@ -202,6 +203,7 @@ impl ScriptInstance {
         let mut scope = Scope::new();
         engine
             .run_ast_with_scope(&mut scope, &ast)
+            .and_then(|()| validate_scope(&engine, &scope))
             .map_err(|error| ScriptError::runtime(&name, &error))?;
         let mut globals = Module::new();
         for (name, constant, value) in scope.iter() {
@@ -218,6 +220,7 @@ impl ScriptInstance {
             host,
             has_start,
             has_update,
+            invalid_scope: None,
         })
     }
 
@@ -251,7 +254,11 @@ impl ScriptInstance {
     }
 
     fn call_hook(&mut self, name: &str, args: impl rhai::FuncArgs) -> Result<(), ScriptError> {
-        self.engine
+        if let Some(error) = &self.invalid_scope {
+            return Err(error.clone());
+        }
+        let result = self
+            .engine
             .call_fn_with_options::<Dynamic>(
                 CallFnOptions::new().eval_ast(false),
                 &mut self.scope,
@@ -259,9 +266,22 @@ impl ScriptInstance {
                 name,
                 args,
             )
-            .map(|_| ())
-            .map_err(|error| ScriptError::runtime(&self.name, &error))
+            .and_then(|value| self.engine.ensure_data_size_within_limits(&value))
+            .map_err(|error| ScriptError::runtime(&self.name, &error));
+        if let Err(error) = validate_scope(&self.engine, &self.scope) {
+            let error = ScriptError::runtime(&self.name, &error);
+            self.scope.clear();
+            self.invalid_scope = Some(error.clone());
+            return result.and(Err(error));
+        }
+        result
     }
+}
+
+fn validate_scope(engine: &Engine, scope: &Scope<'_>) -> Result<(), Box<EvalAltResult>> {
+    scope
+        .iter_raw()
+        .try_for_each(|(_, _, value)| engine.ensure_data_size_within_limits(value))
 }
 
 fn sandbox_engine() -> Engine {
