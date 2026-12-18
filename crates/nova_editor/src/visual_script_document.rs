@@ -163,9 +163,12 @@ impl GraphDocument {
         Ok(id)
     }
 
-    pub(crate) fn remove(&mut self, id: NodeId) {
+    pub(crate) fn remove(&mut self, index: usize) {
         self.edit(|state| {
-            state.graph.nodes.retain(|node| node.id != id);
+            let id = state.graph.nodes.remove(index).id;
+            if state.graph.nodes.iter().any(|node| node.id == id) {
+                return;
+            }
             state
                 .graph
                 .connections
@@ -182,9 +185,9 @@ impl GraphDocument {
         });
     }
 
-    pub(crate) fn set_parameters(&mut self, id: NodeId, kind: NodeKind) {
+    pub(crate) fn set_parameters(&mut self, index: usize, kind: NodeKind) {
         self.edit(|state| {
-            if let Some(node) = state.graph.nodes.iter_mut().find(|node| node.id == id) {
+            if let Some(node) = state.graph.nodes.get_mut(index) {
                 if std::mem::discriminant(&node.kind) == std::mem::discriminant(&kind) {
                     node.kind = kind;
                 }
@@ -311,7 +314,7 @@ mod tests {
         let (mut doc, start, log) = sample();
         let original = doc.state.clone();
         doc.set_parameters(
-            log,
+            1,
             NodeKind::Log {
                 message: "changed".into(),
             },
@@ -319,7 +322,7 @@ mod tests {
         doc.move_node(log, [200.0, 100.0]);
         let edited = doc.state.clone();
         doc.disconnect(&port(log, "in"), false);
-        doc.remove(log);
+        doc.remove(1);
         assert_eq!(doc.state.graph.nodes.len(), 1);
         assert_eq!(doc.state.graph.nodes[0].id, start);
         assert!(doc.history.undo(&mut doc.state));
@@ -337,12 +340,31 @@ mod tests {
             assert!(doc.history.redo(&mut doc.state));
         }
         assert!(doc.state == edited);
-        doc.remove(log);
+        doc.remove(1);
         assert!(doc.state.graph.connections.is_empty());
         assert!(doc.history.undo(&mut doc.state));
         assert!(doc.state == edited);
         assert!(doc.history.redo(&mut doc.state));
         assert_eq!(doc.state.graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn removing_one_duplicate_preserves_the_other_node_and_its_wire() {
+        let (mut doc, _, log) = sample();
+        doc.state.graph.nodes.push(VisualNode {
+            id: log,
+            kind: NodeKind::Add,
+        });
+        assert!(doc.state.graph.validate().is_err());
+        let previous = doc.state.clone();
+
+        doc.remove(2);
+
+        assert!(doc.state.graph.validate().is_ok());
+        assert_eq!(doc.state.graph.connections, previous.graph.connections);
+        assert_eq!(doc.state.positions, previous.positions);
+        assert!(doc.history.undo(&mut doc.state));
+        assert!(doc.state == previous);
     }
 
     #[test]

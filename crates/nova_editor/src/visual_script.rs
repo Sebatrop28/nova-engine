@@ -17,8 +17,8 @@ const PORT_HEIGHT: f32 = 21.0;
 #[derive(Default)]
 pub(crate) struct VisualScriptEditor {
     document: GraphDocument,
-    selection: Option<NodeId>,
-    parameters: Option<(NodeId, NodeKind)>,
+    selection: Option<usize>,
+    parameters: Option<(usize, NodeKind)>,
     output: Option<(PortRef, PortType)>,
     drag: Option<(NodeId, [f32; 2])>,
     pan: Vec2,
@@ -92,8 +92,8 @@ impl VisualScriptEditor {
                 .add_enabled(self.selection.is_some(), Button::new("Remove Node"))
                 .clicked()
             {
-                if let Some(id) = self.selection.take() {
-                    self.document.remove(id);
+                if let Some(index) = self.selection.take() {
+                    self.document.remove(index);
                     self.reset_interaction();
                 }
             }
@@ -166,9 +166,7 @@ impl VisualScriptEditor {
     }
 
     fn reset_interaction(&mut self) {
-        self.selection = self
-            .selection
-            .filter(|id| self.document.state.positions.contains_key(id));
+        self.selection = None;
         self.parameters = None;
         self.output = None;
         self.drag = None;
@@ -177,31 +175,24 @@ impl VisualScriptEditor {
 
     fn replace(&mut self, document: GraphDocument) {
         self.document = document;
-        self.selection = None;
         self.pan = Vec2::ZERO;
         self.reset_interaction();
     }
 
     fn parameter_ui(&mut self, ui: &mut Ui) {
-        let Some(node) = self
-            .document
-            .state
-            .graph
-            .nodes
-            .iter()
-            .find(|node| Some(node.id) == self.selection)
-        else {
+        let Some(index) = self.selection else {
             ui.label("Select a node to edit its parameters");
             return;
         };
+        let node = &self.document.state.graph.nodes[index];
         let id = node.id;
         let original = node.kind.clone();
         if self
             .parameters
             .as_ref()
-            .is_none_or(|(selected, _)| *selected != id)
+            .is_none_or(|(selected, _)| *selected != index)
         {
-            self.parameters = Some((id, node.kind.clone()));
+            self.parameters = Some((index, node.kind.clone()));
         }
         let (_, draft) = self.parameters.as_mut().expect("selected parameters");
         ui.horizontal_wrapped(|ui| {
@@ -245,7 +236,7 @@ impl VisualScriptEditor {
             }
             let changed = *draft != original;
             if ui.add_enabled(changed, Button::new("Apply")).clicked() {
-                self.document.set_parameters(id, draft.clone());
+                self.document.set_parameters(index, draft.clone());
             } else if ui.add_enabled(changed, Button::new("Revert")).clicked() {
                 *draft = original;
             }
@@ -354,7 +345,7 @@ impl VisualScriptEditor {
                 })
                 .expect("free node position");
             match self.document.add(kind, position) {
-                Ok(id) => self.selection = Some(id),
+                Ok(_) => self.selection = Some(self.document.state.graph.nodes.len() - 1),
                 Err(error) => self.feedback = Some(error),
             }
         }
@@ -459,7 +450,7 @@ impl VisualScriptEditor {
             if header_response.clicked()
                 || header_response.drag_started_by(egui::PointerButton::Primary)
             {
-                self.selection = Some(node.id);
+                self.selection = Some(index);
                 self.feedback = None;
             }
             if header_response.dragged_by(egui::PointerButton::Primary) {
@@ -468,7 +459,7 @@ impl VisualScriptEditor {
                 self.drag = Some((node.id, [x + delta.x, y + delta.y]));
                 ui.ctx().request_repaint();
             }
-            let selected = self.selection == Some(node.id);
+            let selected = self.selection == Some(index);
             paint_node(&painter, node, bounds, header, selected);
             for (output, ports, centers) in [
                 (false, node.kind.inputs(), &inputs),
