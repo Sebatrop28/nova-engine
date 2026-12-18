@@ -4,6 +4,7 @@ mod input;
 mod physics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod playback_tests;
+mod rpg_runtime;
 mod scripting;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -361,10 +362,11 @@ fn run(args: Args) -> Result<AppExit, String> {
     let textures = SpriteTextures::resolve(&scene, &root)?;
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
-        let mut app = headless_app_with_script_root(scene, file_path);
+        let mut app = headless_app_with_script_root(scene, file_path.clone());
         app.insert_resource(textures)
             .insert_resource(audio)
-            .insert_resource(input_map);
+            .insert_resource(input_map)
+            .insert_resource(rpg_runtime::native_map_loader(file_path, root));
         if let Some(ticks) = args.ticks {
             let replay = args.load_input_replay()?;
             let tick = app.world().resource::<Time<Fixed>>().timestep();
@@ -389,7 +391,7 @@ fn run(args: Args) -> Result<AppExit, String> {
 
     let title = scene.name.clone();
     let script_root = file_path.clone();
-    let file_path = file_path
+    let asset_path = file_path
         .to_str()
         .ok_or_else(|| {
             format!(
@@ -398,21 +400,21 @@ fn run(args: Args) -> Result<AppExit, String> {
             )
         })?
         .to_owned();
-    let root = root
+    let imported_path = root
         .to_str()
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
+    let imported_source =
+        AssetSource::build().with_reader(AssetSource::get_default_reader(imported_path.into()));
     Ok(runtime_app(scene, script_root)
         .insert_resource(textures)
         .insert_resource(audio)
         .insert_resource(input_map)
-        .register_asset_source(
-            IMPORTED_SOURCE,
-            AssetSource::build().with_reader(AssetSource::get_default_reader(root.into())),
-        )
+        .insert_resource(rpg_runtime::native_map_loader(file_path, root))
+        .register_asset_source(IMPORTED_SOURCE, imported_source)
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path,
+                    file_path: asset_path,
                     meta_check: AssetMetaCheck::Never,
                     ..default()
                 })
@@ -440,6 +442,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.init_resource::<input::GameInputMap>();
     app.init_resource::<input::GameInput>();
     app.insert_non_send_resource(scripting::GameScripts::new(script_root));
+    rpg_runtime::install(&mut app);
     app.add_systems(
         Startup,
         (
@@ -462,6 +465,8 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
         Update,
         (
             input::sample_keyboard,
+            rpg_runtime::advance_dialogue,
+            rpg_runtime::apply_map_transfer,
             update_scripts,
             scripting::apply_playback_commands,
             audio::sync_audio,
@@ -497,6 +502,7 @@ fn spawn_scene(
     let mut has_camera = false;
     for entity in scene.0.entities() {
         let mut spawned = commands.spawn((
+            rpg_runtime::SceneOwned,
             Name::new(entity.name.clone()),
             local_transform(entity.transform),
         ));
@@ -549,7 +555,7 @@ fn spawn_scene(
         }
     }
     if !has_camera {
-        commands.spawn(Camera2d);
+        commands.spawn((rpg_runtime::SceneOwned, Camera2d));
     }
     physics.attach(&scene.0, &entities);
     scripts.attach(&scene.0, &entities);

@@ -2971,6 +2971,7 @@ dependencies = [
  "nova_core",
  "nova_scripting",
  "ron 0.11.0",
+ "serde",
  "wasm-bindgen",
 ]
 
