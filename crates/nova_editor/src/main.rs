@@ -478,6 +478,10 @@ impl Editor {
         let root = document
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
+        if layout.visual_script_focused() {
+            self.visual_script.trigger_save(&document.scene_dir());
+            return;
+        }
         if layout.panel_focused(Panel::RpgDatabase) {
             match self.database.save_in_root(&root) {
                 Ok(path) => {
