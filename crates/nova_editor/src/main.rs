@@ -6,6 +6,8 @@ mod hierarchy;
 mod inspector;
 mod layout;
 mod viewport;
+mod visual_script;
+mod visual_script_document;
 
 use std::{
     path::{Path, PathBuf},
@@ -30,6 +32,7 @@ use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
 use viewport::Viewport;
+use visual_script::VisualScriptEditor;
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Y);
@@ -78,7 +81,10 @@ fn editor_ui(
     let ctx = contexts.ctx_mut()?;
     editor.poll_playback(ctx);
     editor.poll_export(ctx);
-    if close.read().last().is_some() && editor.request_quit(&document) {
+    if close.read().last().is_some()
+        && editor.request_quit(&document)
+        && editor.visual_script.confirm_quit()
+    {
         exit.write(AppExit::Success);
         return Ok(());
     }
@@ -89,14 +95,24 @@ fn editor_ui(
                 editor.file_menu(ui, &mut document);
                 ui.separator();
                 if ui.button("Quit").clicked() {
-                    if editor.request_quit(&document) {
+                    if editor.request_quit(&document) && editor.visual_script.confirm_quit() {
                         exit.write(AppExit::Success);
                     }
                     ui.close();
                 }
             });
-            ui.menu_button("Edit", |ui| edit_menu(ui, &mut document));
+            ui.menu_button("Edit", |ui| {
+                if layout.visual_script_focused() {
+                    editor.visual_script.edit_menu(ui);
+                } else if let Some(redo) = history_menu(ui, &document.history) {
+                    document.navigate(redo);
+                }
+            });
             ui.menu_button("View", |ui| {
+                if ui.button("Visual Script").clicked() {
+                    layout.show_visual_script();
+                    ui.close();
+                }
                 if ui.button("Reset Layout").clicked() {
                     layout.reset();
                     ui.close();
@@ -138,15 +154,25 @@ fn editor_ui(
             },
         );
 
+    if editor.visual_script.take_drag_focus_request() {
+        layout.focus_visual_script();
+    }
     editor.file_dialog(ctx, &mut document, &mut exit);
+    if editor.dialog.is_none() && editor.visual_script.file_dialog(ctx) {
+        exit.write(AppExit::Success);
+    }
     let focus = ctx.memory(|memory| memory.focused());
     let editing_text = focus.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-    if editor.dialog.is_none() && !editing_text {
-        let (history, scene) = document.history_target();
-        if handle_shortcuts(ctx, history, scene) {
-            ctx.request_repaint();
+    if editor.dialog.is_none() && !editor.visual_script.has_dialog() && !editing_text {
+        if layout.visual_script_focused() {
+            editor.visual_script.shortcuts(ctx);
+        } else {
+            let (history, scene) = document.history_target();
+            if handle_shortcuts(ctx, history, scene) {
+                ctx.request_repaint();
+            }
+            document.validate_selection();
         }
-        document.validate_selection();
     }
     Ok(())
 }
@@ -167,17 +193,18 @@ fn handle_shortcuts<T>(ctx: &egui::Context, history: &mut CommandStack<T>, targe
     }
 }
 
-fn edit_menu(ui: &mut egui::Ui, document: &mut Document) {
+fn history_menu<T>(ui: &mut egui::Ui, history: &CommandStack<T>) -> Option<bool> {
     let undo = Button::new("Undo").shortcut_text(ui.ctx().format_shortcut(&UNDO));
-    if ui.add_enabled(document.history.can_undo(), undo).clicked() {
-        document.navigate(false);
+    if ui.add_enabled(history.can_undo(), undo).clicked() {
         ui.close();
+        return Some(false);
     }
     let redo = Button::new("Redo").shortcut_text(ui.ctx().format_shortcut(&REDO));
-    if ui.add_enabled(document.history.can_redo(), redo).clicked() {
-        document.navigate(true);
+    if ui.add_enabled(history.can_redo(), redo).clicked() {
         ui.close();
+        return Some(true);
     }
+    None
 }
 
 struct Panels<'a> {
@@ -196,6 +223,7 @@ impl TabViewer for Panels<'_> {
             Panel::Viewport => "Scene Viewport",
             Panel::Console => "Console",
             Panel::AssetBrowser => "Asset Browser",
+            Panel::VisualScript => "Visual Script",
         }
         .into()
     }
@@ -222,6 +250,12 @@ impl TabViewer for Panels<'_> {
                             self.editor.viewport.clear_assets();
                         }
                     })
+            }
+            Panel::VisualScript => {
+                self.editor
+                    .visual_script
+                    .show(ui, &self.document.scene_dir());
+                Ok(())
             }
         };
         if let Err(error) = result {
@@ -251,6 +285,7 @@ struct Editor {
     hierarchy: Hierarchy,
     inspector: Inspector,
     viewport: Viewport,
+    visual_script: VisualScriptEditor,
     playback: Option<Playback>,
     export: Option<(&'static str, Receiver<ExportResult>)>,
     dialog: Option<FileDialog>,
@@ -491,7 +526,7 @@ impl Editor {
                 .inner
             });
             if let Some(decision) = modal.inner {
-                if self.confirm_quit(document, decision) {
+                if self.confirm_quit(document, decision) && self.visual_script.confirm_quit() {
                     exit.write(AppExit::Success);
                 }
             } else if !modal.should_close() {
@@ -563,7 +598,7 @@ impl Editor {
                 }
                 FileDialog::Save { path, quit } => {
                     if self.save(document, Path::new(path.trim())) {
-                        if *quit {
+                        if *quit && self.visual_script.confirm_quit() {
                             exit.write(AppExit::Success);
                         }
                         return;

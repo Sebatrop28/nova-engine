@@ -201,6 +201,14 @@ node kinds, and directional connections between named ports:
   compiles `.vscript.ron` scene scripts on load and passes the generated source
   to `ScriptInstance::from_source_with_health`, retaining the host sandbox and
   execution limits.
+- `nova_editor` edits `VisualScriptGraph` directly in the Visual Script dock
+  tab. It uses the existing command stack with a separate graph history,
+  including canvas positions. Editor RON files retain the v1 graph fields
+  and add optional `editor_positions` keyed by stable node ID. The editor
+  uses Serde to reopen unfinished graphs for repair even when validation
+  fails. The panel validates and compiles the graph for its read-only Rhai
+  preview; only successful compilation can be exported to `.rhai`. Scenes can
+  reference either `.rhai` files or `.vscript.ron` graph files directly.
 
 ## Scene format and runtime
 
