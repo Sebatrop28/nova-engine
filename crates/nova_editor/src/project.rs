@@ -130,11 +130,16 @@ pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), Stri
     }
     let entry = &manifest.entry_scene;
     if !entry.starts_with("scenes/")
-        || entry.contains(['\\', ':', '\0'])
         || entry.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || !entry.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b' ')
+        })
+        || !entry.ends_with(".ron")
+        || entry.ends_with(".meta.ron")
+        || entry.to_ascii_lowercase().ends_with(".vscript.ron")
     {
         return Err(format!(
-            "Invalid entry scene {entry:?}: expected a relative path under scenes/."
+            "Invalid entry scene {entry:?}: expected a .ron scene under scenes/ with a portable ASCII path."
         ));
     }
     let entry = root.join(entry);
@@ -660,6 +665,11 @@ mod tests {
             (1, "Game", "assets/main.ron", "Invalid entry"),
             (1, "Game", "scenes/C:/main.ron", "Invalid entry"),
             (1, "Game", "scenes/", "Invalid entry"),
+            (1, "Game", "scenes/café.ron", "Invalid entry"),
+            (1, "Game", "scenes/main.RON", "Invalid entry"),
+            (1, "Game", "scenes/main.meta.ron", "Invalid entry"),
+            (1, "Game", "scenes/main.vscript.ron", "Invalid entry"),
+            (1, "Game", "scenes/main.VSCRIPT.ron", "Invalid entry"),
             (1, "Game", "scenes/missing.ron", "Entry scene not found"),
         ] {
             fs::write(
