@@ -536,6 +536,11 @@ impl TilemapEditor {
         (&mut self.history, &mut self.draft)
     }
 
+    pub(crate) fn sync_dimension_inputs(&mut self) {
+        self.width_input = self.draft.width;
+        self.height_input = self.draft.height;
+    }
+
     fn commit(&mut self, next: TilemapDraft) {
         if next != self.draft {
             self.history.execute(TilemapChange(next), &mut self.draft);

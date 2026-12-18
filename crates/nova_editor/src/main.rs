@@ -244,6 +244,7 @@ fn editor_ui(
         } else if layout.panel_focused(Panel::Tilemap) {
             let (history, draft) = editor.tilemap.history_target();
             if handle_shortcuts(ctx, history, draft) {
+                editor.tilemap.sync_dimension_inputs();
                 ctx.request_repaint();
             }
         } else {
