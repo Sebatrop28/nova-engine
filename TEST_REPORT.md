@@ -1,6 +1,6 @@
 # NOVA test report
 
-Local bootstrap verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Local scene and workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. The hosted Linux workflow runs on pull requests; consult the
 pull request checks for its result.
 
@@ -9,11 +9,22 @@ pull request checks for its result.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 5 passed, 0 failed: RON round-trip and invalid input, headless runtime update, and Rhai execution and operation limit. |
-| `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 without a display. |
+| `cargo test --workspace --locked` | 13 passed, 0 failed: 8 core, 3 runtime, 2 scripting. Coverage includes scene file round-trip and ID persistence, hierarchy validation, version rejection, legacy project migration, and runtime scene-to-ECS transforms. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 after loading the built-in sample and updating without a display. |
+| `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
-## Linux editor smoke check
+## Linux runtime smoke check
+
+Launched `target/debug/nova_runtime assets/scenes/sample.ron` on X11
+using Mesa llvmpipe through Vulkan. Visually verified that the satellite's
+two solar panels and antenna were rendered as a single tilted assembly
+while independent stars remained at their authored positions. The window
+closed with exit 0.
+
+![Orbital Relay sample rendered by NOVA Runtime](docs/evidence/linux-runtime.png)
+
+## Linux editor smoke check (bootstrap)
 
 Launched the editor on X11 using Mesa llvmpipe through Vulkan. Visually
 verified the window title, menu bar, hierarchy, inspector, console, and
@@ -21,6 +32,6 @@ viewport; File → Quit closed the window and exited with code 0.
 
 ![NOVA Editor running on Linux](docs/evidence/linux-editor.png)
 
-The runtime desktop window and other operating systems were not smoke
-tested. The editor does not yet implement asset import, scene editing,
-gameplay, or exports.
+Other operating systems and textured sprite rendering were not smoke
+tested for this change. The editor does not yet implement asset import,
+scene editing, gameplay, or exports.

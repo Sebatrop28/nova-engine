@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+mod scene;
+
+pub use scene::{
+    Camera2D, EntityId, Scene, SceneEntity, SceneError, Sprite, Transform2D, SCENE_VERSION,
+};
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Project {
     pub name: String,
@@ -15,7 +21,10 @@ impl Project {
     }
 
     pub fn from_ron(source: &str) -> Result<Self, ron::error::SpannedError> {
-        ron::from_str(source)
+        match ron::from_str(source) {
+            Ok(project) => Ok(project),
+            Err(error) => LegacyProject::from_ron(source).ok_or(error),
+        }
     }
 
     pub fn to_ron(&self) -> Result<String, ron::Error> {
@@ -23,16 +32,41 @@ impl Project {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Scene {
-    pub name: String,
-    pub entities: Vec<SceneEntity>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyProject {
+    name: String,
+    scenes: Vec<LegacyScene>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SceneEntity {
-    pub name: String,
-    pub position: [f32; 2],
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyScene {
+    name: String,
+    entities: Vec<LegacyEntity>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyEntity {
+    name: String,
+    position: [f32; 2],
+}
+
+impl LegacyProject {
+    fn from_ron(source: &str) -> Option<Project> {
+        let legacy: Self = ron::from_str(source).ok()?;
+        let mut project = Project::new(legacy.name);
+        for legacy_scene in legacy.scenes {
+            let mut scene = Scene::new(legacy_scene.name);
+            for entity in legacy_scene.entities {
+                let id = scene.spawn(entity.name, None).ok()?;
+                scene.transform_mut(id)?.translation = entity.position;
+            }
+            project.scenes.push(scene);
+        }
+        Some(project)
+    }
 }
 
 #[cfg(test)]
@@ -41,16 +75,11 @@ mod tests {
 
     #[test]
     fn project_round_trips_through_ron() {
-        let project = Project {
-            name: "Example game".into(),
-            scenes: vec![Scene {
-                name: "Main scene".into(),
-                entities: vec![SceneEntity {
-                    name: "Player".into(),
-                    position: [10.0, -4.5],
-                }],
-            }],
-        };
+        let mut project = Project::new("Example game");
+        let mut scene = Scene::new("Main scene");
+        let player = scene.spawn("Player", None).unwrap();
+        scene.transform_mut(player).unwrap().translation = [10.0, -4.5];
+        project.scenes.push(scene);
 
         let source = project.to_ron().unwrap();
         assert_eq!(Project::from_ron(&source).unwrap(), project);
@@ -59,5 +88,20 @@ mod tests {
     #[test]
     fn invalid_project_ron_returns_an_error() {
         assert!(Project::from_ron("(name: 5)").is_err());
+    }
+
+    #[test]
+    fn project_loads_bootstrap_scene_data() {
+        let source = r#"(name: "Game", scenes: [(name: "Level", entities: [
+            (name: "Player", position: (10.0, -4.5)),
+        ])])"#;
+        let project = Project::from_ron(source).unwrap();
+        let player = &project.scenes[0].entities()[0];
+        assert_eq!(player.name, "Player");
+        assert_eq!(player.transform.translation, [10.0, -4.5]);
+        assert_eq!(
+            Project::from_ron(&project.to_ron().unwrap()).unwrap(),
+            project
+        );
     }
 }

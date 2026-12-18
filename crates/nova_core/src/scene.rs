@@ -1,0 +1,444 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, fs, io,
+    path::Path,
+};
+
+pub const SCENE_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct EntityId(u64);
+
+impl EntityId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for EntityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Transform2D {
+    pub translation: [f32; 2],
+    pub rotation: f32,
+    pub scale: [f32; 2],
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            translation: [0.0, 0.0],
+            rotation: 0.0,
+            scale: [1.0, 1.0],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Sprite {
+    pub asset_path: Option<String>,
+    pub color: [f32; 4],
+    pub size: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Camera2D {
+    pub zoom: f32,
+}
+
+impl Default for Camera2D {
+    fn default() -> Self {
+        Self { zoom: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SceneEntity {
+    id: EntityId,
+    pub name: String,
+    parent: Option<EntityId>,
+    pub transform: Transform2D,
+    pub sprite: Option<Sprite>,
+    pub camera: Option<Camera2D>,
+}
+
+impl SceneEntity {
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    pub fn parent(&self) -> Option<EntityId> {
+        self.parent
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(try_from = "SceneV1")]
+pub struct Scene {
+    version: u32,
+    pub name: String,
+    next_entity_id: u64,
+    entities: Vec<SceneEntity>,
+}
+
+impl Scene {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            version: SCENE_VERSION,
+            name: name.into(),
+            next_entity_id: 1,
+            entities: Vec::new(),
+        }
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn entities(&self) -> &[SceneEntity] {
+        &self.entities
+    }
+
+    pub fn entity(&self, id: EntityId) -> Option<&SceneEntity> {
+        self.entities.iter().find(|entity| entity.id == id)
+    }
+
+    pub fn children(&self, parent: Option<EntityId>) -> impl Iterator<Item = &SceneEntity> {
+        self.entities
+            .iter()
+            .filter(move |entity| entity.parent == parent)
+    }
+
+    fn entity_mut(&mut self, id: EntityId) -> Option<&mut SceneEntity> {
+        self.entities.iter_mut().find(|entity| entity.id == id)
+    }
+
+    pub fn name_mut(&mut self, id: EntityId) -> Option<&mut String> {
+        Some(&mut self.entity_mut(id)?.name)
+    }
+
+    pub fn transform_mut(&mut self, id: EntityId) -> Option<&mut Transform2D> {
+        Some(&mut self.entity_mut(id)?.transform)
+    }
+
+    pub fn sprite_mut(&mut self, id: EntityId) -> Option<&mut Option<Sprite>> {
+        Some(&mut self.entity_mut(id)?.sprite)
+    }
+
+    pub fn camera_mut(&mut self, id: EntityId) -> Option<&mut Option<Camera2D>> {
+        Some(&mut self.entity_mut(id)?.camera)
+    }
+
+    pub fn spawn(
+        &mut self,
+        name: impl Into<String>,
+        parent: Option<EntityId>,
+    ) -> Result<EntityId, SceneError> {
+        if let Some(parent) = parent {
+            self.entity(parent)
+                .ok_or(SceneError::UnknownEntity(parent))?;
+        }
+        let id = EntityId(self.next_entity_id);
+        self.next_entity_id = self
+            .next_entity_id
+            .checked_add(1)
+            .ok_or(SceneError::IdExhausted)?;
+        self.entities.push(SceneEntity {
+            id,
+            name: name.into(),
+            parent,
+            transform: Transform2D::default(),
+            sprite: None,
+            camera: None,
+        });
+        Ok(id)
+    }
+
+    pub fn reparent(&mut self, id: EntityId, parent: Option<EntityId>) -> Result<(), SceneError> {
+        self.entity(id).ok_or(SceneError::UnknownEntity(id))?;
+        let mut ancestor = parent;
+        while let Some(current) = ancestor {
+            if current == id {
+                return Err(SceneError::Cycle(id));
+            }
+            ancestor = self
+                .entity(current)
+                .ok_or(SceneError::UnknownEntity(current))?
+                .parent;
+        }
+        self.entity_mut(id).expect("entity was checked").parent = parent;
+        Ok(())
+    }
+
+    pub fn remove_subtree(&mut self, root: EntityId) -> Result<(), SceneError> {
+        self.entity(root).ok_or(SceneError::UnknownEntity(root))?;
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for entity in &self.entities {
+            if let Some(parent) = entity.parent {
+                children.entry(parent).or_default().push(entity.id);
+            }
+        }
+        let mut pending = vec![root];
+        let mut removed = HashSet::new();
+        while let Some(id) = pending.pop() {
+            removed.insert(id);
+            if let Some(children) = children.get(&id) {
+                pending.extend(children);
+            }
+        }
+        self.entities.retain(|entity| !removed.contains(&entity.id));
+        Ok(())
+    }
+
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, SceneError> {
+        let source = fs::read_to_string(path).map_err(SceneError::Io)?;
+        Self::from_ron(&source)
+    }
+
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), SceneError> {
+        fs::write(path, self.to_ron()?).map_err(SceneError::Io)
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, SceneError> {
+        #[derive(Deserialize)]
+        struct VersionHeader {
+            version: u32,
+        }
+        let header: VersionHeader = ron::from_str(source).map_err(SceneError::Decode)?;
+        match header.version {
+            SCENE_VERSION => {
+                let file: SceneV1 = ron::from_str(source).map_err(SceneError::Decode)?;
+                file.try_into()
+            }
+            version => Err(SceneError::UnsupportedVersion(version)),
+        }
+    }
+
+    pub fn to_ron(&self) -> Result<String, SceneError> {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(SceneError::Encode)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneV1 {
+    version: u32,
+    name: String,
+    next_entity_id: u64,
+    entities: Vec<SceneEntity>,
+}
+
+impl TryFrom<SceneV1> for Scene {
+    type Error = SceneError;
+
+    fn try_from(file: SceneV1) -> Result<Self, Self::Error> {
+        if file.version != SCENE_VERSION {
+            return Err(SceneError::UnsupportedVersion(file.version));
+        }
+        let mut parents = HashMap::new();
+        if file.next_entity_id == 0 {
+            return Err(SceneError::InvalidNextId(file.next_entity_id));
+        }
+        for entity in &file.entities {
+            if entity.id.0 == 0 || entity.id.0 >= file.next_entity_id {
+                return Err(SceneError::InvalidId(entity.id));
+            }
+            if parents.insert(entity.id, entity.parent).is_some() {
+                return Err(SceneError::DuplicateId(entity.id));
+            }
+        }
+        let mut visited = HashSet::new();
+        for entity in &file.entities {
+            let mut path = HashSet::new();
+            let mut current = Some(entity.id);
+            while let Some(id) = current {
+                if visited.contains(&id) {
+                    break;
+                }
+                if !path.insert(id) {
+                    return Err(SceneError::Cycle(id));
+                }
+                current = *parents.get(&id).ok_or(SceneError::UnknownEntity(id))?;
+            }
+            visited.extend(path);
+        }
+        Ok(Self {
+            version: file.version,
+            name: file.name,
+            next_entity_id: file.next_entity_id,
+            entities: file.entities,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum SceneError {
+    Io(io::Error),
+    Decode(ron::error::SpannedError),
+    Encode(ron::Error),
+    UnsupportedVersion(u32),
+    InvalidNextId(u64),
+    InvalidId(EntityId),
+    DuplicateId(EntityId),
+    UnknownEntity(EntityId),
+    Cycle(EntityId),
+    IdExhausted,
+}
+
+impl fmt::Display for SceneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "scene I/O: {error}"),
+            Self::Decode(error) => write!(f, "invalid scene RON: {error}"),
+            Self::Encode(error) => write!(f, "could not encode scene RON: {error}"),
+            Self::UnsupportedVersion(version) => write!(
+                f,
+                "unsupported scene version {version} (supported: {SCENE_VERSION})"
+            ),
+            Self::InvalidNextId(id) => write!(f, "invalid next entity ID {id}"),
+            Self::InvalidId(id) => write!(f, "invalid entity ID {id}"),
+            Self::DuplicateId(id) => write!(f, "duplicate entity ID {id}"),
+            Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
+            Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
+            Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
+        }
+    }
+}
+
+impl std::error::Error for SceneError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Decode(error) => Some(error),
+            Self::Encode(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/scenes/sample.ron"
+    );
+
+    #[test]
+    fn scene_round_trips_through_file() {
+        let mut scene = Scene::new("Test level");
+        let root = scene.spawn("Rig", None).unwrap();
+        let child = scene.spawn("Sprite", Some(root)).unwrap();
+        *scene.transform_mut(root).unwrap() = Transform2D {
+            translation: [17.0, -6.5],
+            rotation: 0.7,
+            scale: [2.0, 3.0],
+        };
+        *scene.sprite_mut(child).unwrap() = Some(Sprite {
+            asset_path: Some("ship.png".into()),
+            color: [0.4, 0.2, 1.0, 0.9],
+            size: [40.0, 60.0],
+        });
+        *scene.camera_mut(root).unwrap() = Some(Camera2D { zoom: 2.0 });
+        let deleted = scene.spawn("Deleted", None).unwrap();
+        scene.remove_subtree(deleted).unwrap();
+
+        let path = std::env::temp_dir().join(format!("nova-scene-{}.ron", std::process::id()));
+        scene.save(&path).unwrap();
+        let result = Scene::load(&path);
+        fs::remove_file(&path).unwrap();
+        let mut loaded = result.unwrap();
+        assert_eq!(loaded, scene);
+        assert!(loaded.spawn("New", None).unwrap().get() > deleted.get());
+    }
+
+    #[test]
+    fn hierarchy_reparents_and_removes_only_the_selected_subtree() {
+        let mut scene = Scene::new("Hierarchy");
+        let root = scene.spawn("Root", None).unwrap();
+        let child = scene.spawn("Child", Some(root)).unwrap();
+        let grandchild = scene.spawn("Grandchild", Some(child)).unwrap();
+        let sibling = scene.spawn("Sibling", Some(root)).unwrap();
+        assert!(
+            matches!(scene.reparent(root, Some(grandchild)), Err(SceneError::Cycle(id)) if id == root)
+        );
+        assert!(
+            matches!(scene.reparent(child, Some(child)), Err(SceneError::Cycle(id)) if id == child)
+        );
+        assert_eq!(scene.entity(root).unwrap().parent(), None);
+        scene.reparent(sibling, None).unwrap();
+        assert_eq!(
+            scene
+                .children(Some(root))
+                .map(SceneEntity::id)
+                .collect::<Vec<_>>(),
+            [child]
+        );
+        scene.remove_subtree(child).unwrap();
+        assert_eq!(
+            scene
+                .children(None)
+                .map(SceneEntity::id)
+                .collect::<Vec<_>>(),
+            [root, sibling]
+        );
+        assert!(scene.entity(grandchild).is_none());
+        assert!(
+            matches!(scene.spawn("Orphan", Some(child)), Err(SceneError::UnknownEntity(id)) if id == child)
+        );
+    }
+
+    #[test]
+    fn unsupported_version_is_rejected_before_decoding_its_schema() {
+        let source = "(new_shape: [4, 7], version: 900)";
+        assert!(matches!(
+            Scene::from_ron(source),
+            Err(SceneError::UnsupportedVersion(900))
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_persisted_hierarchy_and_ids() {
+        let valid = fs::read_to_string(SAMPLE).unwrap();
+        let cycle = valid.replacen("parent: Some(2)", "parent: Some(3)", 1);
+        let missing = valid.replacen("parent: Some(2)", "parent: Some(200)", 1);
+        let duplicate = valid.replacen("id: 3,", "id: 2,", 1);
+        let invalid_id = valid.replacen("next_entity_id: 17", "next_entity_id: 16", 1);
+        assert!(matches!(Scene::from_ron(&cycle), Err(SceneError::Cycle(_))));
+        assert!(matches!(
+            Scene::from_ron(&missing),
+            Err(SceneError::UnknownEntity(_))
+        ));
+        assert!(matches!(
+            Scene::from_ron(&duplicate),
+            Err(SceneError::DuplicateId(_))
+        ));
+        assert!(matches!(
+            Scene::from_ron(&invalid_id),
+            Err(SceneError::InvalidId(_))
+        ));
+    }
+
+    #[test]
+    fn loads_checked_in_sample() {
+        let scene = Scene::load(SAMPLE).unwrap();
+        assert_eq!(scene.version(), SCENE_VERSION);
+        assert_eq!(scene.name, "Orbital Relay");
+        assert!(scene
+            .entities()
+            .iter()
+            .any(|entity| entity.camera.is_some()));
+        assert!(scene
+            .entities()
+            .iter()
+            .any(|entity| entity.sprite.is_some() && entity.parent().is_some()));
+    }
+}

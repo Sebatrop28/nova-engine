@@ -17,12 +17,10 @@ nova_scripting -> Rhai
   viewport. Neither binary imports the other.
 - **Runtime:** owns game execution and eventual platform entry points.
   It consumes shared game data and must not depend directly or transitively
-  on `nova_editor`, `bevy_egui`, or `egui`. Its `--headless` flag drives one
-  update without window or renderer plugins for smoke checks. Build it
-  independently with `cargo build -p nova_runtime --locked`.
+  on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
+  with `cargo build -p nova_runtime --locked`.
 - **Core:** owns platform-independent project, scene, and entity data and
-  RON conversion. The schema is provisional; do not introduce incompatible
-  persisted formats without versioning and a documented migration strategy.
+  RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
 - **Scripting:** owns Rhai integration. The current crate evaluates integer
   expressions with an operation budget; it has no NOVA host bindings and
   neither binary runs scripts. The budget is not a general-purpose security
@@ -32,3 +30,36 @@ The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
 Wayland support are deliberately not enabled. Linux is the only platform
 in bootstrap CI.
+
+## Scene format and runtime
+
+- Standalone scenes use RON with an explicit `version` (currently `1`).
+  Use `Scene::load` and `Scene::save` for files, or `from_ron` and `to_ron`
+  for strings. The loader reads the version before decoding the schema
+  and rejects unsupported versions. An incompatible revision needs a new
+  version, a dispatch arm that converts older payloads to the current
+  model, and migration fixtures. The earlier unversioned, position-only
+  **project** data still loads via `Project::from_ron`; that conversion
+  assigns IDs in entity order and preserves positions as local translations.
+- IDs are stable within each scene. The next ID is saved even if the
+  highest-ID entity was deleted. Each entity stores at most one parent
+  ID; children are derived from those links. Loading rejects duplicate IDs,
+  dangling parents and cycles. Reparenting keeps the local transform;
+  removing an entity also removes its descendants.
+- Transforms are parent-local, with XY translation and scale, and
+  counterclockwise rotation in radians. A sprite has an sRGBA tint, a
+  size in world units and an optional image path. For a scene passed to
+  the runtime, PNG paths are relative to that scene file's directory;
+  without an image the sprite is a solid rectangle. This does not
+  implement importing or an asset registry.
+- `cargo run --locked -p nova_runtime -- [scene.ron]` renders a scene.
+  With no path, the runtime uses the embedded
+  [Orbital Relay sample](assets/scenes/sample.ron). It maps stable IDs to
+  Bevy entities and attaches parent relationships after all entities are
+  spawned so Bevy propagates world transforms. The first authored camera
+  is used (positive zoom factors above 1 magnify); if none is present
+  the runtime adds a default 2D camera. There is no authored draw order,
+  gameplay, scripting, or editor viewport integration yet.
+- `--headless` works with either a path or the built-in sample. It loads
+  and instantiates the scene and runs one update without a renderer,
+  texture loading, or a window.
