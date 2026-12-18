@@ -1,0 +1,6 @@
+(
+    schema_version: 1,
+    id: "nova-chime",
+    kind: Audio,
+    metadata: Audio(format: Wav, byte_len: 11068),
+)

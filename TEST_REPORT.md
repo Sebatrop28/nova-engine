@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, exporter, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 99 passed, 0 failed: 18 assets, 25 core, 12 editor, 9 export, 19 runtime, 16 scripting. Coverage includes input map compatibility, action edges, deterministic headless movement, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
+| `cargo test --workspace --locked` | 122 passed, 0 failed: 18 assets, 28 core, 27 editor, 9 export, 24 runtime, 16 scripting. Coverage includes audio source validation and headless audio, input map compatibility, action edges, deterministic headless movement, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/scripted.ron` | Exit 0 after loading `assets/scenes/scripted.ron`, running `scripted.rhai` `on_start` and `on_update`, and updating without a display. |
@@ -17,6 +17,23 @@ checks for the result on each platform.
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 | `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
+
+## Audio source coverage
+
+Core tests cover RON round-trip, field defaults, v1 and v2 scenes with no
+audio, and rejection of negative, above-one, and non-finite volume.
+Runtime tests resolve the checked-in WAV from its sidecar, verify its
+format and byte length, decode PCM, and check diagnostics for missing
+and non-audio IDs. Tests also verify the one-shot and loop settings,
+that disabled autoplay does not create a player, and that headless scene
+spawn does not create audio players.
+
+The headless integration test launches the audio scene with no display.
+The equivalent command, `cargo run --locked -p nova_runtime -- --headless
+--assets assets assets/scenes/audio.ron`, exited with code 0 locally.
+With Xvfb and `ALSA_CONFIG_PATH=/dev/null`, the windowed scene logged
+`No audio device found.`, started normally, and exited with code 0 when
+its window closed. These checks do not verify audible playback.
 
 ## Desktop export coverage
 

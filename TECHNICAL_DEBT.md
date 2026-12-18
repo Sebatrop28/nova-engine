@@ -9,3 +9,4 @@
 | TD-05 | P2 | The 2D solver tests all pairs and handles only discrete, inelastic contacts. Fast bodies can tunnel, and stacks can retain small overlap. Revisit broad-phase filtering, continuous collision detection, and richer contact response if gameplay needs them. |
 | TD-06 | P1 | The editor restores which panels are floating, but not their position or size. `egui_dock` 0.18 does not populate `WindowState::rect()`; restoring floating window geometry requires tracking it separately. |
 | TD-07 | P2 | Sprite clip playback starts from the scene's selected clip; gameplay and editor clip controls are not exposed yet. Scene validation checks rectangle geometry and indices, not PNG dimensions. |
+| TD-08 | P2 | Runtime audio supports scene-authored autoplay, volume, and looping only. There are no gameplay playback controls or positional attenuation. Import checks audio headers rather than decoding payloads, and CI does not verify audible output. |

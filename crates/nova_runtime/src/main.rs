@@ -1,8 +1,10 @@
 mod animation;
+mod audio;
 mod input;
 mod physics;
 mod scripting;
 
+use audio::AudioAssets;
 use bevy::{
     asset::{io::AssetSource, AssetPath, AssetPlugin},
     math::Affine3A,
@@ -197,6 +199,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     });
     let root = std::path::absolute(root).map_err(|error| format!("{}: {error}", root.display()))?;
     let textures = SpriteTextures::resolve(&scene, &root)?;
+    let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
         headless_app_with_script_root(scene, file_path)
             .insert_resource(textures)
@@ -221,6 +224,7 @@ fn run(args: Args) -> Result<AppExit, String> {
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
     Ok(runtime_app(scene, script_root)
         .insert_resource(textures)
+        .insert_resource(audio)
         .insert_resource(input_map)
         .register_asset_source(
             IMPORTED_SOURCE,
@@ -251,6 +255,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
     app.init_resource::<GamePhysics>();
     app.init_resource::<SpriteTextures>();
+    app.init_resource::<AudioAssets>();
     app.init_resource::<ButtonInput<KeyCode>>();
     app.init_resource::<input::GameInputMap>();
     app.init_resource::<input::GameInput>();
@@ -277,6 +282,7 @@ fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
     textures: Res<SpriteTextures>,
+    audio: Res<AudioAssets>,
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
     mut scripts: NonSendMut<scripting::GameScripts>,
@@ -311,6 +317,9 @@ fn spawn_scene(
                 spawned.insert(playback);
             }
             spawned.insert(rendered);
+        }
+        if let Some(player) = audio.autoplay(asset_server.as_deref(), entity) {
+            spawned.insert(player);
         }
         if let Some(camera) = entity.camera.filter(|_| !has_camera) {
             spawned.insert((

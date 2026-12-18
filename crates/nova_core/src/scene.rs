@@ -181,6 +181,25 @@ impl Script {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct AudioSource {
+    pub asset_id: AssetId,
+    #[serde(default = "default_audio_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub looping: bool,
+    #[serde(default = "default_audio_autoplay")]
+    pub autoplay: bool,
+}
+
+fn default_audio_volume() -> f32 {
+    1.0
+}
+
+fn default_audio_autoplay() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SceneEntity {
     id: EntityId,
     pub name: String,
@@ -196,6 +215,8 @@ pub struct SceneEntity {
     pub script: Option<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprite_animation: Option<SpriteAnimation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_source: Option<AudioSource>,
 }
 
 impl SceneEntity {
@@ -281,6 +302,10 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.script)
     }
 
+    pub fn audio_source_mut(&mut self, id: EntityId) -> Option<&mut Option<AudioSource>> {
+        Some(&mut self.entity_mut(id)?.audio_source)
+    }
+
     pub fn spawn(
         &mut self,
         name: impl Into<String>,
@@ -306,6 +331,7 @@ impl Scene {
             collider: None,
             script: None,
             sprite_animation: None,
+            audio_source: None,
         });
         Ok(id)
     }
@@ -438,6 +464,11 @@ impl TryFrom<SceneFile> for Scene {
                     .validate()
                     .map_err(|reason| SceneError::InvalidSpriteAnimation(entity.id, reason))?;
             }
+            if let Some(audio) = &entity.audio_source {
+                if !(0.0..=1.0).contains(&audio.volume) {
+                    return Err(SceneError::InvalidAudioVolume(entity.id, audio.volume));
+                }
+            }
         }
         let mut visited = HashSet::new();
         for entity in &file.entities {
@@ -477,6 +508,7 @@ pub enum SceneError {
     InvalidColliderSize(EntityId),
     InvalidScriptPath(EntityId, String),
     InvalidSpriteAnimation(EntityId, &'static str),
+    InvalidAudioVolume(EntityId, f32),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -512,6 +544,10 @@ impl fmt::Display for SceneError {
             Self::InvalidSpriteAnimation(id, reason) => {
                 write!(f, "invalid sprite animation for entity {id}: {reason}")
             }
+            Self::InvalidAudioVolume(id, volume) => write!(
+                f,
+                "invalid audio volume {volume} for entity {id}: expected a finite value in 0.0..=1.0"
+            ),
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
@@ -898,6 +934,89 @@ mod tests {
                 ),
                 "expected invalid script path error for {invalid:?}"
             );
+        }
+    }
+
+    #[test]
+    fn audio_source_defaults_and_round_trips() {
+        let mut scene = Scene::from_ron(
+            r#"(
+                version: 2,
+                name: "Audio",
+                next_entity_id: 2,
+                entities: [(
+                    id: 1,
+                    name: "Chime",
+                    transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+                    audio_source: Some((asset_id: "chime")),
+                )],
+            )"#,
+        )
+        .unwrap();
+        let entity = &scene.entities()[0];
+        let mut audio = entity.audio_source.clone().unwrap();
+        assert_eq!(audio.asset_id.as_str(), "chime");
+        assert_eq!(audio.volume, 1.0);
+        assert!(!audio.looping);
+        assert!(audio.autoplay);
+
+        audio.volume = 0.4;
+        audio.looping = true;
+        audio.autoplay = false;
+        *scene.audio_source_mut(entity.id()).unwrap() = Some(audio);
+        assert_eq!(Scene::from_ron(&scene.to_ron().unwrap()).unwrap(), scene);
+    }
+
+    #[test]
+    fn existing_scenes_load_and_serialize_without_audio_source() {
+        for path in [
+            SAMPLE,
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/scenes/physics.ron"
+            ),
+        ] {
+            let scene = Scene::load(path).unwrap();
+            assert!(scene
+                .entities()
+                .iter()
+                .all(|entity| entity.audio_source.is_none()));
+            assert!(!scene.to_ron().unwrap().contains("audio_source"));
+        }
+    }
+
+    #[test]
+    fn validates_audio_volume_in_scene_ron() {
+        let mut scene = Scene::new("Audio");
+        let id = scene.spawn("Chime", None).unwrap();
+        let mut audio = AudioSource {
+            asset_id: AssetId::new("chime").unwrap(),
+            volume: 1.0,
+            looping: false,
+            autoplay: true,
+        };
+        for volume in [
+            0.0,
+            0.5,
+            1.0,
+            -0.1,
+            1.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            audio.volume = volume;
+            *scene.audio_source_mut(id).unwrap() = Some(audio.clone());
+            let loaded = Scene::from_ron(&scene.to_ron().unwrap());
+            if (0.0..=1.0).contains(&volume) {
+                assert_eq!(loaded.unwrap(), scene);
+            } else {
+                assert!(matches!(
+                    loaded,
+                    Err(SceneError::InvalidAudioVolume(entity, invalid))
+                        if entity == id && invalid.to_bits() == volume.to_bits()
+                ));
+            }
         }
     }
 }
