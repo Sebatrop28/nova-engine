@@ -93,7 +93,11 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
 
     let target = body.position;
     let mut position = previous.as_dvec2();
-    let target = target.as_dvec2();
+    let mut target = target.as_dvec2();
+    if let Some(correction) = solid_tile_correction(map, collider, position) {
+        position += correction;
+        target += correction;
+    }
     for axis in [0, 1] {
         let Some(hit) = clip_tile_axis(map, collider, position, axis, target[axis]) else {
             position[axis] = target[axis];
@@ -144,6 +148,79 @@ struct AxisHit {
 
 const TILE_SKIN: f64 = 1e-5;
 
+fn tile_half_extents(collider: Collider) -> DVec2 {
+    match collider {
+        Collider::Box { size } => Vec2::from_array(size).as_dvec2() * 0.5,
+        Collider::Circle { radius } => DVec2::splat(f64::from(radius)),
+    }
+}
+
+fn solid_tile_correction(map: &Tilemap, collider: Collider, position: DVec2) -> Option<DVec2> {
+    let tile = DVec2::new(f64::from(map.tile_size[0]), f64::from(map.tile_size[1]));
+    let half = tile_half_extents(collider);
+    let grid = position * DVec2::new(1.0, -1.0);
+    let min = ((grid - half) / tile).floor().max(DVec2::ZERO);
+    let max = ((grid + half) / tile)
+        .floor()
+        .min(DVec2::new(f64::from(map.width), f64::from(map.height)) - DVec2::ONE);
+    if min.cmpgt(max).any() {
+        return None;
+    }
+    let (min, max) = (min.as_uvec2(), max.as_uvec2());
+    let mut nearest: Option<(f64, DVec2)> = None;
+    for y in min.y..=max.y {
+        for x in min.x..=max.x {
+            if !map.is_solid(x, y) {
+                continue;
+            }
+            let center = super::tiles::center(map, x, y).as_dvec2();
+            let offset = position - center;
+            for axis in [1, 0] {
+                let cross = 1 - axis;
+                let extent = match collider {
+                    Collider::Box { .. } => {
+                        if offset[cross].abs() >= tile[cross] * 0.5 + half[cross] {
+                            continue;
+                        }
+                        half[axis]
+                    }
+                    Collider::Circle { .. } => {
+                        let gap = (offset[cross].abs() - tile[cross] * 0.5).max(0.0);
+                        if gap >= half[cross] {
+                            continue;
+                        }
+                        (half[axis].powi(2) - gap.powi(2)).sqrt()
+                    }
+                };
+                if offset[axis].abs() >= tile[axis] * 0.5 + extent {
+                    continue;
+                }
+                for side in [-1.0, 1.0] {
+                    let neighbor = match (axis, side > 0.0) {
+                        (0, false) => x.checked_sub(1).map(|x| (x, y)),
+                        (0, true) => (x + 1 < map.width).then_some((x + 1, y)),
+                        (_, false) => (y + 1 < map.height).then_some((x, y + 1)),
+                        (_, true) => y.checked_sub(1).map(|y| (x, y)),
+                    };
+                    if neighbor.is_some_and(|(x, y)| map.is_solid(x, y)) {
+                        continue;
+                    }
+                    let depth = tile[axis] * 0.5 + extent - side * offset[axis];
+                    if nearest.is_none_or(|(best, _)| depth < best) {
+                        let mut correction = DVec2::ZERO;
+                        correction[axis] = side * depth;
+                        nearest = Some((depth, correction));
+                    }
+                }
+            }
+        }
+    }
+    let (depth, correction) = nearest?;
+    let axis = usize::from(correction.x == 0.0);
+    let skin = TILE_SKIN.max(position[axis].abs() * f64::from(f32::EPSILON));
+    (depth > skin).then_some(correction)
+}
+
 fn clip_tile_axis(
     map: &Tilemap,
     collider: Collider,
@@ -157,10 +234,7 @@ fn clip_tile_axis(
     }
     let cross = 1 - axis;
     let tile = DVec2::new(f64::from(map.tile_size[0]), f64::from(map.tile_size[1]));
-    let half = match collider {
-        Collider::Box { size } => Vec2::from_array(size).as_dvec2() * 0.5,
-        Collider::Circle { radius } => DVec2::splat(f64::from(radius)),
-    };
+    let half = tile_half_extents(collider);
     let mut end = start;
     end[axis] = target;
     let grid = DVec2::new(1.0, -1.0);
@@ -438,6 +512,22 @@ mod tests {
         assert!(bodies
             .iter()
             .all(|body| body.position.y == -7.0 && body.velocity.y == 0.0));
+    }
+
+    #[test]
+    fn bodies_spawned_partly_in_solid_floor_are_pushed_up() {
+        let map = solid_floor(16, 0);
+        let mut bodies = [
+            walking_body(Collider::Box { size: [2.0; 2] }, Vec2::new(16.0, 0.5)),
+            walking_body(Collider::Circle { radius: 1.0 }, Vec2::new(24.0, 0.5)),
+        ];
+        for _ in 0..10 {
+            step_with_tilemap(&mut bodies, Some(&map));
+        }
+        for body in bodies {
+            assert_eq!(body.position.y, 1.0);
+            assert_eq!(body.velocity.y, 0.0);
+        }
     }
 
     #[test]
