@@ -225,7 +225,8 @@ fn editor_ui(
     }
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
-        if let Some(replacement) = projects.modal(ctx, document.dirty(), preferences.locale()) {
+        let unsaved = editor.has_unsaved_changes(&document);
+        if let Some(replacement) = projects.modal(ctx, unsaved, preferences.locale()) {
             editor.replace(&mut document, replacement);
         }
         if !projects.is_open() && editor.visual_script.file_dialog(ctx, preferences.locale()) {
@@ -810,8 +811,38 @@ impl Editor {
         }
     }
 
+    fn has_unsaved_changes(&self, document: &Document) -> bool {
+        document.dirty() || self.tilemap.dirty() || self.database.dirty()
+    }
+
+    fn save_project_data(&mut self, document: &Document) -> bool {
+        let root = document
+            .project_root()
+            .unwrap_or_else(|| document.scene_dir());
+        if self.tilemap.dirty() {
+            match self.tilemap.save_in_root(&root) {
+                Ok(path) => info!("Saved {}", path.display()),
+                Err(error) => {
+                    self.report(error);
+                    return false;
+                }
+            }
+        }
+        if self.database.dirty() {
+            match self.database.save_in_root(&root) {
+                Ok(path) => info!("Saved {}", path.display()),
+                Err(error) => {
+                    self.report(error);
+                    return false;
+                }
+            }
+        }
+        self.error = None;
+        true
+    }
+
     fn request_quit(&mut self, document: &Document) -> bool {
-        if !document.dirty() {
+        if !self.has_unsaved_changes(document) {
             return true;
         }
         if !matches!(
@@ -830,6 +861,13 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
+                if !self.save_project_data(document) {
+                    self.dialog = Some(FileDialog::Quit);
+                    return false;
+                }
+                if !document.dirty() {
+                    return true;
+                }
                 if let Some(path) = document.path.clone() {
                     if self.save(document, &path) {
                         return true;
@@ -1124,6 +1162,31 @@ mod tests {
         assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
         assert!(!document.dirty());
         assert_eq!(&Scene::load(&path).unwrap(), document.scene());
+    }
+
+    #[test]
+    fn dirty_tilemap_or_database_blocks_quit_and_saves_on_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let scene_path = dir.path().join("scene.ron");
+        let mut document = Document::new(Scene::new("Test"), None);
+        document.save(&scene_path).unwrap();
+        let mut editor = Editor::default();
+        editor.tilemap.sync_project_root(dir.path());
+        editor.database.sync_project_root(dir.path());
+
+        editor
+            .tilemap
+            .draft
+            .set(TileLayerKind::Ground, 0, 0, Some(2));
+        editor.database.db.add_actor();
+        assert!(!editor.request_quit(&document));
+        assert!(matches!(editor.dialog, Some(FileDialog::Quit)));
+
+        assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
+        assert!(!editor.tilemap.dirty());
+        assert!(!editor.database.dirty());
+        assert!(dir.path().join("tilemap.ron").exists());
+        assert!(dir.path().join("database.ron").exists());
     }
 
     impl Command<Project> for AppendToName {
