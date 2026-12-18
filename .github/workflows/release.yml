@@ -17,8 +17,41 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  resolve:
+    name: Resolve tagged source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.tag.outputs.commit_sha }}
+    steps:
+      - name: Resolve release tag to a commit
+        id: tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z.+_-]*$ ]]; then
+            echo "Expected a release tag starting with v and containing only letters, digits, '.', '+', '_', or '-'." >&2
+            exit 1
+          fi
+
+          endpoint="repos/$GITHUB_REPOSITORY/git"
+          object=$(gh api "$endpoint/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
+          read -r type sha <<< "$object"
+          while [[ "$type" == tag ]]; do
+            object=$(gh api "$endpoint/tags/$sha" --jq '[.object.type, .object.sha] | @tsv')
+            read -r type sha <<< "$object"
+          done
+          if [[ "$type" != commit || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Release tag '$TAG' does not point to a commit." >&2
+            exit 1
+          fi
+          printf 'commit_sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: resolve
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -41,13 +74,6 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ARCHIVE_EXT: ${{ matrix.archive_ext }}
     steps:
-      - name: Validate release tag
-        shell: bash
-        run: |
-          if [[ ! "$TAG" =~ ^v[0-9A-Za-z.+_-]*$ ]]; then
-            echo "Expected a release tag starting with v and containing only letters, digits, '.', '+', '_', or '-'." >&2
-            exit 1
-          fi
       - name: Check out workflow tooling
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -57,7 +83,7 @@ jobs:
       - name: Check out tagged source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: ${{ needs.resolve.outputs.commit_sha }}
           path: source
           persist-credentials: false
       - name: Install Linux dependencies
