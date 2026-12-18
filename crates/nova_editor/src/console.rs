@@ -121,8 +121,8 @@ impl Default for Console {
 }
 
 impl Console {
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, buffer: &LogBuffer) {
-        ui.horizontal(|ui| {
+    fn toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("log_level")
                 .selected_text(
                     LEVELS
@@ -136,10 +136,15 @@ impl Console {
                         ui.selectable_value(&mut self.level, level, label);
                     }
                 });
-            if ui.button("Clear").clicked() {
-                buffer.clear();
-            }
-        });
+            ui.button("Clear")
+        })
+        .inner
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, buffer: &LogBuffer) {
+        if self.toolbar(ui).clicked() {
+            buffer.clear();
+        }
         ui.separator();
 
         let records = buffer.matching(self.level);
@@ -188,5 +193,29 @@ mod tests {
 
         buffer.clear();
         assert!(buffer.matching(Level::TRACE).is_empty());
+    }
+
+    #[test]
+    fn narrow_toolbar_wraps_clear_within_reach() {
+        let ctx = egui::Context::default();
+        let mut console = Console { level: Level::WARN };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(120.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let toolbar_top = ui.cursor().top();
+                let right = ui.clip_rect().right();
+                let clear = console.toolbar(ui);
+
+                assert!(clear.rect.top() >= toolbar_top + ui.spacing().interact_size.y);
+                assert!(clear.rect.right() <= right);
+                assert_eq!(clear.rect, clear.interact_rect);
+            });
+        });
     }
 }
