@@ -1,7 +1,7 @@
 use nova_scripting::{
-    LogEntry, LogLevel, ScriptError, ScriptErrorKind, ScriptInstance, Transform2d,
+    InputSnapshot, LogEntry, LogLevel, ScriptError, ScriptErrorKind, ScriptInstance, Transform2d,
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 #[test]
 fn file_lifecycle_updates_transform_and_keeps_scope_between_ticks() {
@@ -43,6 +43,58 @@ fn file_lifecycle_updates_transform_and_keeps_scope_between_ticks() {
         }),
     );
     assert!(script.drain_logs().is_empty());
+}
+
+#[test]
+fn input_queries_use_only_the_current_update_snapshot() {
+    struct Frame;
+    impl InputSnapshot for Frame {
+        fn pressed(&self, action: &str) -> bool {
+            action == "right"
+        }
+
+        fn just_pressed(&self, action: &str) -> bool {
+            action == "right"
+        }
+
+        fn axis(&self, negative: &str, positive: &str) -> f64 {
+            f64::from(u8::from(self.pressed(positive)))
+                - f64::from(u8::from(self.pressed(negative)))
+        }
+    }
+
+    let mut script = ScriptInstance::from_source(
+        "input.rhai",
+        r#"
+            let initially_held = is_action_pressed("right");
+            fn axis() { get_axis("left", "right") }
+            fn on_start() {
+                set_scale(axis(), axis());
+            }
+            fn on_update(dt) {
+                set_position(axis() * dt, get_axis("right", "left") * dt);
+                if is_action_pressed("right") && !initially_held {
+                    set_scale(2.0, 2.0);
+                }
+                if is_action_just_pressed("right") {
+                    set_rotation(get_rotation() + 1.0);
+                }
+            }
+        "#,
+        Transform2d::default(),
+    )
+    .unwrap();
+
+    script.on_update_with_input(0.25, Arc::new(Frame)).unwrap();
+    assert_eq!(script.transform().position, [0.25, -0.25]);
+    assert_eq!(script.transform().scale, [2.0; 2]);
+    assert_eq!(script.transform().rotation, 1.0);
+    script.on_start().unwrap();
+    assert_eq!(script.transform().scale, [0.0; 2]);
+    script.on_update(0.25).unwrap();
+    assert_eq!(script.transform().position, [0.0; 2]);
+    assert_eq!(script.transform().scale, [0.0; 2]);
+    assert_eq!(script.transform().rotation, 1.0);
 }
 
 #[test]

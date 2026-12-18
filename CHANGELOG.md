@@ -8,6 +8,10 @@
   colliders with pan/zoom and picking, and Play the current scene in the
   standalone runtime.
 
+- Add the editor-free `nova_export` library and CLI for Linux and Windows
+  desktop bundles. Validate the project, scenes, sprite assets, and script
+  references, preserve sidecars, and verify the copied runtime headlessly.
+
 - Bootstrap the workspace with independent Bevy editor and runtime binaries.
 - Add an egui editor shell with a File menu and labeled placeholder panels.
 - Make editor panels dockable and resizable, restore their layout on startup,
@@ -36,3 +40,6 @@
 - Build and test the workspace on Linux and Windows in CI with Rust build caching.
 - Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.
 - Add an optional `Script` component to `nova_core::scene` (additive with `#[serde(default)]` for v1/v2 compatibility) and integrate `nova_scripting` into `nova_runtime` to run `on_start` and `on_update(dt)`, mutate entity 2D transforms, and report script errors without panicking. Add the `assets/scenes/scripted.ron` + `assets/scenes/scripted.rhai` sample scene.
+- Add keyboard input actions with default bindings and optional RON maps.
+  Rhai update hooks can read held actions, press edges, and two-way axes.
+  The playable sample shows player-controlled movement and action edges.

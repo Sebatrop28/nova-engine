@@ -7,14 +7,53 @@ checks for the result on each platform.
 | Local check | Observed result |
 | --- | --- |
 | `cargo fmt --all -- --check` | Exit 0. |
-| `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
+| `cargo build --workspace --locked` | Exit 0; built editor, runtime, exporter, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 84 passed, 0 failed: 18 assets, 21 core, 12 editor, 18 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, editor docking/console/undo tests, sprite animation layouts/playback, optional `Script` component round-trip and path validation, and runtime `on_start`/`on_update(dt)` execution, unwrapped rotation, scripted collider sync, non-regular file rejection, and non-panicking error reporting. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the animation, scripting, editor, and physics sections below for their coverage. |
+| `cargo test --workspace --locked` | 99 passed, 0 failed: 18 assets, 25 core, 12 editor, 9 export, 19 runtime, 16 scripting. Coverage includes input map compatibility, action edges, deterministic headless movement, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/scripted.ron` | Exit 0 after loading `assets/scenes/scripted.ron`, running `scripted.rhai` `on_start` and `on_update`, and updating without a display. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/playable.ron` | Exit 0 without a display. A second launch with `--input-map` and valid custom bindings also exited 0; an invalid key name produced a diagnostic and exit 1. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+| `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
+
+## Desktop export coverage
+
+`cargo test --locked -p nova_export` validates manifest versions and portable
+entry paths, early failures for missing or malformed project files, missing
+and invalid asset IDs, missing legacy textures in secondary scenes, acceptance
+of `./`-prefixed legacy textures but not absolute paths, parent paths, or
+paths with trailing separators, missing
+scene-relative scripts (including for entities without sprites), and
+cleanup when the copied runtime cannot verify the bundle. It also checks
+that an existing output directory is not overwritten.
+
+The desktop integration test uses the checked-in Orbital Relay textured
+scene, imported PNG and sidecar, a second scene, and a script attached to the
+entry scene's sprite. It invokes
+the CLI, checks the export manifest and copied files, removes the source
+project, relocates the bundle, and runs its platform launcher with
+`--headless` and display variables unset. Removing the bundled texture
+must then make the launcher fail. The existing Linux and Windows workspace
+CI jobs run this test. It verifies startup and asset resolution, not
+windowed rendering or graphics-driver compatibility.
+
+## Input action coverage
+
+- `nova_core`: standalone binding maps parse custom action names, reject
+  invalid keys, and round-trip as an optional project field. Frame tests
+  cover opposing axes, neutral unknown actions, alternate keys, and a new
+  edge after release.
+- `nova_scripting`: Rhai gets the host snapshot only within the supplied
+  update hook, including nested script functions. Start hooks and calls
+  to the original Rust `on_update(dt)` API see neutral input.
+- `nova_runtime`: the headless test runs the checked-in playable scene at
+  a fixed 125 ms frame duration with both default and remapped keys. It
+  checks exact positions and jump scale, one turn per action press,
+  no repeated turn when held or switched to an alternate key, and a new
+  turn after release and repress. The playable sample was not visually
+  checked in a window.
 
 ## Sprite animation coverage
 
@@ -31,8 +70,8 @@ checks for the result on each platform.
 
 ## Rhai scripting coverage
 
-On Linux, `cargo test -p nova_scripting --locked` passed five unit tests and
-ten integration tests. The suite exercises real `.rhai` file loading and named source,
+On Linux, the workspace run passed five scripting unit tests and eleven
+scripting integration tests. The suite exercises real `.rhai` file loading and named source,
 optional start and update hooks, global constants, persistent per-entity scope, position,
 rotation and scale changes, and ordered, bounded logs. It also covers
 script diagnostics and resource limits for initialization and hooks,

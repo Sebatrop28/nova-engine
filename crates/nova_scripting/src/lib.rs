@@ -4,14 +4,23 @@ use rhai::{
         ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMathPackage,
         BasicStringPackage, LogicPackage, Package,
     },
-    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, OptimizationLevel, Position,
-    Scope, AST, FLOAT, INT,
+    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, NativeCallContext,
+    OptimizationLevel, Position, Scope, AST, FLOAT, INT,
 };
-use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc};
+use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc, sync::Arc};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_OPERATIONS: u64 = 10_000;
 const MAX_LOG_ENTRIES: usize = 256;
+
+/// Read-only action queries for one update tick, supplied by the host.
+pub trait InputSnapshot: Send + Sync {
+    fn pressed(&self, action: &str) -> bool;
+    fn just_pressed(&self, action: &str) -> bool;
+    fn axis(&self, negative: &str, positive: &str) -> f64;
+}
+
+type FrameInput = Arc<dyn InputSnapshot>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform2d {
@@ -227,15 +236,28 @@ impl ScriptInstance {
     /// Calls the optional start hook. The host decides when to call it.
     pub fn on_start(&mut self) -> Result<(), ScriptError> {
         if self.has_start {
-            self.call_hook("on_start", ())?;
+            self.call_hook(CallFnOptions::new(), "on_start", ())?;
         }
         Ok(())
     }
 
     /// Calls the optional update hook with elapsed time in seconds.
     pub fn on_update(&mut self, dt: f64) -> Result<(), ScriptError> {
+        self.update(CallFnOptions::new(), dt)
+    }
+
+    /// Calls the update hook with a snapshot that is visible only during this call.
+    pub fn on_update_with_input(
+        &mut self,
+        dt: f64,
+        input: Arc<dyn InputSnapshot>,
+    ) -> Result<(), ScriptError> {
+        self.update(CallFnOptions::new().with_tag(input), dt)
+    }
+
+    fn update(&mut self, options: CallFnOptions<'_>, dt: f64) -> Result<(), ScriptError> {
         if self.has_update {
-            self.call_hook("on_update", (dt,))?;
+            self.call_hook(options, "on_update", (dt,))?;
         }
         Ok(())
     }
@@ -253,14 +275,19 @@ impl ScriptInstance {
         std::mem::take(&mut self.host.borrow_mut().logs)
     }
 
-    fn call_hook(&mut self, name: &str, args: impl rhai::FuncArgs) -> Result<(), ScriptError> {
+    fn call_hook(
+        &mut self,
+        options: CallFnOptions<'_>,
+        name: &str,
+        args: impl rhai::FuncArgs,
+    ) -> Result<(), ScriptError> {
         if let Some(error) = &self.invalid_scope {
             return Err(error.clone());
         }
         let result = self
             .engine
             .call_fn_with_options::<Dynamic>(
-                CallFnOptions::new().eval_ast(false),
+                options.eval_ast(false),
                 &mut self.scope,
                 &self.ast,
                 name,
@@ -310,6 +337,30 @@ fn sandbox_engine() -> Engine {
 }
 
 fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
+    engine.register_fn(
+        "is_action_pressed",
+        |ctx: NativeCallContext, action: &str| {
+            ctx.tag()
+                .and_then(Dynamic::read_lock::<FrameInput>)
+                .is_some_and(|input| input.pressed(action))
+        },
+    );
+    engine.register_fn(
+        "is_action_just_pressed",
+        |ctx: NativeCallContext, action: &str| {
+            ctx.tag()
+                .and_then(Dynamic::read_lock::<FrameInput>)
+                .is_some_and(|input| input.just_pressed(action))
+        },
+    );
+    engine.register_fn(
+        "get_axis",
+        |ctx: NativeCallContext, negative: &str, positive: &str| -> FLOAT {
+            ctx.tag()
+                .and_then(Dynamic::read_lock::<FrameInput>)
+                .map_or(0.0, |input| input.axis(negative, positive))
+        },
+    );
     let state = Rc::clone(host);
     engine.register_fn("get_position", move || -> Array {
         state.borrow().transform.position.map(Dynamic::from).into()

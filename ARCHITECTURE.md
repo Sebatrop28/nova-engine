@@ -7,6 +7,7 @@ direct dependencies.
 nova_editor    -> nova_core, nova_assets, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tempfile, tracing, tracing-subscriber
 nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
+nova_export    -> nova_core, nova_assets, Serde, RON
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
 nova_scripting -> Rhai
@@ -24,6 +25,8 @@ nova_scripting -> Rhai
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
   with `cargo build -p nova_runtime --locked`.
+- **Export:** validates project data and packages a prebuilt native runtime
+  as a file; it neither links the runtime nor depends on Bevy or the editor.
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
 - **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
@@ -152,7 +155,7 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   If no ID is set, a legacy `asset_path` is resolved relative to the scene
   file's directory and may not be absolute or escape that directory.
   If neither reference is set, the sprite is a solid rectangle.
-- `cargo run --locked -p nova_runtime -- [--assets DIR] [scene.ron]` renders
+- `cargo run --locked -p nova_runtime -- [--assets DIR] [--input-map FILE] [scene.ron]` renders
   a scene. The imported asset root defaults to the supplied scene's directory
   or `assets` for the built-in sample. The override does not change the root
   for legacy paths. Example:
@@ -166,6 +169,104 @@ Relative asset paths follow the scene after Save As; assets are not copied.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
   PNG decoding, or a window.
+
+## Input actions
+
+`nova_core::InputMap` maps case-sensitive action names to physical keyboard
+keys. The default bindings are:
+
+| Action | Keys |
+| --- | --- |
+| `move_left` | A / Left Arrow |
+| `move_right` | D / Right Arrow |
+| `move_up` | W / Up Arrow |
+| `move_down` | S / Down Arrow |
+| `jump` | Space |
+| `action` | E / Enter |
+
+Use `--input-map FILE` to replace the default map for a runtime launch. It
+reads standalone RON, for example
+`(bindings: {"move_left": [KeyJ], "move_right": [KeyL]})`.
+The supported names are `KeyA` through `KeyZ`, `ArrowLeft`,
+`ArrowRight`, `ArrowUp`, `ArrowDown`, `Space`, and `Enter`.
+Unlisted actions are unbound. Project RON can store the same map as an
+optional `input_map: Some((bindings: {...}))` field. Existing projects
+can omit it; the standalone scene launcher does not load project files.
+
+The runtime samples Bevy's held keyboard state once before script updates
+and advances a shared `nova_core::InputState`. Any bound key holds the
+action; `just_pressed` is true only when the action changes from not held
+to held between samples. Switching between bound keys without an intervening
+released frame does not generate another edge. Headless tests can set the
+held keys and frame duration directly; core callers can advance the state
+using explicit action names without Bevy.
+
+During `on_update(dt)`, scripts can call `is_action_pressed(name)`,
+`is_action_just_pressed(name)`, and `get_axis(negative, positive)`. An
+axis is a float: `-1.0` for negative only, `1.0` for positive only, and
+`0.0` for both or neither. Unknown actions are not pressed. Queries are
+read-only, and without an update snapshot (such as in `on_start`) they
+return false or zero.
+
+Run `cargo run --locked -p nova_runtime -- assets/scenes/playable.ron`
+to try the [playable sample](assets/scenes/playable.ron): move the cyan
+player with WASD or the arrows, hold Space to enlarge it, and press E or
+Enter to turn it 90 degrees on each action edge.
+
+## Desktop export
+
+`nova_export` builds a directory bundle on the target Linux or Windows
+host. Place a versioned `project.ron` next to the project's content directories:
+
+```ron
+(
+    version: 1,
+    name: "Orbital Relay",
+    entry_scene: "scenes/textured.ron",
+)
+```
+
+- Put scene files in `scenes/`. The entry must be a project-relative path
+  into that directory using forward slashes and ASCII letters, numbers,
+  spaces, dots, underscores or hyphens. The exporter loads every `.ron`
+  scene there except asset `.meta.ron` sidecars.
+- Put imported assets and their sidecars in `assets/`. Keep legacy sprite
+  textures and scene-relative scripts at their original paths under
+  `scenes/`; an optional top-level `scripts/` is copied too. The exporter
+  preserves all three directory layouts. A project with no imported assets
+  can omit `assets/`; the bundle then gets an empty assets directory.
+- This file manifest points to external scenes; it is not the older
+  `nova_core::Project` serialization that embeds scene data. Scene loading
+  and ID resolution use `nova_core::Scene` and `nova_assets::AssetRegistry`.
+  Missing IDs, IDs that point to non-textures, and missing scene-relative
+  sprite or script files are export errors. Script paths are validated by
+  the scene loader and resolved relative to the owning scene, not to the
+  top-level `scripts/` directory.
+
+Build the runtime for the same host OS and architecture, then supply its
+path to the exporter. For example, copy `assets/scenes/textured.ron` to
+`my-game/scenes/textured.ron` and the repo's `assets/textures/` directory
+to `my-game/assets/textures/`, then save the manifest above as
+`my-game/project.ron`:
+
+```sh
+cargo build --release --locked -p nova_runtime
+cargo run --locked -p nova_export -- my-game/project.ron target/release/nova_runtime my-game-export
+```
+
+On Windows, pass `target/release/nova_runtime.exe` instead. The output's
+parent directory must exist and the output itself must not exist. The
+exporter writes the copied runtime, content, a launcher, and `export.ron`
+with the bundle version, native platform, runtime, launcher and entry paths.
+It runs the copied executable with `--headless` and the bundled paths before
+reporting success, and removes an incomplete bundle if the run fails.
+
+Launch the finished game with `./my-game-export/launch.sh` on Linux or
+`my-game-export\launch.cmd` on Windows. Both launchers accept `--headless`
+and resolve paths relative to their own bundle, so the directory can be
+moved as a unit. Neither Cargo nor the editor is needed on the destination
+machine; the runtime still needs the operating system's graphics stack for
+windowed play. Cross-compilation and installers are outside this pipeline.
 
 ## Sprite animation
 
