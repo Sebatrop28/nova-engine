@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 mod combat;
 mod input;
@@ -14,7 +15,20 @@ pub use scene::{
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Project {
     pub name: String,
+    #[serde(default)]
     pub scenes: Vec<Scene>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "manifest_path"
+    )]
+    pub entry_scene: Option<PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "manifest_path"
+    )]
+    pub asset_root: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_map: Option<InputMap>,
 }
@@ -24,6 +38,8 @@ impl Project {
         Self {
             name: name.into(),
             scenes: Vec::new(),
+            entry_scene: None,
+            asset_root: None,
             input_map: None,
         }
     }
@@ -40,11 +56,36 @@ impl Project {
     }
 }
 
+mod manifest_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::PathBuf;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PathBuf>, D::Error> {
+        PathBuf::deserialize(deserializer).map(Some)
+    }
+
+    pub fn serialize<S: Serializer>(
+        path: &Option<PathBuf>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match path {
+            Some(path) => path.serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LegacyProject {
     name: String,
     scenes: Vec<LegacyScene>,
+    #[serde(default, deserialize_with = "manifest_path::deserialize")]
+    entry_scene: Option<PathBuf>,
+    #[serde(default, deserialize_with = "manifest_path::deserialize")]
+    asset_root: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +106,8 @@ impl LegacyProject {
     fn from_ron(source: &str) -> Option<Project> {
         let legacy: Self = ron::from_str(source).ok()?;
         let mut project = Project::new(legacy.name);
+        project.entry_scene = legacy.entry_scene;
+        project.asset_root = legacy.asset_root;
         for legacy_scene in legacy.scenes {
             let mut scene = Scene::new(legacy_scene.name);
             for entity in legacy_scene.entities {
@@ -99,6 +142,28 @@ mod tests {
     }
 
     #[test]
+    fn project_manifest_paths_are_optional_and_round_trip_as_strings() {
+        let legacy = Project::from_ron(r#"(name: "Game", scenes: [])"#).unwrap();
+        assert_eq!(legacy.entry_scene, None);
+        assert_eq!(legacy.asset_root, None);
+        let output = legacy.to_ron().unwrap();
+        assert!(!output.contains("entry_scene"));
+        assert!(!output.contains("asset_root"));
+
+        let manifest = Project::from_ron(
+            r#"(version: 1, name: "Game", entry_scene: "scenes/main.ron", asset_root: "media")"#,
+        )
+        .unwrap();
+        assert!(manifest.scenes.is_empty());
+        assert_eq!(manifest.entry_scene, Some("scenes/main.ron".into()));
+        assert_eq!(manifest.asset_root, Some("media".into()));
+        let output = manifest.to_ron().unwrap();
+        assert!(output.contains(r#"entry_scene: "scenes/main.ron""#));
+        assert!(output.contains(r#"asset_root: "media""#));
+        assert_eq!(Project::from_ron(&output).unwrap(), manifest);
+    }
+
+    #[test]
     fn project_input_map_is_optional_and_round_trips() {
         let previous = Project::from_ron(r#"(name: "Game", scenes: [])"#).unwrap();
         assert_eq!(previous.input_map, None);
@@ -129,6 +194,23 @@ mod tests {
         assert_eq!(
             Project::from_ron(&project.to_ron().unwrap()).unwrap(),
             project
+        );
+    }
+
+    #[test]
+    fn bootstrap_project_accepts_runtime_manifest_paths() {
+        let source = r#"(
+            name: "Game",
+            scenes: [(name: "Level", entities: [(name: "Player", position: (10.0, -4.5))])],
+            entry_scene: "scenes/main.ron",
+            asset_root: "media",
+        )"#;
+        let project = Project::from_ron(source).unwrap();
+        assert_eq!(project.entry_scene, Some("scenes/main.ron".into()));
+        assert_eq!(project.asset_root, Some("media".into()));
+        assert_eq!(
+            project.scenes[0].entities()[0].transform.translation,
+            [10.0, -4.5]
         );
     }
 }
