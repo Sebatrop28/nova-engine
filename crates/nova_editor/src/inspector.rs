@@ -99,15 +99,28 @@ impl Inspector {
             vector(ui, "Size", &mut sprite.size, 1.0);
             ui.horizontal(|ui| {
                 ui.label("Tint");
-                let mut srgba = sprite
-                    .color
-                    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);
-                if ui
-                    .color_edit_button_srgba_unmultiplied(&mut srgba)
-                    .changed()
-                {
-                    sprite.color = srgba.map(|value| f32::from(value) / 255.0);
+                let [red, green, blue, _] = sprite.color;
+                let original =
+                    [red, green, blue].map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);
+                let mut srgb = original;
+                if ui.color_edit_button_srgb(&mut srgb).changed() {
+                    for (channel, (old, new)) in
+                        sprite.color.iter_mut().zip(original.into_iter().zip(srgb))
+                    {
+                        if old != new {
+                            *channel = f32::from(new) / 255.0;
+                        }
+                    }
                 }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Opacity");
+                ui.add(
+                    DragValue::new(&mut sprite.color[3])
+                        .speed(0.01)
+                        .range(0.0..=1.0)
+                        .clamp_existing_to_range(false),
+                );
             });
             text_field(ui, "Asset ID", &mut draft.asset_id);
             text_field(ui, "Legacy path", &mut draft.asset_path);
