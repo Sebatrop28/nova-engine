@@ -568,6 +568,12 @@ impl TilemapEditor {
                     self.history = CommandStack::new(HISTORY_LIMIT);
                 }
                 Err(error) => {
+                    let default = TilemapDraft::default();
+                    self.width_input = default.width;
+                    self.height_input = default.height;
+                    self.saved = default.clone();
+                    self.draft = default;
+                    self.history = CommandStack::new(HISTORY_LIMIT);
                     self.load_error = Some(format!("Could not load {}: {error}", path.display()));
                 }
             }
@@ -593,6 +599,29 @@ impl TilemapEditor {
         self.saved = self.draft.clone();
         self.loaded_root = Some(root.to_path_buf());
         Ok(path)
+    }
+
+    pub(crate) fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
+        let path = root.join("tilemap.ron");
+        if !path.exists() {
+            let default = TilemapDraft::default();
+            self.width_input = default.width;
+            self.height_input = default.height;
+            self.saved = default.clone();
+            self.draft = default;
+            self.history = CommandStack::new(HISTORY_LIMIT);
+            self.load_error = None;
+            return Ok(());
+        }
+        let loaded = TilemapDraft::load(&path)
+            .map_err(|err| format!("Could not load {}: {err}", path.display()))?;
+        self.load_error = None;
+        self.width_input = loaded.width;
+        self.height_input = loaded.height;
+        self.saved = loaded.clone();
+        self.draft = loaded;
+        self.history = CommandStack::new(HISTORY_LIMIT);
+        Ok(())
     }
 
     pub(crate) fn show(
@@ -621,20 +650,8 @@ impl TilemapEditor {
                 }
             }
             if ui.button(t(TextKey::MapReload)).clicked() {
-                let path = project_root.join("tilemap.ron");
-                if path.exists() {
-                    match TilemapDraft::load(&path) {
-                        Ok(loaded) => {
-                            self.width_input = loaded.width;
-                            self.height_input = loaded.height;
-                            self.saved = loaded.clone();
-                            self.draft = loaded;
-                            self.history = CommandStack::new(HISTORY_LIMIT);
-                        }
-                        Err(err) => {
-                            error = Some(format!("Could not load {}: {err}", path.display()));
-                        }
-                    }
+                if let Err(err) = self.reload_from_root(project_root) {
+                    error = Some(err);
                 }
             }
             if ui.button(t(TextKey::MapClearLayer)).clicked() {
@@ -1164,5 +1181,12 @@ mod tests {
         assert!(editor.load_error.is_some());
         assert!(editor.save_in_root(dir.path()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "corrupt tilemap {{{");
+
+        // Repairing and reloading clears load_error and unlocks saving
+        TilemapDraft::new(12, 10, 32).save(&path).unwrap();
+        editor.reload_from_root(dir.path()).unwrap();
+        assert!(editor.load_error.is_none());
+        assert_eq!(editor.draft.width, 12);
+        assert!(editor.save_in_root(dir.path()).is_ok());
     }
 }
