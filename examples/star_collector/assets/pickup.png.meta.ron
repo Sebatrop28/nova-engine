@@ -1,0 +1,2 @@
+(schema_version: 1, id: "star-pickup", kind: Texture2d,
+ metadata: Texture2d(width: 26, height: 26, bit_depth: 8, color_type: 6),)

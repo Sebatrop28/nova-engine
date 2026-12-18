@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+- Add [Star Collector](examples/star_collector/), a playable 2D demo that
+  combines sprite-sheet animation, keyboard actions, physics, pickups,
+  damage cooldowns, looping WAV audio, Rhai, and a visual-scripted exit.
+  A headless integration test replays gameplay and verifies Desktop,
+  Android project, and WebAssembly bundle exports.
+- Add deterministic native headless keyboard replays (`--input-replay`) and
+  bounded per-instance Rhai numeric state (`get_state` / `set_state`).
 - Add undoable trigger, Health, and Damage authoring in the Inspector.
 - Add File → Export WebAssembly Bundle for saved project scenes, using the
   background export worker and reporting results in the Console.
 - Stream Play runtime output live to the Console, including logs from Rhai
   scripts and directly attached visual graphs.
-
 - Run `.vscript.ron` visual scripts directly on scene entities in `nova_runtime`
   (native desktop, Android, and `wasm32`) by parsing `VisualScriptGraph::from_ron`,
   compiling via `compile_rhai()`, and executing inside `ScriptInstance` with full

@@ -552,6 +552,126 @@ fn exports_visual_scripted_scene_to_desktop_android_and_wasm() {
 }
 
 #[test]
+fn star_collector_plays_headlessly_and_exports_to_all_targets() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/star_collector");
+    let manifest = project.join("project.ron");
+    let replay = project.join("replays/mission.ron");
+    let entry = "scenes/hangar.ron";
+    let scratch = tempdir().unwrap();
+    let runtime = runtime_binary();
+    let desktop = scratch.path().join("Star Collector Desktop");
+    let android = scratch.path().join("Star Collector Android");
+    let wasm = scratch.path().join("Star Collector Web");
+
+    let play = |runtime: &Path, root: &Path, replay: Option<&Path>| {
+        let mut command = Command::new(runtime);
+        command
+            .current_dir(root)
+            .args(["--headless", "--ticks", "390", "--assets", "assets", entry])
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1");
+        if let Some(replay) = replay {
+            command.arg("--input-replay").arg(replay);
+        }
+        let output = command.output().unwrap();
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_success(output);
+        assert!(!logs.contains("failed on entity"), "{logs}");
+        logs
+    };
+    let assert_mission = |logs: &str| {
+        let mut remaining = logs;
+        for event in [
+            "mission start; hull: 3",
+            "exit beacon online",
+            "Star 1 collected; cargo: 1/3",
+            "Laser A; hull: 2; damage",
+            "Laser B; hull: 2; cooldown",
+            "Star 2 collected; cargo: 2/3",
+            "Star 3 collected; cargo: 3/3",
+            "Laser C; hull: 1; damage",
+            "mission won; cargo: 3/3; hull: 1",
+        ] {
+            remaining = remaining
+                .split_once(event)
+                .unwrap_or_else(|| panic!("Missing or out-of-order event {event:?}:\n{logs}"))
+                .1;
+            assert_eq!(logs.matches(event).count(), 1, "{logs}");
+        }
+    };
+    assert_mission(&play(&runtime, &project, Some(&replay)));
+
+    let idle = play(&runtime, &project, None);
+    assert!(idle.contains("exit beacon online"), "{idle}");
+    for event in ["collected", "; damage", "mission won", "mission lost"] {
+        assert!(!idle.contains(event), "{idle}");
+    }
+
+    let stalled = scratch.path().join("stall.ron");
+    fs::write(&stalled, "{0: [KeyD], 108: []}").unwrap();
+    let loss = play(&runtime, &project, Some(&stalled));
+    assert!(loss.contains("mission lost; cargo: 1/3; hull: 0"), "{loss}");
+
+    assert_success(
+        Command::new(EXPORTER)
+            .args([&manifest, &runtime, &desktop])
+            .output()
+            .unwrap(),
+    );
+    let desktop_manifest: ExportManifest =
+        ron::from_str(&fs::read_to_string(desktop.join("export.ron")).unwrap()).unwrap();
+    let relocated = scratch.path().join("Relocated Star Collector");
+    fs::rename(&desktop, &relocated).unwrap();
+    assert_success(launch_headless(&relocated, &desktop_manifest.launcher));
+    assert_mission(&play(
+        &relocated.join(desktop_manifest.runtime),
+        &relocated,
+        Some(&replay),
+    ));
+
+    assert_success(
+        Command::new(EXPORTER)
+            .args(["--target", "android"])
+            .arg(&manifest)
+            .arg(project.join("android.ron"))
+            .arg(&android)
+            .output()
+            .unwrap(),
+    );
+    assert_success(
+        Command::new(EXPORTER)
+            .args(["--target", "wasm"])
+            .arg(&manifest)
+            .arg(&wasm)
+            .output()
+            .unwrap(),
+    );
+    assert!(android.join("build.gradle").is_file());
+    assert!(wasm.join("index.html").is_file());
+    for file in [
+        entry,
+        "scenes/courier.rhai",
+        "scenes/pickup.rhai",
+        "scenes/beacon.vscript.ron",
+        "assets/courier.png",
+        "assets/courier.png.meta.ron",
+        "assets/radio.wav",
+        "assets/radio.wav.meta.ron",
+    ] {
+        let source = fs::read(project.join(file)).unwrap();
+        for package in [android.join("src/main/assets"), wasm.clone()] {
+            assert_eq!(fs::read(package.join(file)).unwrap(), source, "{file}");
+        }
+    }
+}
+
+#[test]
 fn rejects_missing_and_invalid_visual_scripts_before_packaging() {
     let sample = Sample::new();
     let config: AndroidExportConfig = ron::from_str(ANDROID).unwrap();

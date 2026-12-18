@@ -78,6 +78,7 @@ Every scripted entity runs in its own isolated `ScriptInstance` with strict reso
 | Max string length | `4,096` bytes |
 | Max array length | `256` elements |
 | Max buffered log entries per hook call | `256` (excess entries are dropped until drained) |
+| Max persistent numeric state | `32` keys per script instance, `64` bytes per key |
 
 **Enabled Rhai packages**: `ArithmeticPackage`, `BasicArrayPackage`, `BasicIteratorPackage`, `BasicMathPackage`, `BasicStringPackage`, `LogicPackage`.
 
@@ -97,6 +98,14 @@ Script errors never panic `nova_runtime`. If a script fails during load or a lif
 ## Host API Reference
 
 All host functions operate on the script's own entity.
+
+### Persistent Numeric State
+
+Use `get_state(key)` and `set_state(key, value)` to pass data between hooks
+of the same script instance. For example, `set_state("cargo", get_state("cargo") + 1.0)`
+increments a counter. Missing keys return `0.0`. Writes require a finite
+float and a nonempty key within the limits above; invalid writes raise a
+script error. No other entity can access these values.
 
 ### Transform 2D
 

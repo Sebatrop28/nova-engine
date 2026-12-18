@@ -17,11 +17,11 @@ use bevy::{
 #[cfg(not(target_arch = "wasm32"))]
 use nova_assets::AssetRegistry;
 use nova_assets::{AssetId, AssetKind};
-#[cfg(not(target_arch = "wasm32"))]
-use nova_core::InputMap;
 use nova_core::{Damage, EntityId, Health, HealthState, RigidBody, Scene, Transform2D};
 #[cfg(not(target_arch = "wasm32"))]
-use std::ffi::OsString;
+use nova_core::{InputKey, InputMap};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{collections::BTreeMap, ffi::OsString};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -37,6 +37,7 @@ struct Args {
     scene: Option<PathBuf>,
     assets: Option<PathBuf>,
     input_map: Option<PathBuf>,
+    input_replay: Option<PathBuf>,
     headless: bool,
     ticks: Option<u32>,
 }
@@ -67,16 +68,25 @@ impl Args {
                         .filter(|path| !path.as_encoded_bytes().starts_with(b"-"))
                         .ok_or("--input-map requires a path")?,
                 ));
+            } else if arg == "--input-replay" && options.input_replay.is_none() {
+                options.input_replay = Some(PathBuf::from(
+                    args.next()
+                        .filter(|path| !path.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--input-replay requires a path")?,
+                ));
             } else if options.scene.is_none() && !arg.as_encoded_bytes().starts_with(b"-") {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N]] [--assets DIR] [--input-map FILE] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
         }
         if options.ticks.is_some() && !options.headless {
             return Err("--ticks requires --headless".into());
+        }
+        if options.input_replay.is_some() && options.ticks.is_none() {
+            return Err("--input-replay requires --headless --ticks N".into());
         }
         Ok(options)
     }
@@ -89,6 +99,15 @@ impl Args {
             .map_err(|error| format!("input map {}: {error}", path.display()))?;
         InputMap::from_ron(&source)
             .map_err(|error| format!("input map {}: {error}", path.display()))
+    }
+
+    fn load_input_replay(&self) -> Result<BTreeMap<u32, Vec<InputKey>>, String> {
+        let Some(path) = &self.input_replay else {
+            return Ok(BTreeMap::new());
+        };
+        let source = std::fs::read_to_string(path)
+            .map_err(|error| format!("input replay {}: {error}", path.display()))?;
+        ron::from_str(&source).map_err(|error| format!("input replay {}: {error}", path.display()))
     }
 
     fn load_scene(&self) -> Result<Scene, String> {
@@ -261,11 +280,19 @@ fn run(args: Args) -> Result<AppExit, String> {
         let mut app = headless_app_with_script_root(scene, file_path);
         app.insert_resource(textures).insert_resource(input_map);
         if let Some(ticks) = args.ticks {
+            let replay = args.load_input_replay()?;
             let tick = app.world().resource::<Time<Fixed>>().timestep();
             app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(tick))
                 .add_plugins(bevy::log::LogPlugin::default());
             app.update();
-            for _ in 0..ticks {
+            for frame in 0..ticks {
+                if let Some(keys) = replay.get(&frame) {
+                    let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                    keyboard.reset_all();
+                    for &key in keys {
+                        keyboard.press(input::key_code(key));
+                    }
+                }
                 app.update();
             }
         } else {

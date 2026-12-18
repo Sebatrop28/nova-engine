@@ -139,6 +139,10 @@ and directly attached visual graphs, which the runtime compiles to Rhai.
   strings to an ordered, per-instance buffer. The host takes entries with
   `drain_logs`; when it holds 256 entries, new entries are dropped until
   it is drained. The engine does not expose standard output logging.
+- `get_state(key)` and `set_state(key, value)` share numeric state between
+  one script's hooks without sharing it between entities. Missing values read
+  as `0.0`; writes require a finite float and a nonempty key of at most 64
+  bytes. Each instance can store up to 32 keys.
 - Only Rust host code opens files. Scripts have no host filesystem,
   network, or process bindings, module resolution, dynamic `eval`,
   or blocking `sleep`.
@@ -302,9 +306,11 @@ The runtime samples Bevy's held keyboard state once before script updates
 and advances a shared `nova_core::InputState`. Any bound key holds the
 action; `just_pressed` is true only when the action changes from not held
 to held between samples. Switching between bound keys without an intervening
-released frame does not generate another edge. Headless tests can set the
-held keys and frame duration directly; core callers can advance the state
-using explicit action names without Bevy.
+released frame does not generate another edge. Native headless runs with
+`--ticks N` can replay held keys from a RON map using `--input-replay`: after
+startup, a frame's entry replaces the Bevy keyboard state before that frame's
+update, so the normal action mapping and edge detection still apply. Core
+callers can advance the state using explicit action names without Bevy.
 
 During `on_update(dt)`, scripts can call `is_action_pressed(name)`,
 `is_action_just_pressed(name)`, and `get_axis(negative, positive)`. An

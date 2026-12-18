@@ -1,0 +1,2 @@
+(schema_version: 1, id: "star-beacon", kind: Texture2d,
+ metadata: Texture2d(width: 38, height: 38, bit_depth: 8, color_type: 6),)

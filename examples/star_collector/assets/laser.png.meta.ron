@@ -1,0 +1,2 @@
+(schema_version: 1, id: "star-laser", kind: Texture2d,
+ metadata: Texture2d(width: 20, height: 34, bit_depth: 8, color_type: 6),)

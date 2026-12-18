@@ -1,0 +1,24 @@
+(
+    version: 1,
+    nodes: [
+        (id: 1, kind: OnStart),
+        (id: 2, kind: Log(message: "exit beacon online")),
+        (id: 3, kind: OnUpdate),
+        (id: 4, kind: Number(1.6)),
+        (id: 5, kind: Mul),
+        (id: 6, kind: Rotate),
+        (id: 7, kind: Number(314.0)),
+        (id: 8, kind: Number(-108.0)),
+        (id: 9, kind: SetPosition),
+    ],
+    connections: [
+        (from: (node: 1, port: "out"), to: (node: 9, port: "in")),
+        (from: (node: 7, port: "value"), to: (node: 9, port: "x")),
+        (from: (node: 8, port: "value"), to: (node: 9, port: "y")),
+        (from: (node: 9, port: "out"), to: (node: 2, port: "in")),
+        (from: (node: 3, port: "out"), to: (node: 6, port: "in")),
+        (from: (node: 3, port: "dt"), to: (node: 5, port: "a")),
+        (from: (node: 4, port: "value"), to: (node: 5, port: "b")),
+        (from: (node: 5, port: "value"), to: (node: 6, port: "radians")),
+    ],
+)

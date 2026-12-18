@@ -42,13 +42,14 @@ On startup, `nova_editor` opens `assets/scenes/sample.ron` (*Orbital Relay*) if 
 Run `nova_runtime` directly on any scene file:
 
 ```sh
-cargo run --locked -p nova_runtime -- [--headless [--ticks N]] [--assets DIR] [--input-map FILE] [scene.ron]
+cargo run --locked -p nova_runtime -- [--headless [--ticks N [--input-replay FILE]]] [--assets DIR] [--input-map FILE] [scene.ron]
 ```
 
 | Flag / Argument | Description |
 | --- | --- |
 | `--headless` | Runs one update tick with `MinimalPlugins` (no window, GPU, or audio device). Useful for CI and export checks. |
 | `--ticks N` | With `--headless`, enable logs and run N fixed simulation ticks after the initial update. For example, pass `--headless --ticks 4 assets/scenes/combat.ron` to observe the Combat Lab's collision and trigger scripts. |
+| `--input-replay FILE` | With `--headless --ticks N`, read a RON map of zero-based frame numbers to held physical keys, e.g. `{0: [KeyD], 20: []}`. Each entry replaces the held set until the next entry. Keys still go through the runtime's normal input map. |
 | `--assets DIR` | Directory containing imported assets and `.meta.ron` sidecars. Defaults to `assets` when no scene argument is passed, or to the scene's parent directory when a scene path is given. |
 | `--input-map FILE` | Path to a RON `InputMap` file that replaces the default keyboard action bindings. See [Scripting and Input](SCRIPTING_AND_INPUT.md). |
 | `[scene.ron]` | Path to a v1 or v2 RON scene file. Omit to run the bundled *Orbital Relay* sample. |
@@ -66,6 +67,53 @@ Run any of the repository's sample scenes from the repository root (append `--he
 | `assets/scenes/audio.ron` | `cargo run --locked -p nova_runtime -- --assets assets assets/scenes/audio.ron` | `AudioSource` playback of an imported WAV chime in windowed mode. |
 | `assets/scenes/scripted.ron` | `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` | Rhai `on_start` / `on_update(dt)` transform animation (`scripted.rhai`). |
 | `assets/scenes/playable.ron` | `cargo run --locked -p nova_runtime -- assets/scenes/playable.ron` | Keyboard-controlled player movement (`WASD` / Arrow keys), `Space`, and `E` / `Enter` (`playable.rhai`). |
+
+## Star Collector Demo
+
+Start [Star Collector](../examples/star_collector/) from the repository root:
+
+```sh
+cargo run --locked -p nova_runtime -- --assets examples/star_collector/assets examples/star_collector/scenes/hangar.ron
+```
+
+Steer with **A/D** or **←/→**. Tap **Space** while on the floor to boost;
+use it to reach the elevated star on the right. Your ship shrinks each
+time a laser takes one of its three hull points. Move through lasers quickly:
+a hit grants only half a second of invulnerability. Pick up all three stars
+and touch the rotating green beacon. Your ship lands in **Cargo Secured** if
+you make it or **Hull Lost** if it runs out of health. Relaunch to try again.
+
+The project contains its own imported PNG sprite sheet and WAV soundtrack.
+Rhai scripts move the player and collect stars; a visual graph moves the exit
+trigger into the hangar and rotates its beacon. To watch a winning route in
+the logs without a window or audio device:
+
+```sh
+cargo run --locked -p nova_runtime -- --headless --ticks 390 --input-replay examples/star_collector/replays/mission.ron --assets examples/star_collector/assets examples/star_collector/scenes/hangar.ron
+```
+
+### Export Star Collector
+
+Run the following from the repository root. Use fresh output directories.
+On Windows, use `target/debug/nova_runtime.exe` in the Desktop command:
+
+```sh
+cargo build --locked -p nova_runtime
+cargo run --locked -p nova_export -- examples/star_collector/project.ron target/debug/nova_runtime target/star-desktop
+cargo run --locked -p nova_export -- --target android examples/star_collector/project.ron examples/star_collector/android.ron target/star-android
+cargo run --locked -p nova_export -- --target wasm examples/star_collector/project.ron target/star-web
+```
+
+- **Desktop:** Run `target/star-desktop/launch.sh` on Linux or
+  `target\star-desktop\launch.cmd` on Windows. Append `--headless` for a smoke test.
+- **Android:** Follow the generated README to build an APK with Gradle and
+  the Android SDK/NDK. The demo uses keyboard controls and has no touch UI.
+- **WebAssembly:** Follow the generated README to build with the Wasm
+  toolchain, serve over HTTP, and open in a WebGL2 browser. Click the canvas
+  before playing; autoplay may be blocked by browser policy.
+
+The exporter generates the Android and web projects without building them.
+See [Exporting Games](EXPORTING.md) for toolchain and deployment details.
 
 ## Editor Walkthrough
 
