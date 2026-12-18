@@ -374,17 +374,32 @@ mod tests {
 
     #[test]
     fn texture_preview_fits_the_active_egui_limit() {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
         let ctx = egui::Context::default();
-        let texture = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/textures/orbital-relay.png"
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let texture = dir.path().join("wide.png");
+        Image::new_fill(
+            Extent3d {
+                width: 4096,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[120, 150, 180, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .try_into_dynamic()
+        .unwrap()
+        .save(&texture)
+        .unwrap();
         let input = egui::RawInput {
-            max_texture_side: Some(128),
+            max_texture_side: Some(2048),
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
-            assert_eq!(load_texture(ctx, texture).unwrap().size(), [128, 96]);
+            assert_eq!(load_texture(ctx, &texture).unwrap().size(), [2048, 16]);
         });
     }
 

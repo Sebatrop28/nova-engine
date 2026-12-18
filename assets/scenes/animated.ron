@@ -1,0 +1,50 @@
+(
+    version: 2,
+    name: "NOVA Runtime — Sprite Animation",
+    next_entity_id: 3,
+    entities: [
+        (
+            id: 1,
+            name: "Looping signal",
+            parent: None,
+            transform: (translation: (-138.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((
+                asset_path: Some("signal-sheet.png"),
+                color: (1.0, 1.0, 1.0, 1.0),
+                size: (224.0, 224.0),
+            )),
+            camera: None,
+            sprite_animation: Some((
+                frames: Grid(frame_size: (64, 64), columns: 2, rows: 2),
+                clips: {
+                    "pulse": (frames: [0, 1, 2, 3], fps: 8, looping: true),
+                },
+                initial_clip: "pulse",
+            )),
+        ),
+        (
+            id: 2,
+            name: "One-shot signal",
+            parent: None,
+            transform: (translation: (138.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((
+                asset_path: Some("signal-sheet.png"),
+                color: (0.8, 1.0, 0.55, 1.0),
+                size: (224.0, 224.0),
+            )),
+            camera: None,
+            sprite_animation: Some((
+                frames: Rects([
+                    (origin: (0, 0), size: (64, 64)),
+                    (origin: (64, 0), size: (64, 64)),
+                    (origin: (0, 64), size: (64, 64)),
+                    (origin: (64, 64), size: (64, 64)),
+                ]),
+                clips: {
+                    "power_up": (frames: [0, 1, 2, 3], fps: 2, looping: false),
+                },
+                initial_clip: "power_up",
+            )),
+        ),
+    ],
+)

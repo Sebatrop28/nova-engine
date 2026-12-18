@@ -29,5 +29,9 @@
 - Add optional 2D rigid bodies and box/circle colliders to scene v2 and
   preserve them when loading v1 scenes. The Physics Lab sample demonstrates
   falling and colliding bodies in the fixed-step runtime.
+- Add optional scene sprite animation with sheet grids or explicit frame
+  rectangles, named clips with FPS and looping, and deterministic fixed-step
+  playback in the standalone runtime. The animated scene shows looping and
+  one-shot clips; existing v1 and v2 scenes still load unchanged.
 - Build and test the workspace on Linux and Windows in CI with Rust build caching.
 - Smoke-test the headless runtime on both runners and editor startup and clean window close on Linux using a virtual display.

@@ -325,6 +325,32 @@ mod tests {
     }
 
     #[test]
+    fn inspector_edits_and_save_preserve_sprite_animation() {
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/animated.ron")).unwrap();
+        let mut doc = Document::new(scene, None);
+        let mut draft = doc
+            .scene()
+            .entities()
+            .iter()
+            .find(|entity| entity.sprite_animation.is_some())
+            .unwrap()
+            .clone();
+        let id = draft.id();
+        let animation = draft.sprite_animation.take();
+        draft.name = "Edited animated sprite".into();
+        doc.edit(draft).unwrap();
+        doc.navigate(false);
+        doc.navigate(true);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        doc.save(&path).unwrap();
+        let saved = Scene::load(path).unwrap();
+        let entity = saved.entity(id).unwrap();
+        assert_eq!(entity.name, "Edited animated sprite");
+        assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
     fn save_open_and_play_snapshot_keep_unsaved_changes_separate() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scene.ron");

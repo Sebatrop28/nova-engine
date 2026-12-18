@@ -20,8 +20,9 @@
   supplied scene file, including PNG sprites resolved by stable asset ID,
   and still runs a one-update headless smoke check.
   It also simulates authored 2D rigid bodies and colliders at a fixed
-  rate; the Physics Lab scene demonstrates them. The runtime does not
-  yet load projects or run scripts.
+  rate; the Physics Lab scene demonstrates them. The animated scene
+  demonstrates fixed-step sprite-sheet clips with looping and one-shot
+  playback. The runtime does not yet load projects or run scripts.
 - The editor loads the orbital relay sample on launch and supports New,
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
