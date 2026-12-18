@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the Visual Script dock tab for undoable node and wire editing, saving
+  and reopening `.vscript.ron` drafts, live validation, Rhai preview, and
+  export to a `.rhai` file for the Script component.
+
 - Drag the selected entity in the Scene Viewport, optionally snap it to the
   grid, and undo or redo the entire move in one step.
 - Add, edit, and remove AudioSource in the Inspector and assign imported audio

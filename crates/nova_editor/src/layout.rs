@@ -14,15 +14,17 @@ pub(crate) enum Panel {
     Viewport,
     Console,
     AssetBrowser,
+    VisualScript,
 }
 
 impl Panel {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
         Self::Console,
         Self::AssetBrowser,
+        Self::VisualScript,
     ];
 }
 
@@ -61,6 +63,17 @@ impl EditorLayout {
 
     pub(crate) fn reset(&mut self) {
         self.dock = default_dock();
+    }
+
+    pub(crate) fn visual_script_focused(&self) -> bool {
+        self.dock
+            .find_tab(&Panel::VisualScript)
+            .is_some_and(|(surface, node, tab)| {
+                self.dock.focused_leaf() == Some((surface, node))
+                    && self.dock[surface][node]
+                        .get_leaf()
+                        .is_some_and(|leaf| !leaf.collapsed && leaf.active == tab)
+            })
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
@@ -104,7 +117,7 @@ fn layout_path() -> Option<PathBuf> {
 }
 
 fn default_dock() -> DockState<Panel> {
-    let mut dock = DockState::new(vec![Panel::Viewport]);
+    let mut dock = DockState::new(vec![Panel::Viewport, Panel::VisualScript]);
     let tree = dock.main_surface_mut();
     let [viewport, hierarchy] = tree.split_left(NodeIndex::root(), 0.22, vec![Panel::Hierarchy]);
     let [viewport, _] = tree.split_right(viewport, 0.62, vec![Panel::Inspector]);
@@ -116,20 +129,27 @@ fn default_dock() -> DockState<Panel> {
 fn decode(text: &str) -> io::Result<DockState<Panel>> {
     let SavedLayout::V1(mut dock) = ron::from_str(text).map_err(io::Error::other)?;
     let tabs: Vec<_> = dock.iter_all_tabs().map(|(_, tab)| *tab).collect();
-    let legacy = tabs.len() == Panel::ALL.len() - 1
-        && !tabs.contains(&Panel::AssetBrowser)
-        && Panel::ALL[..4].iter().all(|panel| tabs.contains(panel));
-    let current =
-        tabs.len() == Panel::ALL.len() && Panel::ALL.iter().all(|panel| tabs.contains(panel));
-    if !matches!(dock.iter_surfaces().next(), Some(Surface::Main(_))) || !(legacy || current) {
+    if !matches!(dock.iter_surfaces().next(), Some(Surface::Main(_)))
+        || !Panel::ALL[..4].iter().all(|panel| tabs.contains(panel))
+        || Panel::ALL
+            .iter()
+            .any(|panel| tabs.iter().filter(|tab| *tab == panel).count() > 1)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid dock layout",
         ));
     }
-    if legacy {
+    if !tabs.contains(&Panel::AssetBrowser) {
         dock.main_surface_mut()
             .push_to_first_leaf(Panel::AssetBrowser);
+    }
+    if !tabs.contains(&Panel::VisualScript) {
+        let (surface, node, _) = dock.find_tab(&Panel::Viewport).expect("viewport checked");
+        let leaf = dock[surface][node].get_leaf_mut().expect("viewport leaf");
+        let active = leaf.active;
+        leaf.append_tab(Panel::VisualScript);
+        leaf.set_active_tab(active);
     }
     Ok(dock)
 }
@@ -178,6 +198,25 @@ mod tests {
             assert_eq!(migrated.find_tab(panel), old.find_tab(panel));
         }
         assert!(migrated.find_tab(&Panel::AssetBrowser).is_some());
+        let (surface, node, _) = old.find_tab(&Panel::Viewport).unwrap();
+        assert!(
+            matches!(migrated.find_tab(&Panel::VisualScript), Some((s, n, _)) if (s, n) == (surface, node))
+        );
+    }
+
+    #[test]
+    fn previous_layouts_gain_visual_script_next_to_viewport() {
+        let old = DockState::new(Panel::ALL[..5].to_vec());
+        let text = ron::ser::to_string(&SavedLayout::V1(old.clone())).unwrap();
+        let migrated = decode(&text).unwrap();
+        for panel in &Panel::ALL[..5] {
+            assert_eq!(migrated.find_tab(panel), old.find_tab(panel));
+        }
+        let (surface, node, _) = migrated.find_tab(&Panel::VisualScript).unwrap();
+        assert_eq!(
+            migrated[surface][node].get_leaf().unwrap().active,
+            old[surface][node].get_leaf().unwrap().active
+        );
     }
 
     #[test]

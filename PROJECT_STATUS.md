@@ -5,7 +5,7 @@
 - Cargo workspace with distinct editor and runtime binaries and a shared
   project model.
 - The Linux editor provides a native window with dockable, resizable Hierarchy,
-  Inspector, Scene Viewport, Asset Browser, and Console tabs. Layout is
+  Inspector, Scene Viewport, Asset Browser, Console, and Visual Script tabs. Layout is
   restored on startup and can be reset from View → Reset Layout.
 - The Console shows Bevy application and engine logs, with a level filter and
   a Clear button. The command history supports Ctrl+Z and Ctrl+Y or
@@ -46,6 +46,10 @@
   errors. The runtime attaches scripts from scene entities and executes
   them during fixed-step updates. The Inspector can add, edit, and remove
   Script paths and SpriteAnimation clips, FPS, and looping with undo/redo.
+- The Visual Script tab authors `.vscript.ron` graphs with typed connections,
+  undoable edits, live validation, and a read-only Rhai preview. Export
+  compiled `.rhai` source and attach it through the existing Script component
+  for Play mode; scenes do not load graph files directly.
 
 ## Export (P5)
 

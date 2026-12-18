@@ -2,6 +2,28 @@
 
 NOVA uses an embedded, sandboxed [Rhai](https://rhai.rs/) runtime (`nova_scripting`) for per-entity gameplay scripts, paired with an action-based keyboard input system (`nova_core::InputMap` and `nova_core::InputState`).
 
+## Visual Script Editor
+
+1. Open **View → Visual Script** in NOVA Editor. Use **New**, **Open…**,
+   **Save**, and **Save As…** for `.vscript.ron` graphs. Saved graphs keep
+   node positions and can be reopened even with unfinished connections.
+2. Use **Add Node** to insert events, input queries, numbers, arithmetic,
+   comparisons, branches, transforms, and logs. Drag a node header to move
+   it. Click a header to select the node, edit its parameters and click
+   **Apply**, or click **Remove Node**. Middle-drag on the canvas to pan.
+3. Click an output port, then an input of the same type: white for flow,
+   blue for numbers, orange for booleans. Right-click a wire to remove
+   that connection, or right-click a port to disconnect all its wires.
+   Use the graph's **Undo** and **Redo** buttons independently of scene edits.
+4. Check validation feedback and the read-only **Rhai Preview**. For a quick
+   first graph, connect `OnStart.out` to `Log.in`, then apply a log message.
+   Click **Export Compiled .rhai** when the graph compiles. Save the generated
+   script next to the scene or in a subdirectory of the scene directory.
+5. Select an entity and add **Script** in the Inspector. Enter the exported
+   file's scene-relative path (for example, `compiled.rhai`) and apply the
+   Inspector edit. Launch **Play** in the Scene Viewport. Re-export after
+   graph changes: Play runs the exported Rhai, not the `.vscript.ron` file.
+
 ## Attaching a Script to an Entity
 
 Add a `script` component to an entity in your scene `.ron` file:

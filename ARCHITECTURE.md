@@ -188,8 +188,15 @@ node kinds, and directional connections between named ports:
   port references, types, and cycles. `compile_rhai` emits deterministic
   source with flow cases and value bindings named by node ID. Pass the
   source to `ScriptInstance::from_source`; it retains the host sandbox
-  and execution limits. There is no graph editor or direct scene
-  reference to graph files in this step.
+  and execution limits.
+- `nova_editor` edits `VisualScriptGraph` directly in the Visual Script dock
+  tab. It uses the existing command stack with a separate graph history,
+  including canvas positions. Editor RON files retain the v1 graph fields
+  and add optional `editor_positions` keyed by stable node ID. The editor
+  uses Serde to reopen unfinished graphs for repair even when validation
+  fails. The panel validates and compiles the graph for its read-only Rhai
+  preview; only successful compilation can be exported. Scenes still
+  reference exported `.rhai` files, not graph files.
 
 ## Scene format and runtime
 

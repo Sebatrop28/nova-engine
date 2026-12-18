@@ -130,6 +130,23 @@ flow/data cycles, and update-only data in start flow. Tests also check
 source determinism after reordering graph records and report oversized
 generated source, literals, and scopes as typed errors.
 
+The editor tests cover undo and redo of node creation, removal, movement,
+parameters, and wires; rejection of mismatched or occupied connections;
+and round-tripping graph positions and unfinished drafts. A valid editor
+save is parsed by `VisualScriptGraph::from_ron`, and export is compared to
+the compiler output. Dock tests cover migrating layouts from before the
+Visual Script tab without moving the existing tabs.
+
+Linux verification for the Visual Script panel: `cargo fmt --all -- --check`,
+`cargo build --workspace --locked`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`, and
+`cargo test --workspace --locked` (158 passed) exited 0. The repository's
+Xvfb smoke test also passed for the headless runtime and editor open/close.
+In the editor, disconnecting a branch condition displayed its validation
+error, and reconnecting restored the Rhai preview. The exported demo ran
+in Play mode and logged both its startup message and a Space press.
+[Linux Visual Script editor screenshot](docs/evidence/linux-editor-visual-script.png).
+
 ## Automated smoke checks
 
 - **Linux and Windows:** Launch the built runtime with `--headless` and
