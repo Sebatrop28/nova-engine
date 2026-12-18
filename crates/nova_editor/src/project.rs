@@ -9,6 +9,7 @@ use std::{
 };
 
 use nova_core::Scene;
+use nova_editor::i18n::{tr, Locale, TextKey};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -388,12 +389,17 @@ impl ProjectManager {
         Ok(())
     }
 
-    pub(crate) fn status(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn status(&mut self, ui: &mut egui::Ui, locale: Locale) {
+        let t = |key| tr(locale, key);
         let button = match &self.active {
             Some(project) => ui
-                .button(format!("Project: {}", project.manifest.name))
+                .button(format!(
+                    "{}: {}",
+                    t(TextKey::Project),
+                    project.manifest.name
+                ))
                 .on_hover_text(project.root.display().to_string()),
-            None => ui.button("Project: None"),
+            None => ui.button(t(TextKey::NoProjectStatus)),
         };
         if button.clicked() {
             self.show(ProjectSection::Overview);
@@ -415,44 +421,54 @@ impl ProjectManager {
         self.dialog = None;
     }
 
-    pub(crate) fn modal(&mut self, ctx: &egui::Context, dirty: bool) -> Option<Document> {
+    pub(crate) fn modal(
+        &mut self,
+        ctx: &egui::Context,
+        dirty: bool,
+        locale: Locale,
+    ) -> Option<Document> {
+        let t = |key| tr(locale, key);
         let mut dialog = self.dialog.take()?;
         let mut action = None;
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("project_manager")).show(ctx, |ui| {
             ui.set_width(490.0);
-            ui.heading("Project Manager");
+            ui.heading(t(TextKey::ProjectManager));
             if dialog.pending.is_some() {
-                ui.label("Discard unsaved scene changes before switching projects?");
+                ui.label(t(TextKey::DiscardToSwitchProject));
                 ui.horizontal(|ui| {
-                    if ui.button("Discard Changes").clicked() {
+                    if ui.button(t(TextKey::DiscardChanges)).clicked() {
                         action = dialog.pending.take();
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t(TextKey::Cancel)).clicked() {
                         dialog.pending = None;
                     }
                 });
                 return;
             }
 
-            ui.strong("Active Project");
+            ui.strong(t(TextKey::ActiveProject));
             if let Some(project) = &self.active {
                 ui.label(&project.manifest.name);
-                ui.label(format!("Root: {}", project.root.display()));
-                ui.label(format!("Entry scene: {}", project.manifest.entry_scene));
+                ui.label(format!("{}: {}", t(TextKey::Root), project.root.display()));
+                ui.label(format!(
+                    "{}: {}",
+                    t(TextKey::EntryScene),
+                    project.manifest.entry_scene
+                ));
             } else {
-                ui.label("No active project");
+                ui.label(t(TextKey::NoActiveProject));
             }
             ui.separator();
-            ui.strong("New Project");
-            ui.label("Project Name");
+            ui.strong(t(TextKey::NewProject));
+            ui.label(t(TextKey::ProjectName));
             let name = ui.text_edit_singleline(&mut dialog.name);
             if matches!(dialog.focus, Some(ProjectSection::New)) {
                 name.request_focus();
             }
-            ui.label("Directory");
+            ui.label(t(TextKey::Directory));
             ui.text_edit_singleline(&mut dialog.directory);
-            if ui.button("Create Project").clicked() {
+            if ui.button(t(TextKey::CreateProject)).clicked() {
                 action = dialog.request(
                     ProjectAction::Create {
                         root: PathBuf::from(dialog.directory.trim()),
@@ -462,23 +478,23 @@ impl ProjectManager {
                 );
             }
             ui.separator();
-            ui.strong("Open Project");
-            ui.label("Project directory or project.ron");
+            ui.strong(t(TextKey::OpenProject));
+            ui.label(t(TextKey::ProjectPath));
             let path = ui.text_edit_singleline(&mut dialog.open_path);
             if matches!(dialog.focus, Some(ProjectSection::Open)) {
                 path.request_focus();
             }
             dialog.focus = None;
-            if ui.button("Open Project").clicked() {
+            if ui.button(t(TextKey::OpenProject)).clicked() {
                 action = dialog.request(
                     ProjectAction::Open(PathBuf::from(dialog.open_path.trim())),
                     dirty,
                 );
             }
             ui.separator();
-            ui.strong("Recent Projects");
+            ui.strong(t(TextKey::RecentProjects));
             if self.recents.entries.is_empty() {
-                ui.label("No recent projects");
+                ui.label(t(TextKey::NoRecentProjects));
             }
             let mut remove = None;
             egui::ScrollArea::vertical()
@@ -488,16 +504,19 @@ impl ProjectManager {
                         ui.push_id(&project.root, |ui| {
                             ui.horizontal(|ui| {
                                 let exists = project.root.join(MANIFEST).is_file();
-                                if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
+                                if ui
+                                    .add_enabled(exists, egui::Button::new(t(TextKey::Open)))
+                                    .clicked()
+                                {
                                     action = dialog
                                         .request(ProjectAction::Open(project.root.clone()), dirty);
                                 }
-                                if ui.button("Remove").clicked() {
+                                if ui.button(t(TextKey::Remove)).clicked() {
                                     remove = Some(project.root.clone());
                                 }
                                 ui.label(&project.name);
                                 if !exists {
-                                    ui.weak("(missing)");
+                                    ui.weak(t(TextKey::Missing));
                                 }
                             });
                             ui.weak(project.root.display().to_string());
@@ -511,7 +530,7 @@ impl ProjectManager {
             if let Some(error) = &dialog.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            close = ui.button("Close").clicked();
+            close = ui.button(t(TextKey::Close)).clicked();
         });
         if close || (modal.should_close() && dialog.pending.take().is_none()) {
             return None;

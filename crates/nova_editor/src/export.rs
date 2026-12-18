@@ -8,6 +8,7 @@ use std::{
 };
 
 use nova_core::Scene;
+use nova_editor::i18n::TextKey;
 
 use crate::document::Document;
 use crate::project::{resolve_sibling_binary, ProjectManifest};
@@ -21,15 +22,11 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    pub(crate) const DESKTOP_LABEL: &str = "Export Desktop Bundle";
-    pub(crate) const ANDROID_LABEL: &str = "Export Android Project";
-    pub(crate) const WASM_LABEL: &str = "Export WebAssembly Bundle";
-
-    pub(crate) fn label(&self) -> &'static str {
+    pub(crate) fn label_key(&self) -> TextKey {
         match self {
-            Self::Desktop => Self::DESKTOP_LABEL,
-            Self::Android(_) => Self::ANDROID_LABEL,
-            Self::Wasm => Self::WASM_LABEL,
+            Self::Desktop => TextKey::ExportDesktop,
+            Self::Android(_) => TextKey::ExportAndroid,
+            Self::Wasm => TextKey::ExportWasm,
         }
     }
 

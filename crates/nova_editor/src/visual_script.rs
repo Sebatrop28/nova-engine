@@ -4,8 +4,10 @@ use egui::{
     epaint::CubicBezierShape, pos2, vec2, Align2, Button, Color32, FontId, Id, Pos2, Rect, Sense,
     Stroke, StrokeKind, Ui, Vec2,
 };
+use nova_editor::i18n::{tr, Locale, TextKey};
 use nova_scripting::visual::{
-    Comparison, NodeId, NodeKind, PortRef, PortSpec, PortType, VisualNode, VisualScriptGraph,
+    Comparison, GraphCompileError, GraphError, NodeId, NodeKind, PortRef, PortSpec, PortType,
+    VisualScriptGraph,
 };
 
 use crate::{handle_shortcuts, history_menu, visual_script_document::GraphDocument};
@@ -25,7 +27,7 @@ pub(crate) struct VisualScriptEditor {
     pan: Vec2,
     feedback: Option<String>,
     dialog: Option<GraphDialog>,
-    preview: Option<(VisualScriptGraph, Result<String, String>)>,
+    preview: Option<(VisualScriptGraph, Result<String, PreviewError>)>,
 }
 
 enum GraphDialog {
@@ -36,11 +38,26 @@ enum GraphDialog {
     Quit,
 }
 
+enum PreviewError {
+    Validation(GraphError),
+    Compilation(GraphCompileError),
+}
+
+impl PreviewError {
+    fn message(&self, locale: Locale) -> String {
+        match self {
+            Self::Validation(error) => format!("{}: {error}", tr(locale, TextKey::Validation)),
+            Self::Compilation(error) => format!("{}: {error}", tr(locale, TextKey::Compilation)),
+        }
+    }
+}
+
 impl VisualScriptEditor {
-    pub(crate) fn show(&mut self, ui: &mut Ui, scene_dir: &Path) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, scene_dir: &Path, locale: Locale) {
+        let t = |key| tr(locale, key);
         let mut add = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New").clicked() {
+            if ui.button(t(TextKey::New)).clicked() {
                 if self.document.dirty() {
                     self.open_dialog(GraphDialog::New);
                 } else {
@@ -48,17 +65,17 @@ impl VisualScriptEditor {
                 }
             }
             let graph_path = || scene_dir.join("untitled.vscript.ron").display().to_string();
-            if ui.button("Open…").clicked() {
+            if ui.button(t(TextKey::OpenDialog)).clicked() {
                 self.open_dialog(GraphDialog::Open(graph_path()));
             }
-            if ui.button("Save").clicked() {
+            if ui.button(t(TextKey::Save)).clicked() {
                 if let Some(path) = self.document.path.clone() {
                     self.feedback = self.document.save(&path).err();
                 } else {
                     self.open_dialog(GraphDialog::Save(graph_path()));
                 }
             }
-            if ui.button("Save As…").clicked() {
+            if ui.button(t(TextKey::SaveAs)).clicked() {
                 let path = self
                     .document
                     .path
@@ -68,29 +85,38 @@ impl VisualScriptEditor {
             }
             ui.separator();
             if ui
-                .add_enabled(self.document.history.can_undo(), Button::new("Undo"))
+                .add_enabled(
+                    self.document.history.can_undo(),
+                    Button::new(t(TextKey::Undo)),
+                )
                 .clicked()
             {
                 self.navigate(false);
             }
             if ui
-                .add_enabled(self.document.history.can_redo(), Button::new("Redo"))
+                .add_enabled(
+                    self.document.history.can_redo(),
+                    Button::new(t(TextKey::Redo)),
+                )
                 .clicked()
             {
                 self.navigate(true);
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.menu_button("Add Node", |ui| {
+            ui.menu_button(t(TextKey::AddNode), |ui| {
                 for kind in palette() {
-                    if ui.button(node_name(&kind)).clicked() {
+                    if ui.button(node_name(&kind, locale)).clicked() {
                         add = Some(kind);
                         ui.close();
                     }
                 }
             });
             if ui
-                .add_enabled(self.selection.is_some(), Button::new("Remove Node"))
+                .add_enabled(
+                    self.selection.is_some(),
+                    Button::new(t(TextKey::RemoveNode)),
+                )
                 .clicked()
             {
                 if let Some(index) = self.selection.take() {
@@ -98,7 +124,7 @@ impl VisualScriptEditor {
                     self.reset_interaction();
                 }
             }
-            if ui.button("Reset View").clicked() {
+            if ui.button(t(TextKey::ResetView)).clicked() {
                 self.pan = Vec2::ZERO;
             }
             let name = self
@@ -106,7 +132,10 @@ impl VisualScriptEditor {
                 .path
                 .as_deref()
                 .and_then(Path::file_name)
-                .map_or_else(|| "Untitled graph".into(), |name| name.to_string_lossy());
+                .map_or_else(
+                    || t(TextKey::UntitledGraph).into(),
+                    |name| name.to_string_lossy(),
+                );
             ui.strong(format!(
                 "{name}{}",
                 if self.document.dirty() { " *" } else { "" }
@@ -119,14 +148,14 @@ impl VisualScriptEditor {
             .default_height(142.0)
             .show_inside(ui, |ui| {
                 ui.set_min_height(ui.available_height());
-                self.parameter_ui(ui);
+                self.parameter_ui(ui, locale);
                 ui.separator();
-                self.preview_ui(ui, scene_dir);
+                self.preview_ui(ui, scene_dir, locale);
             });
         let instructions = if self.output.is_some() {
-            "Select an input of the same type · Esc cancels"
+            t(TextKey::ConnectInputHelp)
         } else {
-            "Click output, then input · Right-click wire to disconnect · Middle-drag to pan"
+            t(TextKey::GraphControls)
         };
         ui.label(instructions);
         if self.dialog.is_none() {
@@ -134,7 +163,7 @@ impl VisualScriptEditor {
                 ui.colored_label(ui.visuals().error_fg_color, feedback);
             }
         }
-        self.canvas(ui, add);
+        self.canvas(ui, add, locale);
         self.update_preview();
     }
 
@@ -153,8 +182,8 @@ impl VisualScriptEditor {
         std::mem::take(&mut self.drag_focus_requested)
     }
 
-    pub(crate) fn edit_menu(&mut self, ui: &mut Ui) {
-        if let Some(redo) = history_menu(ui, &self.document.history) {
+    pub(crate) fn edit_menu(&mut self, ui: &mut Ui, locale: Locale) {
+        if let Some(redo) = history_menu(ui, &self.document.history, locale) {
             self.navigate(redo);
         }
     }
@@ -184,9 +213,10 @@ impl VisualScriptEditor {
         self.reset_interaction();
     }
 
-    fn parameter_ui(&mut self, ui: &mut Ui) {
+    fn parameter_ui(&mut self, ui: &mut Ui, locale: Locale) {
+        let t = |key| tr(locale, key);
         let Some(index) = self.selection else {
-            ui.label("Select a node to edit its parameters");
+            ui.label(t(TextKey::SelectNode));
             return;
         };
         let node = &self.document.state.graph.nodes[index];
@@ -201,20 +231,20 @@ impl VisualScriptEditor {
         }
         let (_, draft) = self.parameters.as_mut().expect("selected parameters");
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{} #{id}", node_name(&original)));
+            ui.strong(format!("{} #{id}", node_name(&original, locale)));
             match draft {
                 NodeKind::Number(value) => {
-                    ui.label("Value");
+                    ui.label(t(TextKey::Value));
                     ui.add(egui::DragValue::new(value).speed(0.1));
                 }
                 NodeKind::GetAxis { negative, positive } => {
-                    ui.label("Negative");
+                    ui.label(t(TextKey::Negative));
                     ui.add(egui::TextEdit::singleline(negative).desired_width(75.0));
-                    ui.label("Positive");
+                    ui.label(t(TextKey::Positive));
                     ui.add(egui::TextEdit::singleline(positive).desired_width(75.0));
                 }
                 NodeKind::IsActionPressed { action } | NodeKind::IsActionJustPressed { action } => {
-                    ui.label("Action");
+                    ui.label(t(TextKey::Action));
                     ui.add(egui::TextEdit::singleline(action).desired_width(130.0));
                 }
                 NodeKind::Compare(value) => {
@@ -234,15 +264,21 @@ impl VisualScriptEditor {
                         });
                 }
                 NodeKind::Log { message } => {
-                    ui.label("Message");
+                    ui.label(t(TextKey::Message));
                     ui.add(egui::TextEdit::singleline(message).desired_width(170.0));
                 }
                 _ => return,
             }
             let changed = *draft != original;
-            if ui.add_enabled(changed, Button::new("Apply")).clicked() {
+            if ui
+                .add_enabled(changed, Button::new(t(TextKey::Apply)))
+                .clicked()
+            {
                 self.document.set_parameters(index, draft.clone());
-            } else if ui.add_enabled(changed, Button::new("Revert")).clicked() {
+            } else if ui
+                .add_enabled(changed, Button::new(t(TextKey::Revert)))
+                .clicked()
+            {
                 *draft = original;
             }
         });
@@ -259,22 +295,19 @@ impl VisualScriptEditor {
         }
         let result = graph
             .validate()
-            .map_err(|error| format!("Validation: {error}"))
-            .and_then(|()| {
-                graph
-                    .compile_rhai()
-                    .map_err(|error| format!("Compilation: {error}"))
-            });
+            .map_err(PreviewError::Validation)
+            .and_then(|()| graph.compile_rhai().map_err(PreviewError::Compilation));
         self.preview = Some((graph.clone(), result));
     }
 
-    fn preview_ui(&mut self, ui: &mut Ui, scene_dir: &Path) {
+    fn preview_ui(&mut self, ui: &mut Ui, scene_dir: &Path, locale: Locale) {
+        let t = |key| tr(locale, key);
         let result = &self.preview.as_ref().expect("preview refreshed").1;
         let mut export = false;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Rhai Preview");
+            ui.strong(t(TextKey::RhaiPreview));
             export = ui
-                .add_enabled(result.is_ok(), Button::new("Export Compiled .rhai"))
+                .add_enabled(result.is_ok(), Button::new(t(TextKey::ExportRhai)))
                 .clicked();
         });
         match result {
@@ -289,7 +322,7 @@ impl VisualScriptEditor {
                 });
             }
             Err(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.colored_label(ui.visuals().error_fg_color, error.message(locale));
             }
         }
         if export {
@@ -307,7 +340,8 @@ impl VisualScriptEditor {
         }
     }
 
-    fn canvas(&mut self, ui: &mut Ui, add: Option<NodeKind>) {
+    fn canvas(&mut self, ui: &mut Ui, add: Option<NodeKind>, locale: Locale) {
+        let t = |key| tr(locale, key);
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size().max(Vec2::ZERO), Sense::click_and_drag());
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
@@ -442,7 +476,7 @@ impl VisualScriptEditor {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Add a node to start your graph",
+                t(TextKey::GraphEmpty),
                 FontId::proportional(14.0),
                 Color32::from_gray(160),
             );
@@ -468,7 +502,9 @@ impl VisualScriptEditor {
                 ui.ctx().request_repaint();
             }
             let selected = self.selection == Some(index);
-            paint_node(&painter, node, bounds, header, selected);
+            let title = format!("{}  #{}", node_name(&node.kind, locale), node.id);
+            paint_node(&painter, &title, bounds, header, selected);
+            header_response.on_hover_text(title);
             for (output, ports, centers) in [
                 (false, node.kind.inputs(), &inputs),
                 (true, node.kind.outputs(), &outputs),
@@ -506,14 +542,23 @@ impl VisualScriptEditor {
                         },
                         Stroke::new(1.7_f32, color),
                     );
-                    paint_port_label(&painter, port, center, output);
+                    paint_port_label(&painter, port, center, output, locale);
                     if hit.secondary_clicked() || hit.clicked() {
                         port_action = Some((reference, ty, output, hit.secondary_clicked()));
                     }
                     hit.on_hover_text(format!(
-                        "{:?} {} · right-click to disconnect this port",
-                        ty,
-                        if output { "output" } else { "input" }
+                        "{} · {} · {}",
+                        t(match ty {
+                            PortType::Flow => TextKey::PortFlow,
+                            PortType::Number => TextKey::NodeNumber,
+                            PortType::Bool => TextKey::PortBool,
+                        }),
+                        t(if output {
+                            TextKey::PortOutput
+                        } else {
+                            TextKey::PortInput
+                        }),
+                        t(TextKey::DisconnectPort)
                     ));
                 }
             }
@@ -552,43 +597,58 @@ impl VisualScriptEditor {
         false
     }
 
-    pub(crate) fn file_dialog(&mut self, ctx: &egui::Context) -> bool {
+    pub(crate) fn file_dialog(&mut self, ctx: &egui::Context, locale: Locale) -> bool {
+        let t = |key| tr(locale, key);
         let Some(mut dialog) = self.dialog.take() else {
             return false;
         };
         let modal = egui::Modal::new(Id::new("visual_script_files")).show(ctx, |ui| {
             let (title, path, action, writes) = match &mut dialog {
-                GraphDialog::New => ("New Visual Script", None, "Discard and Create", false),
+                GraphDialog::New => (
+                    t(TextKey::NewVisualScript),
+                    None,
+                    t(TextKey::DiscardAndCreate),
+                    false,
+                ),
                 GraphDialog::Open(path) => (
-                    "Open Visual Script",
+                    t(TextKey::OpenVisualScript),
                     Some(path),
                     if self.document.dirty() {
-                        "Discard and Open"
+                        t(TextKey::DiscardAndOpen)
                     } else {
-                        "Open"
+                        t(TextKey::Open)
                     },
                     false,
                 ),
-                GraphDialog::Save(path) => ("Save Visual Script", Some(path), "Save", true),
-                GraphDialog::Export(path) => ("Export Compiled .rhai", Some(path), "Export", true),
-                GraphDialog::Quit => ("Quit NOVA Editor?", None, "Discard Graph and Quit", false),
+                GraphDialog::Save(path) => (
+                    t(TextKey::SaveVisualScript),
+                    Some(path),
+                    t(TextKey::Save),
+                    true,
+                ),
+                GraphDialog::Export(path) => {
+                    (t(TextKey::ExportRhai), Some(path), t(TextKey::Export), true)
+                }
+                GraphDialog::Quit => (
+                    t(TextKey::QuitEditor),
+                    None,
+                    t(TextKey::DiscardGraphAndQuit),
+                    false,
+                ),
             };
             ui.heading(title);
             let mut valid = true;
             let mut overwrite = false;
             if let Some(path) = path {
-                ui.label("File path (absolute or relative to the working directory)");
+                ui.label(t(TextKey::FilePath));
                 ui.add(egui::TextEdit::singleline(path).desired_width(360.0));
                 valid = !path.trim().is_empty();
                 overwrite = writes && Path::new(path.trim()).exists();
             }
             if !writes && self.document.dirty() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Unsaved graph changes will be discarded.",
-                );
+                ui.colored_label(ui.visuals().warn_fg_color, t(TextKey::DiscardGraphWarning));
                 if matches!(dialog, GraphDialog::Quit) {
-                    ui.label("Cancel to return to the Visual Script tab and save.");
+                    ui.label(t(TextKey::CancelToSaveGraph));
                 }
             }
             if let Some(error) = &self.feedback {
@@ -598,10 +658,14 @@ impl VisualScriptEditor {
                 let confirm = ui
                     .add_enabled(
                         valid,
-                        Button::new(if overwrite { "Overwrite" } else { action }),
+                        Button::new(if overwrite {
+                            t(TextKey::Overwrite)
+                        } else {
+                            action
+                        }),
                     )
                     .clicked();
-                (confirm, ui.button("Cancel").clicked())
+                (confirm, ui.button(t(TextKey::Cancel)).clicked())
             })
             .inner
         });
@@ -635,13 +699,7 @@ impl VisualScriptEditor {
     }
 }
 
-fn paint_node(
-    painter: &egui::Painter,
-    node: &VisualNode,
-    bounds: Rect,
-    header: Rect,
-    selected: bool,
-) {
+fn paint_node(painter: &egui::Painter, title: &str, bounds: Rect, header: Rect, selected: bool) {
     painter.rect_filled(bounds, 5.0, Color32::from_rgb(36, 44, 57));
     painter.rect_filled(header, 5.0, Color32::from_rgb(49, 63, 83));
     painter.rect_stroke(
@@ -657,16 +715,25 @@ fn paint_node(
         ),
         StrokeKind::Inside,
     );
-    painter.text(
-        header.left_center() + vec2(9.0, 0.0),
-        Align2::LEFT_CENTER,
-        format!("{}  #{}", node_name(&node.kind), node.id),
+    let mut job = egui::text::LayoutJob::simple(
+        title.to_owned(),
         FontId::proportional(13.0),
         Color32::WHITE,
+        header.width() - 18.0,
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(header.width() - 18.0);
+    let galley = painter.layout_job(job);
+    let position = header.left_center() + vec2(9.0, -galley.size().y / 2.0);
+    painter.galley(position, galley, Color32::WHITE);
 }
 
-fn paint_port_label(painter: &egui::Painter, port: &PortSpec, center: Pos2, output: bool) {
+fn paint_port_label(
+    painter: &egui::Painter,
+    port: &PortSpec,
+    center: Pos2,
+    output: bool,
+    locale: Locale,
+) {
     let (offset, align) = if output {
         (-11.0, Align2::RIGHT_CENTER)
     } else {
@@ -675,7 +742,7 @@ fn paint_port_label(painter: &egui::Painter, port: &PortSpec, center: Pos2, outp
     painter.text(
         center + vec2(offset, 0.0),
         align,
-        port.name,
+        port_name(port.name, locale),
         FontId::monospace(11.0),
         port_color(port.ty),
     );
@@ -736,28 +803,46 @@ fn palette() -> [NodeKind; 14] {
     ]
 }
 
-fn node_name(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::OnStart => "OnStart",
-        NodeKind::OnUpdate => "OnUpdate",
-        NodeKind::Number(_) => "Number",
-        NodeKind::GetAxis { .. } => "GetAxis",
-        NodeKind::IsActionPressed { .. } => "IsActionPressed",
-        NodeKind::IsActionJustPressed { .. } => "IsActionJustPressed",
-        NodeKind::Add => "Add",
-        NodeKind::Mul => "Mul",
-        NodeKind::Compare(_) => "Compare",
-        NodeKind::Branch => "Branch",
-        NodeKind::Translate => "Translate",
-        NodeKind::Rotate => "Rotate",
-        NodeKind::SetPosition => "SetPosition",
-        NodeKind::Log { .. } => "Log",
-        NodeKind::PlayAnimation { .. } => "PlayAnimation",
-        NodeKind::StopAnimation => "StopAnimation",
-        NodeKind::PlayAudio => "PlayAudio",
-        NodeKind::StopAudio => "StopAudio",
-        NodeKind::SetAudioVolume => "SetAudioVolume",
-    }
+fn node_name(kind: &NodeKind, locale: Locale) -> &'static str {
+    tr(
+        locale,
+        match kind {
+            NodeKind::OnStart => TextKey::NodeOnStart,
+            NodeKind::OnUpdate => TextKey::NodeOnUpdate,
+            NodeKind::Number(_) => TextKey::NodeNumber,
+            NodeKind::GetAxis { .. } => TextKey::NodeGetAxis,
+            NodeKind::IsActionPressed { .. } => TextKey::NodeIsActionPressed,
+            NodeKind::IsActionJustPressed { .. } => TextKey::NodeIsActionJustPressed,
+            NodeKind::Add => TextKey::NodeAdd,
+            NodeKind::Mul => TextKey::NodeMul,
+            NodeKind::Compare(_) => TextKey::NodeCompare,
+            NodeKind::Branch => TextKey::NodeBranch,
+            NodeKind::Translate => TextKey::NodeTranslate,
+            NodeKind::Rotate => TextKey::NodeRotate,
+            NodeKind::SetPosition => TextKey::NodeSetPosition,
+            NodeKind::Log { .. } => TextKey::NodeLog,
+            NodeKind::PlayAnimation { .. } => TextKey::NodePlayAnimation,
+            NodeKind::StopAnimation => TextKey::NodeStopAnimation,
+            NodeKind::PlayAudio => TextKey::NodePlayAudio,
+            NodeKind::StopAudio => TextKey::NodeStopAudio,
+            NodeKind::SetAudioVolume => TextKey::NodeSetAudioVolume,
+        },
+    )
+}
+
+fn port_name(name: &'static str, locale: Locale) -> &'static str {
+    let key = match name {
+        "out" => TextKey::PortOutputShort,
+        "in" => TextKey::PortInputShort,
+        "condition" => TextKey::PortCondition,
+        "radians" => TextKey::PortRadians,
+        "volume" => TextKey::PortVolume,
+        "true" => TextKey::PortTrue,
+        "false" => TextKey::PortFalse,
+        "value" => TextKey::PortValue,
+        _ => return name,
+    };
+    tr(locale, key)
 }
 
 fn comparison_label(comparison: Comparison) -> &'static str {
@@ -774,6 +859,54 @@ fn comparison_label(comparison: Comparison) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_renders_translated_empty_state_and_node_labels() {
+        let mut editor = VisualScriptEditor::default();
+        let ctx = egui::Context::default();
+        let render = |editor: &mut VisualScriptEditor, locale| {
+            ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    editor.canvas(ui, None, locale);
+                });
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        assert!(
+            render(&mut editor, Locale::Es).contains(&tr(Locale::Es, TextKey::GraphEmpty).into())
+        );
+        let id = editor
+            .document
+            .add(NodeKind::OnStart, [24.0, 24.0])
+            .unwrap();
+        let labels = render(&mut editor, Locale::Es);
+        assert!(labels.contains(&format!("Al iniciar  #{id}")));
+        assert!(labels.contains(&"salida".into()));
+        assert!(render(&mut editor, Locale::En).contains(&"out".into()));
+        assert_eq!(
+            editor.document.state.graph.nodes[0].kind.outputs()[0].name,
+            "out"
+        );
+    }
+
+    #[test]
+    fn cached_preview_errors_use_the_current_locale() {
+        let error = PreviewError::Validation(GraphError::Cycle);
+        assert_eq!(
+            error.message(Locale::Fr),
+            format!("Validation: {}", GraphError::Cycle)
+        );
+        assert_eq!(
+            error.message(Locale::De),
+            format!("Validierung: {}", GraphError::Cycle)
+        );
+    }
 
     #[test]
     fn dragging_a_node_requests_dock_focus_without_a_click() {
@@ -805,7 +938,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         start = ui.next_widget_position() + vec2(50.0, 35.0);
-                        editor.canvas(ui, None);
+                        editor.canvas(ui, None, Locale::En);
                     });
                 },
             );

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Button, Ui};
 use nova_assets::{AssetKind, AssetRegistry};
+use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::document::Document;
 
@@ -40,14 +41,16 @@ impl AssetBrowser {
         ui: &mut Ui,
         doc: &mut Document,
         has_inspector_edits: bool,
+        locale: Locale,
     ) -> Result<bool, String> {
+        let t = |key| tr(locale, key);
         let root = doc.asset_root();
         ui.label(root.display().to_string());
         let (import, refresh) = ui
             .horizontal(|ui| {
                 (
-                    ui.button("Import Assets").clicked(),
-                    ui.button("Refresh").clicked(),
+                    ui.button(t(TextKey::ImportAssets)).clicked(),
+                    ui.button(t(TextKey::Refresh)).clicked(),
                 )
             })
             .inner;
@@ -58,7 +61,7 @@ impl AssetBrowser {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         } else if self.registry.is_empty() {
-            ui.weak("No imported PNG or audio assets.");
+            ui.weak(t(TextKey::NoAssets));
         }
         let has_sprite = doc.selected().is_some_and(|entity| entity.sprite.is_some());
         let has_audio = doc
@@ -72,19 +75,15 @@ impl AssetBrowser {
             let (has_component, label, missing) = match record.kind {
                 AssetKind::Texture2d => (
                     has_sprite,
-                    "Assign to Sprite",
-                    "Select an entity with a Sprite.",
+                    t(TextKey::AssignSprite),
+                    t(TextKey::SelectSprite),
                 ),
-                AssetKind::Audio => (
-                    has_audio,
-                    "Assign to AudioSource",
-                    "Select an entity with an AudioSource.",
-                ),
+                AssetKind::Audio => (has_audio, t(TextKey::AssignAudio), t(TextKey::SelectAudio)),
             };
             if ui
                 .add_enabled(has_component && !has_inspector_edits, Button::new(label))
                 .on_disabled_hover_text(if has_component {
-                    "Apply or revert the Inspector edits first."
+                    t(TextKey::FinishInspectorEdits)
                 } else {
                     missing
                 })

@@ -1,10 +1,10 @@
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use egui_dock::{DockState, NodeIndex, Surface, TabDestination};
+pub(crate) use nova_editor::i18n::config_dir;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -155,18 +155,6 @@ pub(crate) fn save_on_exit(mut exit: MessageReader<AppExit>, layout: Res<EditorL
 
 fn layout_path() -> Option<PathBuf> {
     Some(config_dir()?.join("layout.ron"))
-}
-
-pub(crate) fn config_dir() -> Option<PathBuf> {
-    let directory = if cfg!(windows) {
-        env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(directory.join("nova-editor"))
 }
 
 fn default_dock() -> DockState<Panel> {

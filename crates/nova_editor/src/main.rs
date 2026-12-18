@@ -24,6 +24,7 @@ use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
 use nova_core::Scene;
 use nova_editor::command::CommandStack;
+use nova_editor::i18n::{tr, EditorPreferences, Locale, TextKey};
 
 use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
@@ -60,6 +61,7 @@ fn main() -> AppExit {
                 }),
         )
         .insert_resource(EditorLayout::load())
+        .insert_resource(EditorPreferences::load())
         .add_plugins(EguiPlugin::default())
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn(Camera2d);
@@ -76,7 +78,7 @@ fn main() -> AppExit {
 fn editor_ui(
     mut contexts: EguiContexts,
     (mut document, mut projects): (ResMut<Document>, ResMut<ProjectManager>),
-    mut layout: ResMut<EditorLayout>,
+    (mut layout, mut preferences): (ResMut<EditorLayout>, ResMut<EditorPreferences>),
     logs: Res<LogBuffer>,
     mut editor: Local<Editor>,
     mut close: MessageReader<WindowCloseRequested>,
@@ -84,7 +86,7 @@ fn editor_ui(
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.poll_playback(ctx);
-    editor.poll_export(ctx);
+    editor.poll_export(ctx, preferences.locale());
     if close.read().last().is_some() {
         projects.close();
         if editor.request_quit(&document) && editor.visual_script.confirm_quit() {
@@ -93,64 +95,78 @@ fn editor_ui(
         }
     }
 
+    let locale = preferences.locale();
+    let t = |key| tr(locale, key);
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
+            ui.menu_button(t(TextKey::MenuFile), |ui| {
                 for (label, section) in [
-                    ("Project Manager…", ProjectSection::Overview),
-                    ("New Project…", ProjectSection::New),
-                    ("Open Project…", ProjectSection::Open),
+                    (TextKey::MenuProjectManager, ProjectSection::Overview),
+                    (TextKey::MenuNewProject, ProjectSection::New),
+                    (TextKey::MenuOpenProject, ProjectSection::Open),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(t(label)).clicked() {
                         projects.show(section);
                         ui.close();
                     }
                 }
                 ui.separator();
-                editor.file_menu(ui, &mut document);
+                editor.file_menu(ui, &mut document, locale);
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button(t(TextKey::Quit)).clicked() {
                     if editor.request_quit(&document) && editor.visual_script.confirm_quit() {
                         exit.write(AppExit::Success);
                     }
                     ui.close();
                 }
             });
-            ui.menu_button("Edit", |ui| {
+            ui.menu_button(t(TextKey::MenuEdit), |ui| {
                 if layout.visual_script_focused() {
-                    editor.visual_script.edit_menu(ui);
-                } else if let Some(redo) = history_menu(ui, &document.history) {
+                    editor.visual_script.edit_menu(ui, locale);
+                } else if let Some(redo) = history_menu(ui, &document.history, locale) {
                     document.navigate(redo);
                 }
             });
-            ui.menu_button("View", |ui| {
-                if ui.button("Visual Script").clicked() {
+            ui.menu_button(t(TextKey::MenuView), |ui| {
+                if ui.button(t(TextKey::VisualScript)).clicked() {
                     layout.show_visual_script();
                     ui.close();
                 }
-                if ui.button("Reset Layout").clicked() {
+                if ui.button(t(TextKey::ResetLayout)).clicked() {
                     layout.reset();
                     ui.close();
                 }
+                ui.menu_button(t(TextKey::MenuLanguage), |ui| {
+                    for choice in Locale::ALL {
+                        if ui
+                            .selectable_label(locale == choice, choice.native_name())
+                            .clicked()
+                        {
+                            preferences.set_locale(choice);
+                            ctx.request_repaint();
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.separator();
             ui.strong("NOVA Editor");
             let dirty = if document.dirty() { " *" } else { "" };
-            let path = document
-                .path
-                .as_deref()
-                .map_or_else(|| "Unsaved scene".into(), |path| path.display().to_string());
+            let path = document.path.as_deref().map_or_else(
+                || preferences.t(TextKey::UnsavedScene).into(),
+                |path| path.display().to_string(),
+            );
             ui.label(format!("{}{}", document.scene().name, dirty))
                 .on_hover_text(path);
             projects.sync_document(&document);
-            projects.status(ui);
+            projects.status(ui, preferences.locale());
         });
     });
 
     if let Some(error) = editor.error.clone() {
         egui::TopBottomPanel::bottom("scene_error").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("Dismiss").clicked() {
+                if ui.small_button(preferences.t(TextKey::Dismiss)).clicked() {
                     editor.error = None;
                 }
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -168,18 +184,19 @@ fn editor_ui(
                 editor: &mut editor,
                 document: &mut document,
                 logs: &logs,
+                locale: preferences.locale(),
             },
         );
 
     if editor.visual_script.take_drag_focus_request() {
         layout.focus_visual_script();
     }
-    editor.file_dialog(ctx, &mut document, &mut exit);
+    editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
-        if let Some(replacement) = projects.modal(ctx, document.dirty()) {
+        if let Some(replacement) = projects.modal(ctx, document.dirty(), preferences.locale()) {
             editor.replace(&mut document, replacement);
         }
-        if !projects.is_open() && editor.visual_script.file_dialog(ctx) {
+        if !projects.is_open() && editor.visual_script.file_dialog(ctx, preferences.locale()) {
             exit.write(AppExit::Success);
         }
     }
@@ -219,13 +236,15 @@ fn handle_shortcuts<T>(ctx: &egui::Context, history: &mut CommandStack<T>, targe
     }
 }
 
-fn history_menu<T>(ui: &mut egui::Ui, history: &CommandStack<T>) -> Option<bool> {
-    let undo = Button::new("Undo").shortcut_text(ui.ctx().format_shortcut(&UNDO));
+fn history_menu<T>(ui: &mut egui::Ui, history: &CommandStack<T>, locale: Locale) -> Option<bool> {
+    let undo =
+        Button::new(tr(locale, TextKey::Undo)).shortcut_text(ui.ctx().format_shortcut(&UNDO));
     if ui.add_enabled(history.can_undo(), undo).clicked() {
         ui.close();
         return Some(false);
     }
-    let redo = Button::new("Redo").shortcut_text(ui.ctx().format_shortcut(&REDO));
+    let redo =
+        Button::new(tr(locale, TextKey::Redo)).shortcut_text(ui.ctx().format_shortcut(&REDO));
     if ui.add_enabled(history.can_redo(), redo).clicked() {
         ui.close();
         return Some(true);
@@ -237,40 +256,49 @@ struct Panels<'a> {
     editor: &'a mut Editor,
     document: &'a mut Document,
     logs: &'a LogBuffer,
+    locale: Locale,
 }
 
 impl TabViewer for Panels<'_> {
     type Tab = Panel;
 
     fn title(&mut self, tab: &mut Panel) -> egui::WidgetText {
-        match tab {
-            Panel::Hierarchy => "Hierarchy",
-            Panel::Inspector => "Inspector",
-            Panel::Viewport => "Scene Viewport",
-            Panel::Console => "Console",
-            Panel::AssetBrowser => "Asset Browser",
-            Panel::VisualScript => "Visual Script",
-        }
+        tr(
+            self.locale,
+            match tab {
+                Panel::Hierarchy => TextKey::Hierarchy,
+                Panel::Inspector => TextKey::Inspector,
+                Panel::Viewport => TextKey::Viewport,
+                Panel::Console => TextKey::Console,
+                Panel::AssetBrowser => TextKey::AssetBrowser,
+                Panel::VisualScript => TextKey::VisualScript,
+            },
+        )
         .into()
+    }
+
+    fn id(&mut self, tab: &mut Panel) -> egui::Id {
+        egui::Id::new(("editor_panel", std::mem::discriminant(tab)))
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Panel) {
         let result = match tab {
-            Panel::Hierarchy => self.editor.hierarchy.show(ui, self.document),
-            Panel::Inspector => self.editor.inspector.show(ui, self.document),
+            Panel::Hierarchy => self.editor.hierarchy.show(ui, self.document, self.locale),
+            Panel::Inspector => self.editor.inspector.show(ui, self.document, self.locale),
             Panel::Viewport => {
-                self.editor.viewport(ui, self.document, self.logs);
+                self.editor
+                    .viewport(ui, self.document, self.logs, self.locale);
                 Ok(())
             }
             Panel::Console => {
-                self.editor.console.show(ui, self.logs);
+                self.editor.console.show(ui, self.logs, self.locale);
                 Ok(())
             }
             Panel::AssetBrowser => {
                 let pending_edits = self.editor.inspector.has_pending_edits(self.document);
                 self.editor
                     .assets
-                    .show(ui, self.document, pending_edits)
+                    .show(ui, self.document, pending_edits, self.locale)
                     .map(|refreshed| {
                         if refreshed {
                             self.editor.viewport.clear_assets();
@@ -280,7 +308,7 @@ impl TabViewer for Panels<'_> {
             Panel::VisualScript => {
                 self.editor
                     .visual_script
-                    .show(ui, &self.document.scene_dir());
+                    .show(ui, &self.document.scene_dir(), self.locale);
                 Ok(())
             }
         };
@@ -313,7 +341,7 @@ struct Editor {
     viewport: Viewport,
     visual_script: VisualScriptEditor,
     playback: Option<Playback>,
-    export: Option<(&'static str, Receiver<ExportResult>)>,
+    export: Option<(TextKey, Receiver<ExportResult>)>,
     dialog: Option<FileDialog>,
     error: Option<String>,
 }
@@ -347,8 +375,9 @@ impl Editor {
         self.error = None;
     }
 
-    fn file_menu(&mut self, ui: &mut egui::Ui, document: &mut Document) {
-        if ui.button("New").clicked() {
+    fn file_menu(&mut self, ui: &mut egui::Ui, document: &mut Document, locale: Locale) {
+        let t = |key| tr(locale, key);
+        if ui.button(t(TextKey::New)).clicked() {
             if document.dirty() {
                 self.dialog = Some(FileDialog::New);
             } else {
@@ -356,11 +385,11 @@ impl Editor {
             }
             ui.close();
         }
-        if ui.button("Open…").clicked() {
+        if ui.button(t(TextKey::OpenDialog)).clicked() {
             self.dialog = Some(FileDialog::Open(String::new()));
             ui.close();
         }
-        if ui.button("Save").clicked() {
+        if ui.button(t(TextKey::Save)).clicked() {
             if let Some(path) = document.path.clone() {
                 self.save(document, &path);
             } else {
@@ -371,7 +400,7 @@ impl Editor {
             }
             ui.close();
         }
-        if ui.button("Save As…").clicked() {
+        if ui.button(t(TextKey::SaveAs)).clicked() {
             let path = document
                 .path
                 .as_deref()
@@ -389,8 +418,8 @@ impl Editor {
             (Target::Wasm, "wasm-bundle"),
         ] {
             if ui
-                .add_enabled(self.export.is_none(), Button::new(target.label()))
-                .on_disabled_hover_text("Another export is running.")
+                .add_enabled(self.export.is_none(), Button::new(t(target.label_key())))
+                .on_disabled_hover_text(t(TextKey::ExportBusy))
                 .clicked()
             {
                 let root = document
@@ -464,7 +493,9 @@ impl Editor {
         ctx: &egui::Context,
         document: &mut Document,
         exit: &mut MessageWriter<AppExit>,
+        locale: Locale,
     ) {
+        let t = |key| tr(locale, key);
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -473,28 +504,29 @@ impl Editor {
             mut target,
         } = dialog
         {
-            let label = target.label();
+            let label_key = target.label_key();
+            let label = t(label_key);
             let mut submit = false;
             let mut cancel = false;
             let response = egui::Modal::new(egui::Id::new("export")).show(ctx, |ui| {
                 ui.heading(label);
                 let config_ready = if let Target::Android(config) = &mut target {
-                    ui.label("Android config (.ron)");
+                    ui.label(t(TextKey::AndroidConfig));
                     ui.text_edit_singleline(config);
                     !config.trim().is_empty()
                 } else {
                     true
                 };
-                ui.label("New output directory");
+                ui.label(t(TextKey::OutputDirectory));
                 ui.text_edit_singleline(&mut output);
                 ui.horizontal(|ui| {
                     submit = ui
                         .add_enabled(
                             !output.trim().is_empty() && config_ready,
-                            Button::new("Export"),
+                            Button::new(t(TextKey::Export)),
                         )
                         .clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(t(TextKey::Cancel)).clicked();
                 });
             });
             if submit {
@@ -508,7 +540,7 @@ impl Editor {
                 ) {
                     Ok(worker) => {
                         info!("{label}: starting export to {}", output.display());
-                        self.export = Some((label, worker));
+                        self.export = Some((label_key, worker));
                     }
                     Err(error) => self.report(format!("{label}: {error}")),
                 }
@@ -519,17 +551,17 @@ impl Editor {
         }
         if matches!(dialog, FileDialog::Quit) {
             let modal = egui::Modal::new(egui::Id::new("scene_quit")).show(ctx, |ui| {
-                ui.heading("Quit NOVA Editor?");
-                ui.label("Save changes to the current scene before quitting?");
+                ui.heading(t(TextKey::QuitEditor));
+                ui.label(t(TextKey::SaveBeforeQuit));
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button(t(TextKey::Save)).clicked() {
                         Some(QuitDecision::Save)
-                    } else if ui.button("Discard").clicked() {
+                    } else if ui.button(t(TextKey::Discard)).clicked() {
                         Some(QuitDecision::Discard)
-                    } else if ui.button("Cancel").clicked() {
+                    } else if ui.button(t(TextKey::Cancel)).clicked() {
                         Some(QuitDecision::Cancel)
                     } else {
                         None
@@ -551,17 +583,17 @@ impl Editor {
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("scene_file_dialog")).show(ctx, |ui| {
             let (title, path, saving) = match &mut dialog {
-                FileDialog::New => ("New Scene", None, false),
-                FileDialog::Open(path) => ("Open Scene", Some(path), false),
-                FileDialog::Save { path, .. } => ("Save Scene", Some(path), true),
+                FileDialog::New => (TextKey::NewScene, None, false),
+                FileDialog::Open(path) => (TextKey::OpenScene, Some(path), false),
+                FileDialog::Save { path, .. } => (TextKey::SaveScene, Some(path), true),
                 FileDialog::Quit | FileDialog::Export { .. } => unreachable!(),
             };
-            ui.heading(title);
+            ui.heading(t(title));
             let mut valid = true;
             let mut overwrite = false;
             let has_path = path.is_some();
             if let Some(path) = path {
-                ui.label("Path to a .ron scene (absolute or relative to the working directory)");
+                ui.label(t(TextKey::ScenePath));
                 ui.text_edit_singleline(path);
                 valid = Path::new(path.trim())
                     .extension()
@@ -569,21 +601,18 @@ impl Editor {
                 overwrite = saving && Path::new(path.trim()).exists();
             }
             if dirty && !saving {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Unsaved scene changes will be discarded.",
-                );
+                ui.colored_label(ui.visuals().warn_fg_color, t(TextKey::DiscardSceneWarning));
             }
             ui.horizontal(|ui| {
                 let label = match (saving, overwrite, has_path, dirty) {
-                    (true, true, _, _) => "Overwrite",
-                    (true, false, _, _) => "Save",
-                    (false, _, true, true) => "Discard and Open",
-                    (false, _, true, false) => "Open",
-                    _ => "Discard and Create",
+                    (true, true, _, _) => TextKey::Overwrite,
+                    (true, false, _, _) => TextKey::Save,
+                    (false, _, true, true) => TextKey::DiscardAndOpen,
+                    (false, _, true, false) => TextKey::Open,
+                    _ => TextKey::DiscardAndCreate,
                 };
-                submit = ui.add_enabled(valid, Button::new(label)).clicked();
-                cancel = ui.button("Cancel").clicked();
+                submit = ui.add_enabled(valid, Button::new(t(label))).clicked();
+                cancel = ui.button(t(TextKey::Cancel)).clicked();
             });
         });
         if cancel || response.should_close() {
@@ -622,16 +651,23 @@ impl Editor {
         self.dialog = Some(dialog);
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, document: &mut Document, logs: &LogBuffer) {
+    fn viewport(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        logs: &LogBuffer,
+        locale: Locale,
+    ) {
+        let t = |key| tr(locale, key);
         ui.horizontal_wrapped(|ui| {
             if self.playback.is_some() {
-                if ui.button("Stop").clicked() {
+                if ui.button(t(TextKey::Stop)).clicked() {
                     self.playback = None;
                     info!("Stopped scene playback");
                 }
             } else if ui
-                .add_enabled(self.export.is_none(), Button::new("▶ Play"))
-                .on_disabled_hover_text("Wait for the export to finish.")
+                .add_enabled(self.export.is_none(), Button::new(t(TextKey::Play)))
+                .on_disabled_hover_text(t(TextKey::WaitForExport))
                 .clicked()
             {
                 match Playback::launch(document, logs, ui.ctx()) {
@@ -643,11 +679,7 @@ impl Editor {
                     Err(error) => self.report(error),
                 }
             }
-            if ui.button("Reset View").clicked() {
-                self.viewport.reset_view();
-            }
-            ui.checkbox(&mut self.viewport.snap_to_grid, "Snap to grid");
-            ui.weak("Click to select · Drag selection to move · Middle/right drag to pan · Scroll to zoom");
+            self.viewport.view_controls(ui, locale);
         });
         let pending_edits = self.inspector.has_pending_edits(document);
         if let Err(error) = self.viewport.show(ui, document, pending_edits) {
@@ -678,10 +710,11 @@ impl Editor {
         }
     }
 
-    fn poll_export(&mut self, ctx: &egui::Context) {
-        let Some((label, worker)) = &self.export else {
+    fn poll_export(&mut self, ctx: &egui::Context, locale: Locale) {
+        let Some((label_key, worker)) = &self.export else {
             return;
         };
+        let label = tr(locale, *label_key);
         match worker.try_recv() {
             Err(TryRecvError::Empty) => {
                 ctx.request_repaint_after(Duration::from_millis(200));
@@ -689,9 +722,10 @@ impl Editor {
             }
             Ok(Ok(message)) => info!("{message}"),
             Ok(Err(error)) => self.report(format!("{label}: {error}")),
-            Err(TryRecvError::Disconnected) => {
-                self.report(format!("{label}: worker ended unexpectedly."))
-            }
+            Err(TryRecvError::Disconnected) => self.report(format!(
+                "{label}: {}",
+                tr(locale, TextKey::ExportWorkerEnded)
+            )),
         }
         self.export = None;
     }
