@@ -1,5 +1,53 @@
 # NOVA test report
 
+## Dynamic Workflow milestone integration
+
+Tested `main` at `f30f995`, with PRs #29–#35 merged, on Ubuntu 22.04.5
+LTS (x86-64) using Rust 1.100.0. The local results below do not imply a
+Windows pass; consult hosted CI for Linux and Windows job results.
+
+| Check | Local result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 226 passed, 0 failed, 0 ignored. |
+| `cargo check -p nova_runtime --target wasm32-unknown-unknown --locked` | Exit 0; compile check only. |
+| `cargo tree -p nova_runtime` | No `nova_editor`, `nova_export`, `bevy_egui`, `eframe`, or `egui*` crates. |
+| `cargo tree --locked -p nova_runtime --target all --all-features --prefix none --format '{p}'` | Also no matches for those crate names across targets and features. The CI guard checks the editor and egui names. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Exit 0 with the CI dependencies installed: the runtime exited without a display, and the editor opened and closed under Xvfb using Mesa llvmpipe. |
+
+| Crate | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| `nova_assets` | 18 | 0 | 0 |
+| `nova_core` | 31 | 0 | 0 |
+| `nova_editor` | 79 | 0 | 0 |
+| `nova_export` | 23 | 0 | 0 |
+| `nova_runtime` | 42 | 0 | 0 |
+| `nova_scripting` | 33 | 0 | 0 |
+| **Total** | **226** | **0** | **0** |
+
+The workspace suite covers manifest discovery and CLI precedence, legacy
+projects, Project Manager creation and opening, recent projects and
+unsaved-change protection, sibling executable lookup, Rhai and visual graph
+playback state, and translations and locale persistence. Export tests
+check custom asset roots and input maps in all three generated targets and
+replay a custom binding in a relocated Desktop bundle.
+
+The first local editor smoke attempt failed because the runner lacked
+`mesa-vulkan-drivers`, a dependency already installed by Linux CI. Installing
+it resolved the failure without changing code. No integration regression was
+found by the suite.
+
+**Not verified by this run:** Android APK assembly or device/emulator
+startup, browser execution of the current WebAssembly bundle (including
+Star Collector), audible playback, real-display or hardware GPU rendering,
+and manual visual review of the editor or its translations. The Xvfb smoke
+test checks the editor window lifecycle, not the layout or interactions.
+
+The sections below are historical; their counts and feature notes describe
+the versions tested there, not the current workspace.
+
 ## Workspace audit after PRs #1–#25
 
 The baseline is `main` at `c52295e`; its first-parent history contains
@@ -230,9 +278,11 @@ require no JDK, Gradle, Android SDK, or NDK. They do not build or run an APK.
   JS/Wasm and fetched and rendered the imported Orbital Relay PNG on the
   800×540 canvas. This check did not exercise keyboard input, scripting,
   animation, or audio.
-- The web runtime requires HTTP and WebGL2 and uses the default keyboard map.
-  Native CLI options and filesystem watching are unavailable. Audio autoplay
-  is subject to browser policy; audible playback is not verified.
+- The web runtime requires HTTP and WebGL2. This earlier browser check
+  used the default keyboard map; current exports also preserve a project's
+  custom input map. Native CLI options and filesystem watching are
+  unavailable. Audio autoplay is subject to browser policy; audible
+  playback is not verified.
 
 ## Input action coverage
 
