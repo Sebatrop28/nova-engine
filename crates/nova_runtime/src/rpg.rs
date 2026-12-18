@@ -170,11 +170,14 @@ impl SaveSlot {
         PathBuf::from("saves").join(format!("slot_{}.ron", self.0))
     }
 
-    /// Writes under a trusted game root, rejecting symlinks in the generated path.
+    /// Atomically replaces a slot under a trusted game root, rejecting symlinks in its path.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(self, game_root: &std::path::Path, state: &RpgState) -> std::io::Result<()> {
         let source = state.to_ron().map_err(std::io::Error::other)?;
-        std::fs::write(self.checked_path(game_root, true)?, source)
+        let path = self.checked_path(game_root, true)?;
+        replace_save(&path, |file| {
+            std::io::Write::write_all(file, source.as_bytes())
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -212,5 +215,60 @@ impl SaveSlot {
                 "invalid save file",
             )),
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_save(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::{
+        fs, io,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let (temporary, mut file) = loop {
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_extension(format!("{}.{}.tmp", std::process::id(), sequence));
+        match fs::File::create_new(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::{fs, io, io::Write};
+
+    #[test]
+    fn failed_write_preserves_existing_slot_and_removes_temporary_file() {
+        let root = std::env::temp_dir().join(format!("nova-save-failure-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let slot = SaveSlot(0);
+        let state = RpgState::default();
+        slot.save(&root, &state).unwrap();
+        let path = root.join(slot.relative_path());
+        let error = replace_save(&path, |file| {
+            file.write_all(b"partial RON")?;
+            Err(io::Error::other("simulated write failure"))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "simulated write failure");
+        assert_eq!(slot.load(&root).unwrap(), state);
+        assert_eq!(fs::read_dir(root.join("saves")).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 }
