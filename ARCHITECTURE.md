@@ -4,7 +4,8 @@ NOVA uses a Rust 2021 Cargo workspace. Arrows point from a crate to its
 direct dependencies.
 
 ```text
-nova_editor    -> nova_core, Bevy, bevy_egui, egui
+nova_editor    -> nova_core, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
+                  tempfile, tracing, tracing-subscriber
 nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
 nova_core      -> nova_assets, Serde, RON
 nova_assets    -> Serde, RON
@@ -13,9 +14,13 @@ nova_scripting -> Rhai
 
 ## Boundaries
 
-- **Editor:** owns desktop authoring UI and its in-memory editing state.
-  It uses a shared `Project` and displays placeholder panels, not a game
-  viewport. Neither binary imports the other.
+- **Editor:** owns desktop authoring UI, workspace layout, and in-memory
+  command history. The hierarchy, inspector, and viewport remain placeholders
+  with no scene-model integration. The Console subscribes to Bevy's logging
+  pipeline; it does not replace the terminal logger. Editor commands implement
+  `nova_editor::command::Command<T>`; the stack operates on an explicit target
+  and has no dependency on the dock or the runtime. Neither binary imports the
+  other.
 - **Runtime:** owns game execution and eventual platform entry points.
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
@@ -39,6 +44,13 @@ The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
 Wayland support are deliberately not enabled. CI builds and tests the workspace
 on Linux and Windows, with an editor window smoke test on Linux.
+
+Dock layout is a user preference, not project data. The editor reads a
+versioned RON layout at startup and writes it on normal exit. On Linux the
+file is `$XDG_CONFIG_HOME/nova-editor/layout.ron`, or
+`~/.config/nova-editor/layout.ron` if no absolute XDG config path is set.
+Missing or unreadable layouts fall back to defaults; **View → Reset Layout**
+restores the defaults without changing project data.
 
 ## Script host contract
 

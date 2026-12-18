@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 63 passed, 0 failed: 18 assets, 18 core, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, optional `Script` component round-trip and path validation, and runtime `on_start`/`on_update(dt)` execution and non-panicking error reporting. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the scripting and physics sections below for their coverage. |
+| `cargo test --workspace --locked` | 75 passed, 0 failed: 18 assets, 18 core, 12 editor, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, editor docking/console/undo tests, optional `Script` component round-trip and path validation, and runtime `on_start`/`on_update(dt)` execution and non-panicking error reporting. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the scripting and physics sections below for their coverage. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/scripted.ron` | Exit 0 after loading `assets/scenes/scripted.ron`, running `scripted.rhai` `on_start` and `on_update`, and updating without a display. |
@@ -86,6 +86,28 @@ viewport; File → Quit closed the window and exited with code 0.
 Desktop launches and textured sprite rendering outside Linux are not covered.
 The editor does not yet implement asset import, scene editing, gameplay, or
 exports.
+
+## Docking, Console, and command history
+
+Initial editor verification before integrating the scene and asset changes,
+on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64, Rust 1.100.0.
+
+| Local check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 14 passed, 0 failed. New coverage: command order, branching, limits and empty history; all three keyboard shortcuts; log capture, filters, eviction and clearing; dock layout round-trip and invalid input. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 without a display. |
+| `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+On Linux/X11 with Mesa llvmpipe, verified the four default dock panels, actual
+engine logs, the Warnings and errors filter, and Clear. Resized the Hierarchy
+and redocked Inspector beside Scene Viewport, closed the window, then relaunched
+to verify that both changes were restored. View → Reset Layout restored
+the default arrangement. The Edit menu showed Undo and Redo disabled with
+empty history; key dispatch with populated history was verified in tests.
+Screenshots were captured for the default, filtered, and restored layouts.
 
 ## 2D physics
 

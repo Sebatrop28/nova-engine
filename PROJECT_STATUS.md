@@ -4,8 +4,14 @@
 
 - Cargo workspace with distinct editor and runtime binaries and a shared
   project model.
-- The Linux editor provides a native window, a File → Quit action, and
-  placeholder hierarchy, inspector, console, and viewport panels.
+- The Linux editor provides a native window with File → Quit and dockable,
+  resizable Hierarchy, Inspector, Scene Viewport, and Console tabs. Layout is
+  restored on startup and can be reset from View → Reset Layout. Hierarchy,
+  Inspector, and Scene Viewport still use placeholders.
+- The Console shows Bevy application and engine logs, with a level filter and
+  a Clear button. The command history supports Ctrl+Z and Ctrl+Y or
+  Ctrl+Shift+Z; Undo and Redo are disabled until an editor action adds a
+  command.
 
 ## Scene foundation (P1 and P4)
 
