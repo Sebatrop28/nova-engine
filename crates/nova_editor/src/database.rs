@@ -460,6 +460,7 @@ pub(crate) struct DatabaseEditor {
     selected: Option<usize>,
     filter: String,
     loaded_root: Option<PathBuf>,
+    load_error: Option<String>,
 }
 
 impl Default for DatabaseEditor {
@@ -472,6 +473,7 @@ impl Default for DatabaseEditor {
             selected: Some(0),
             filter: String::new(),
             loaded_root: None,
+            load_error: None,
         }
     }
 }
@@ -488,13 +490,20 @@ impl DatabaseEditor {
         self.loaded_root = Some(root.to_path_buf());
         let path = root.join(DATABASE_FILENAME);
         if path.exists() {
-            if let Ok(loaded) = RpgDatabase::load(&path) {
-                self.saved = loaded.clone();
-                self.db = loaded;
-                self.clamp_selection();
-                return;
+            match RpgDatabase::load(&path) {
+                Ok(loaded) => {
+                    self.load_error = None;
+                    self.saved = loaded.clone();
+                    self.db = loaded;
+                    self.clamp_selection();
+                }
+                Err(error) => {
+                    self.load_error = Some(format!("Could not load {}: {error}", path.display()));
+                }
             }
+            return;
         }
+        self.load_error = None;
         let starter = RpgDatabase::starter();
         self.saved = starter.clone();
         self.db = starter;
@@ -502,6 +511,9 @@ impl DatabaseEditor {
     }
 
     pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, String> {
+        if let Some(err) = &self.load_error {
+            return Err(err.clone());
+        }
         let path = root.join(DATABASE_FILENAME);
         self.db
             .save(&path)
@@ -514,10 +526,12 @@ impl DatabaseEditor {
     fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
         let path = root.join(DATABASE_FILENAME);
         if !path.exists() {
+            self.load_error = None;
             return Ok(());
         }
         let loaded = RpgDatabase::load(&path)
             .map_err(|error| format!("Could not load {}: {error}", path.display()))?;
+        self.load_error = None;
         self.saved = loaded.clone();
         self.db = loaded;
         self.clamp_selection();
@@ -597,6 +611,11 @@ impl DatabaseEditor {
             }
         });
         ui.separator();
+
+        if let Some(load_error) = &self.load_error {
+            ui.colored_label(ui.visuals().error_fg_color, load_error);
+            ui.separator();
+        }
 
         if self.section == DatabaseSection::SwitchesAndVariables {
             self.show_switches_and_variables(ui, locale);
@@ -1300,5 +1319,18 @@ mod tests {
 
         db.remove_dialogue(second_dialogue_idx);
         assert_eq!(db.dialogues[0].choices[0].next_dialogue, None);
+    }
+
+    #[test]
+    fn corrupt_database_ron_is_not_overwritten_by_starter_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE_FILENAME);
+        fs::write(&path, "not valid ron {{{").unwrap();
+
+        let mut editor = DatabaseEditor::default();
+        editor.sync_project_root(dir.path());
+        assert!(editor.load_error.is_some());
+        assert!(editor.save_in_root(dir.path()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not valid ron {{{");
     }
 }

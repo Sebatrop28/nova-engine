@@ -473,6 +473,7 @@ pub(crate) struct TilemapEditor {
     last_stroke_cell: Option<(u32, u32)>,
     rect_anchor: Option<(u32, u32)>,
     loaded_root: Option<PathBuf>,
+    load_error: Option<String>,
     width_input: u32,
     height_input: u32,
 }
@@ -496,6 +497,7 @@ impl Default for TilemapEditor {
             last_stroke_cell: None,
             rect_anchor: None,
             loaded_root: None,
+            load_error: None,
         }
     }
 }
@@ -556,15 +558,22 @@ impl TilemapEditor {
         self.loaded_root = Some(root.to_path_buf());
         let path = root.join("tilemap.ron");
         if path.exists() {
-            if let Ok(loaded) = TilemapDraft::load(&path) {
-                self.width_input = loaded.width;
-                self.height_input = loaded.height;
-                self.saved = loaded.clone();
-                self.draft = loaded;
-                self.history = CommandStack::new(HISTORY_LIMIT);
-                return;
+            match TilemapDraft::load(&path) {
+                Ok(loaded) => {
+                    self.load_error = None;
+                    self.width_input = loaded.width;
+                    self.height_input = loaded.height;
+                    self.saved = loaded.clone();
+                    self.draft = loaded;
+                    self.history = CommandStack::new(HISTORY_LIMIT);
+                }
+                Err(error) => {
+                    self.load_error = Some(format!("Could not load {}: {error}", path.display()));
+                }
             }
+            return;
         }
+        self.load_error = None;
         let default = TilemapDraft::default();
         self.width_input = default.width;
         self.height_input = default.height;
@@ -574,6 +583,9 @@ impl TilemapEditor {
     }
 
     pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, String> {
+        if let Some(err) = &self.load_error {
+            return Err(err.clone());
+        }
         let path = root.join("tilemap.ron");
         self.draft
             .save(&path)
@@ -593,6 +605,10 @@ impl TilemapEditor {
         let t = |key| tr(locale, key);
 
         let mut error = None;
+        if let Some(load_error) = &self.load_error {
+            ui.colored_label(ui.visuals().error_fg_color, load_error);
+            ui.separator();
+        }
         ui.horizontal_wrapped(|ui| {
             let save_label = if self.dirty() {
                 format!("{} *", t(TextKey::MapSave))
@@ -1135,5 +1151,18 @@ mod tests {
         for (x, y) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)] {
             assert_eq!(map.get(TileLayerKind::Ground, x, y), None);
         }
+    }
+
+    #[test]
+    fn corrupt_tilemap_ron_is_not_overwritten_by_default_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tilemap.ron");
+        fs::write(&path, "corrupt tilemap {{{").unwrap();
+
+        let mut editor = TilemapEditor::default();
+        editor.sync_project_root(dir.path());
+        assert!(editor.load_error.is_some());
+        assert!(editor.save_in_root(dir.path()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "corrupt tilemap {{{");
     }
 }
