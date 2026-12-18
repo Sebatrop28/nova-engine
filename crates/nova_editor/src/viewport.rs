@@ -31,11 +31,21 @@ struct MoveDrag {
     id: EntityId,
     pointer: Pos2,
     translation: Vec2,
+    preview: Vec2,
     parent: Affine2,
     zoom: f32,
 }
 
 impl MoveDrag {
+    fn update_preview(&mut self, pointer: Option<Pos2>, snap: bool) {
+        if let Some(translation) = pointer
+            .map(|pointer| self.translation_at(pointer, snap))
+            .filter(|translation| translation.is_finite())
+        {
+            self.preview = translation;
+        }
+    }
+
     fn translation_at(&self, pointer: Pos2, snap: bool) -> Vec2 {
         let delta = (pointer - self.pointer) / self.zoom;
         if delta == egui::Vec2::ZERO {
@@ -116,7 +126,7 @@ impl Viewport {
         let mut transforms = world_transforms(doc.scene(), None);
         let cancelled = has_inspector_edits
             || ui.input(|input| !input.focused || input.key_pressed(egui::Key::Escape));
-        if let Some(drag) = self.drag.take() {
+        if let Some(mut drag) = self.drag.take() {
             if !cancelled
                 && doc.selected().is_some_and(|entity| {
                     entity.id() == drag.id
@@ -124,19 +134,14 @@ impl Viewport {
                         && parent_transform(&transforms, entity.parent()) == drag.parent
                 })
             {
-                if let Some(translation) = response
-                    .interact_pointer_pos()
-                    .map(|pointer| drag.translation_at(pointer, self.snap_to_grid))
-                    .filter(|translation| translation.is_finite())
-                {
-                    if response.drag_stopped_by(primary) {
-                        doc.move_entity(drag.id, translation.to_array())
-                            .map_err(|error| error.to_string())?;
-                        transforms = world_transforms(doc.scene(), None);
-                    } else if response.dragged_by(primary) {
-                        transforms = world_transforms(doc.scene(), Some((drag.id, translation)));
-                        self.drag = Some(drag);
-                    }
+                if response.drag_stopped_by(primary) {
+                    doc.move_entity(drag.id, drag.preview.to_array())
+                        .map_err(|error| error.to_string())?;
+                    transforms = world_transforms(doc.scene(), None);
+                } else if response.dragged_by(primary) {
+                    drag.update_preview(response.interact_pointer_pos(), self.snap_to_grid);
+                    transforms = world_transforms(doc.scene(), Some((drag.id, drag.preview)));
+                    self.drag = Some(drag);
                 }
             }
         }
@@ -223,13 +228,17 @@ impl Viewport {
                     {
                         let parent = parent_transform(&transforms, entity.parent());
                         if parent.inverse().is_finite() {
-                            self.drag = Some(MoveDrag {
+                            let translation = Vec2::from_array(entity.transform.translation);
+                            let mut drag = MoveDrag {
                                 id: entity.id(),
                                 pointer,
-                                translation: Vec2::from_array(entity.transform.translation),
+                                translation,
+                                preview: translation,
                                 parent,
                                 zoom,
-                            });
+                            };
+                            drag.update_preview(response.interact_pointer_pos(), self.snap_to_grid);
+                            self.drag = Some(drag);
                             ui.ctx().request_repaint();
                         }
                     }
@@ -595,7 +604,13 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(end)], &mut doc);
         assert_eq!(doc.scene(), &scene);
         assert!(!doc.history.can_undo());
-        frame(vec![button(end, false)], &mut doc);
+        frame(
+            vec![
+                button(end, false),
+                egui::Event::PointerMoved(end + vec2(64.0, 64.0)),
+            ],
+            &mut doc,
+        );
         assert_eq!(doc.selected().unwrap().transform.translation, [32.0, -8.0]);
         doc.navigate(false);
         assert_eq!(doc.scene(), &scene);
