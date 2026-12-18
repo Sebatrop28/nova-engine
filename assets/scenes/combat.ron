@@ -1,0 +1,22 @@
+(
+    version: 2,
+    name: "NOVA Combat Lab",
+    next_entity_id: 4,
+    entities: [
+        (id: 1, name: "Player", parent: None,
+            transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.29, 0.76, 0.98, 1.0), size: (40.0, 40.0))), camera: None,
+            rigid_body: Some(Dynamic()), collider: Some(Box(size: (40.0, 40.0))),
+            health: Some((current: 10.0, max: 10.0, invulnerable_secs: 0.25)),
+            script: Some((path: "combat.rhai"))),
+        (id: 2, name: "Hazard", parent: None,
+            transform: (translation: (-26.0, 12.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.96, 0.29, 0.35, 0.8), size: (20.0, 40.0))), camera: None,
+            collider: Some(Box(size: (20.0, 40.0))), is_trigger: true,
+            damage: Some((amount: 3.0))),
+        (id: 3, name: "Floor", parent: None,
+            transform: (translation: (0.0, -25.0), rotation: 0.0, scale: (1.0, 1.0)),
+            sprite: Some((asset_path: None, color: (0.32, 0.43, 0.57, 1.0), size: (200.0, 16.0))), camera: None,
+            collider: Some(Box(size: (200.0, 16.0)))),
+    ],
+)

@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+mod combat;
 mod input;
 mod scene;
 
+pub use combat::{Damage, Health, HealthState};
 pub use input::{InputKey, InputMap, InputState};
 pub use scene::{
     AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,

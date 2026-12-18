@@ -1,3 +1,4 @@
+use nova_core::HealthState;
 use rhai::{
     module_resolvers::DummyModuleResolver,
     packages::{
@@ -131,6 +132,7 @@ impl std::error::Error for ScriptError {}
 
 struct HostState {
     transform: Transform2d,
+    health: Option<HealthState>,
     logs: Vec<LogEntry>,
 }
 
@@ -143,12 +145,22 @@ pub struct ScriptInstance {
     host: Rc<RefCell<HostState>>,
     has_start: bool,
     has_update: bool,
+    has_collision: bool,
+    has_trigger: bool,
     invalid_scope: Option<ScriptError>,
 }
 
 impl ScriptInstance {
     /// Reads a host-selected UTF-8 script file and initializes its top-level scope.
     pub fn from_file(path: impl AsRef<Path>, transform: Transform2d) -> Result<Self, ScriptError> {
+        Self::from_file_with_health(path, transform, None)
+    }
+
+    pub fn from_file_with_health(
+        path: impl AsRef<Path>,
+        transform: Transform2d,
+        health: Option<HealthState>,
+    ) -> Result<Self, ScriptError> {
         let path = path.as_ref();
         let name = path.to_string_lossy();
         let io_error = |error: std::io::Error| {
@@ -176,7 +188,7 @@ impl ScriptInstance {
                 error.to_string(),
             )
         })?;
-        Self::from_source(name, source, transform)
+        Self::from_source_with_health(name, source, transform, health)
     }
 
     /// Compiles the script and runs its top-level statements once without calling hooks.
@@ -185,12 +197,22 @@ impl ScriptInstance {
         source: &str,
         transform: Transform2d,
     ) -> Result<Self, ScriptError> {
+        Self::from_source_with_health(name, source, transform, None)
+    }
+
+    pub fn from_source_with_health(
+        name: impl Into<String>,
+        source: &str,
+        transform: Transform2d,
+        health: Option<HealthState>,
+    ) -> Result<Self, ScriptError> {
         let name = name.into();
         if source.len() > MAX_SOURCE_BYTES {
             return Err(ScriptError::source_too_large(&name));
         }
         let host = Rc::new(RefCell::new(HostState {
             transform,
+            health,
             logs: Vec::new(),
         }));
         let mut engine = sandbox_engine();
@@ -206,10 +228,14 @@ impl ScriptInstance {
         ast.set_source(name.as_str());
         let mut has_start = false;
         let mut has_update = false;
+        let mut has_collision = false;
+        let mut has_trigger = false;
         for function in ast.iter_functions() {
             match (function.name, function.params.len()) {
                 ("on_start", 0) => has_start = true,
                 ("on_update", 1) => has_update = true,
+                ("on_collision", 1) => has_collision = true,
+                ("on_trigger", 1) => has_trigger = true,
                 _ => (),
             }
         }
@@ -233,6 +259,8 @@ impl ScriptInstance {
             host,
             has_start,
             has_update,
+            has_collision,
+            has_trigger,
             invalid_scope: None,
         })
     }
@@ -264,6 +292,32 @@ impl ScriptInstance {
             self.call_hook(options, "on_update", (dt,))?;
         }
         Ok(())
+    }
+
+    pub fn on_collision(&mut self, other_name: &str) -> Result<(), ScriptError> {
+        if self.has_collision {
+            self.call_hook(
+                CallFnOptions::new(),
+                "on_collision",
+                (other_name.to_owned(),),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn on_trigger(&mut self, other_name: &str) -> Result<(), ScriptError> {
+        if self.has_trigger {
+            self.call_hook(CallFnOptions::new(), "on_trigger", (other_name.to_owned(),))?;
+        }
+        Ok(())
+    }
+
+    pub fn health(&self) -> Option<HealthState> {
+        self.host.borrow().health
+    }
+
+    pub fn set_health(&mut self, health: Option<HealthState>) {
+        self.host.borrow_mut().health = health;
     }
 
     pub fn transform(&self) -> Transform2d {
@@ -387,6 +441,36 @@ fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
     engine.register_fn("set_scale", move |x: FLOAT, y: FLOAT| {
         state.borrow_mut().transform.scale = [x, y];
     });
+    let state = Rc::clone(host);
+    engine.register_fn("get_health", move || -> FLOAT {
+        state
+            .borrow()
+            .health
+            .map_or(0.0, |health| health.current().into())
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("get_max_health", move || -> FLOAT {
+        state
+            .borrow()
+            .health
+            .map_or(0.0, |health| health.max().into())
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("apply_damage", move |amount: FLOAT| {
+        state
+            .borrow_mut()
+            .health
+            .as_mut()
+            .is_some_and(|health| health.apply_damage(amount))
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("apply_damage", move |amount: INT| {
+        state
+            .borrow_mut()
+            .health
+            .as_mut()
+            .is_some_and(|health| health.apply_damage(amount as f64))
+    });
     for (name, level) in [
         ("log_info", LogLevel::Info),
         ("log_warn", LogLevel::Warn),
@@ -417,6 +501,59 @@ pub fn evaluate_integer(source: &str) -> Result<INT, Box<EvalAltResult>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_hooks_share_health_with_the_host_and_use_the_sandbox() {
+        let health = HealthState::new(
+            nova_core::Health {
+                current: 10.0,
+                max: 12.0,
+                invulnerable_secs: 0.5,
+            },
+            120.0,
+        );
+        let mut script = ScriptInstance::from_source_with_health(
+            "combat.rhai",
+            r#"
+            fn on_collision(other) {
+                if other == "wall" && get_health() == 10.0 && get_max_health() == 12.0 {
+                    apply_damage(3);
+                    apply_damage(2.5);
+                }
+            }
+            fn on_trigger(other) {
+                if other == "trap" { loop {} }
+            }
+            "#,
+            Transform2d::default(),
+            Some(health),
+        )
+        .unwrap();
+        script.on_collision(" wall").unwrap();
+        assert_eq!(script.health().unwrap().current(), 10.0);
+        script.on_collision("wall").unwrap();
+        assert_eq!(script.health().unwrap().current(), 7.0);
+        let error = script.on_trigger("trap").unwrap_err();
+        assert_eq!(error.kind, ScriptErrorKind::OperationLimit);
+        assert!(error.message.contains("operations"), "{error}");
+
+        let mut no_health = ScriptInstance::from_source(
+            "no-health.rhai",
+            r#"
+            fn on_start() {
+                if get_health() != 0.0 || get_max_health() != 0.0 || apply_damage(10.0) {
+                    log_error("unexpected health");
+                }
+            }
+            "#,
+            Transform2d::default(),
+        )
+        .unwrap();
+        no_health.on_start().unwrap();
+        no_health.on_trigger("trap").unwrap();
+        assert_eq!(no_health.health(), None);
+        assert!(no_health.drain_logs().is_empty());
+    }
 
     #[test]
     fn evaluates_integer_expressions() {

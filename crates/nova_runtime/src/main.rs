@@ -19,11 +19,11 @@ use nova_assets::AssetRegistry;
 use nova_assets::{AssetId, AssetKind};
 #[cfg(not(target_arch = "wasm32"))]
 use nova_core::InputMap;
-use nova_core::{EntityId, RigidBody, Scene, Transform2D};
+use nova_core::{Damage, EntityId, Health, HealthState, RigidBody, Scene, Transform2D};
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -38,6 +38,7 @@ struct Args {
     assets: Option<PathBuf>,
     input_map: Option<PathBuf>,
     headless: bool,
+    ticks: Option<u32>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +49,12 @@ impl Args {
         while let Some(arg) = args.next() {
             if arg == "--headless" {
                 options.headless = true;
+            } else if arg == "--ticks" && options.ticks.is_none() {
+                options.ticks = Some(
+                    args.next()
+                        .and_then(|ticks| ticks.to_str()?.parse().ok())
+                        .ok_or("--ticks requires a nonnegative integer")?,
+                );
             } else if arg == "--assets" && options.assets.is_none() {
                 options.assets = Some(PathBuf::from(
                     args.next()
@@ -64,9 +71,12 @@ impl Args {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless] [--assets DIR] [--input-map FILE] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N]] [--assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
+        }
+        if options.ticks.is_some() && !options.headless {
+            return Err("--ticks requires --headless".into());
         }
         Ok(options)
     }
@@ -129,16 +139,26 @@ struct GameScene(Scene);
 struct GamePhysics {
     bodies: Vec<physics::Body>,
     bindings: Vec<BodyBinding>,
+    previous_contacts: BTreeSet<(usize, usize)>,
 }
 
 struct BodyBinding {
     entity: Entity,
+    name: String,
+    damage: Option<Damage>,
     initial_local: Vec2,
     last_local: Vec2,
     initial_world: Vec2,
     parent_world: Affine3A,
     world_to_parent: Affine3A,
     ancestor_body: Option<usize>,
+}
+
+#[derive(Component)]
+struct Vitality(HealthState);
+
+fn initial_health(health: Health) -> HealthState {
+    HealthState::new(health, physics::TICKS_PER_SECOND as f32)
 }
 
 #[derive(Default, Resource)]
@@ -238,10 +258,19 @@ fn run(args: Args) -> Result<AppExit, String> {
     let textures = SpriteTextures::resolve(&scene, &root)?;
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
-        headless_app_with_script_root(scene, file_path)
-            .insert_resource(textures)
-            .insert_resource(input_map)
-            .update();
+        let mut app = headless_app_with_script_root(scene, file_path);
+        app.insert_resource(textures).insert_resource(input_map);
+        if let Some(ticks) = args.ticks {
+            let tick = app.world().resource::<Time<Fixed>>().timestep();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(tick))
+                .add_plugins(bevy::log::LogPlugin::default());
+            app.update();
+            for _ in 0..ticks {
+                app.update();
+            }
+        } else {
+            app.update();
+        }
         return Ok(AppExit::Success);
     }
 
@@ -333,6 +362,9 @@ fn spawn_scene(
             Name::new(entity.name.clone()),
             local_transform(entity.transform),
         ));
+        if let Some(health) = entity.health {
+            spawned.insert(Vitality(initial_health(health)));
+        }
         if let Some(sprite) = &entity.sprite {
             let [r, g, b, a] = sprite.color;
             let image = asset_server
@@ -388,8 +420,9 @@ fn spawn_scene(
 fn start_scripts(
     mut scripts: NonSendMut<scripting::GameScripts>,
     mut transforms: Query<&mut Transform>,
+    mut health: Query<&mut Vitality>,
 ) {
-    scripts.run_start(&mut transforms);
+    scripts.run_start(&mut transforms, &mut health);
 }
 
 fn update_scripts(
@@ -397,8 +430,14 @@ fn update_scripts(
     input: Res<input::GameInput>,
     mut scripts: NonSendMut<scripting::GameScripts>,
     mut transforms: Query<&mut Transform>,
+    mut health: Query<&mut Vitality>,
 ) {
-    scripts.run_update(time.delta_secs_f64(), &input.0, &mut transforms);
+    scripts.run_update(
+        time.delta_secs_f64(),
+        &input.0,
+        &mut transforms,
+        &mut health,
+    );
 }
 
 impl GamePhysics {
@@ -431,6 +470,8 @@ impl GamePhysics {
                     let initial_world = Vec3::from(world.translation).truncate();
                     self.bindings.push(BodyBinding {
                         entity: entities[&entity.id()],
+                        name: entity.name.clone(),
+                        damage: entity.damage,
                         initial_local,
                         last_local: initial_local,
                         initial_world,
@@ -444,6 +485,7 @@ impl GamePhysics {
                         velocity: velocity.unwrap_or_default(),
                         dynamic: velocity.is_some(),
                         collider: entity.collider,
+                        is_trigger: entity.is_trigger,
                     });
                 } else {
                     warn!(
@@ -459,9 +501,18 @@ impl GamePhysics {
     }
 }
 
-fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Transform>) {
-    let GamePhysics { bodies, bindings } = &mut *physics;
-    for (body, binding) in bodies.iter_mut().zip(bindings.iter_mut()) {
+fn step_physics(
+    mut physics: ResMut<GamePhysics>,
+    mut transforms: Query<&mut Transform>,
+    mut health: Query<&mut Vitality>,
+    mut scripts: NonSendMut<scripting::GameScripts>,
+) {
+    let GamePhysics {
+        bodies,
+        bindings,
+        previous_contacts,
+    } = &mut *physics;
+    for (body, binding) in bodies.iter_mut().zip(bindings.iter()) {
         if let Ok(transform) = transforms.get(binding.entity) {
             let current_local = transform.translation.truncate();
             if current_local != binding.last_local {
@@ -471,13 +522,10 @@ fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Tra
                     .transform_vector3(delta_local.extend(0.0))
                     .truncate();
                 body.position += delta_world;
-                binding.initial_local = current_local;
-                binding.last_local = current_local;
-                binding.initial_world = body.position;
             }
         }
     }
-    physics::step(bodies);
+    let contacts = physics::step(bodies);
     for i in 0..bodies.len() {
         let binding = &bindings[i];
         let ancestor_delta = binding.ancestor_body.map_or(Vec2::ZERO, |index| {
@@ -493,6 +541,57 @@ fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Tra
             transform.translation.x = local.x;
             transform.translation.y = local.y;
             bindings[i].last_local = local;
+        }
+    }
+    for mut target in &mut health {
+        target.0.advance_tick();
+    }
+    for contact in &contacts {
+        let (a, b) = contact.pair;
+        apply_contact_damage(
+            bindings[a].damage,
+            &bindings[b],
+            &mut bodies[b],
+            contact.normal,
+            &mut health,
+        );
+        apply_contact_damage(
+            bindings[b].damage,
+            &bindings[a],
+            &mut bodies[a],
+            -contact.normal,
+            &mut health,
+        );
+    }
+    let mut current_contacts = BTreeSet::new();
+    for contact in contacts {
+        current_contacts.insert(contact.pair);
+        if !previous_contacts.contains(&contact.pair) {
+            let (a, b) = contact.pair;
+            for (receiver, other) in [(&bindings[a], &bindings[b]), (&bindings[b], &bindings[a])] {
+                scripts.run_contact(
+                    receiver.entity,
+                    &other.name,
+                    contact.is_trigger,
+                    &mut transforms,
+                    &mut health,
+                );
+            }
+        }
+    }
+    *previous_contacts = current_contacts;
+}
+
+fn apply_contact_damage(
+    damage: Option<Damage>,
+    target: &BodyBinding,
+    body: &mut physics::Body,
+    normal: Vec2,
+    health: &mut Query<&mut Vitality>,
+) {
+    if let (Some(damage), Ok(mut health)) = (damage, health.get_mut(target.entity)) {
+        if health.0.apply_damage(damage.amount.into()) && body.dynamic {
+            body.velocity += normal * damage.knockback;
         }
     }
 }
@@ -761,6 +860,151 @@ mod tests {
         assert_eq!(first.0[0].position, Vec2::ZERO);
         assert_eq!(first.0[1].position, Vec2::new(0.0, 10.0));
         assert_eq!(first.0[1].velocity, Vec2::ZERO);
+    }
+
+    #[test]
+    fn child_collider_stays_aligned_after_a_parent_contact_teleport() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-teleport-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("teleport.rhai"),
+            r#"fn on_trigger(other) { if other == "Portal" { set_position(20.0, 0.0); } }"#,
+        )
+        .unwrap();
+        let mut scene = Scene::new("Collider teleport");
+        let portal = scene.spawn("Portal", None).unwrap();
+        let parent = scene.spawn("Parent", None).unwrap();
+        let child = scene.spawn("Child", Some(parent)).unwrap();
+        for id in [portal, parent, child] {
+            *scene.collider_mut(id).unwrap() = Some(nova_core::Collider::Circle { radius: 2.0 });
+        }
+        *scene.is_trigger_mut(portal).unwrap() = true;
+        *scene.script_mut(parent).unwrap() = Some(nova_core::Script {
+            path: "teleport.rhai".into(),
+        });
+        scene.transform_mut(child).unwrap().translation[1] = 10.0;
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.update();
+        std::fs::remove_dir_all(dir).unwrap();
+        let world = app.world_mut();
+        world.run_schedule(FixedUpdate);
+        world.run_schedule(FixedUpdate);
+        world.run_schedule(PostUpdate);
+
+        let physics = world.resource::<GamePhysics>();
+        assert_eq!(physics.bodies[1].position, Vec2::new(20.0, 0.0));
+        assert_eq!(physics.bodies[2].position, Vec2::new(0.0, 10.0));
+        let child_world = world
+            .get::<GlobalTransform>(physics.bindings[2].entity)
+            .unwrap();
+        assert_eq!(
+            child_world.translation().truncate(),
+            physics.bodies[2].position
+        );
+    }
+
+    #[test]
+    fn combat_is_ordered_by_pair_and_uses_fixed_tick_cooldowns() {
+        let mut scene = Scene::new("Contact damage");
+        let player = scene.spawn("Player", None).unwrap();
+        *scene.collider_mut(player).unwrap() = Some(nova_core::Collider::Circle { radius: 4.0 });
+        *scene.rigid_body_mut(player).unwrap() = Some(RigidBody::Dynamic { velocity: [0.0; 2] });
+        *scene.health_mut(player).unwrap() = Some(Health {
+            current: 10.0,
+            max: 10.0,
+            invulnerable_secs: 0.025,
+        });
+        for (name, x, amount, knockback) in [("Near", -2.0, 3.0, 2.0), ("Far", 2.0, 8.0, 5.0)] {
+            let id = scene.spawn(name, None).unwrap();
+            *scene.collider_mut(id).unwrap() = Some(nova_core::Collider::Circle { radius: 10.0 });
+            scene.transform_mut(id).unwrap().translation[0] = x;
+            *scene.is_trigger_mut(id).unwrap() = true;
+            *scene.damage_mut(id).unwrap() = Some(Damage { amount, knockback });
+        }
+        let simulate = |frame_ticks| {
+            let mut app = headless_app(scene.clone());
+            let tick = app.world().resource::<Time<Fixed>>().timestep();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                tick * frame_ticks,
+            ));
+            app.update();
+            let mut states = Vec::new();
+            for _ in 0..(4 / frame_ticks) {
+                app.update();
+                let world = app.world_mut();
+                let health = world
+                    .query::<&Vitality>()
+                    .single(world)
+                    .unwrap()
+                    .0
+                    .current();
+                states.push((health, world.resource::<GamePhysics>().bodies[0].velocity.x));
+            }
+            states
+        };
+        let single = simulate(1);
+        assert_eq!(single[0].0, 7.0);
+        assert!((single[0].1 - 2.0).abs() < 0.01);
+        assert_eq!(single[1], single[0]);
+        assert_eq!(single[2], single[0]);
+        assert_eq!(single[3].0, 4.0);
+        assert_eq!(simulate(4), [single[3]]);
+    }
+
+    #[test]
+    fn contact_scripts_mutate_own_health_on_both_sides_and_reenter_after_separation() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-contact-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("contact.rhai"),
+            r#"
+            fn on_trigger(other) {
+                if other == "A" { apply_damage(1); }
+                if other == "B" { apply_damage(2.0); }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut scene = Scene::new("Trigger hooks");
+        for name in ["A", "B"] {
+            let id = scene.spawn(name, None).unwrap();
+            *scene.collider_mut(id).unwrap() = Some(nova_core::Collider::Circle { radius: 2.0 });
+            *scene.is_trigger_mut(id).unwrap() = name == "A";
+            *scene.health_mut(id).unwrap() = Some(Health {
+                current: 10.0,
+                max: 10.0,
+                invulnerable_secs: 0.0,
+            });
+            *scene.script_mut(id).unwrap() = Some(nova_core::Script {
+                path: "contact.rhai".into(),
+            });
+        }
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.update();
+        std::fs::remove_dir_all(dir).unwrap();
+        let world = app.world_mut();
+        let physics = world.resource::<GamePhysics>();
+        let a = physics.bindings[0].entity;
+        let b = physics.bindings[1].entity;
+        let health =
+            |world: &World| [a, b].map(|entity| world.get::<Vitality>(entity).unwrap().0.current());
+
+        world.run_schedule(FixedUpdate);
+        assert_eq!(health(world), [8.0, 9.0]);
+        world.run_schedule(FixedUpdate);
+        assert_eq!(health(world), [8.0, 9.0]);
+        world.get_mut::<Transform>(b).unwrap().translation.x = 10.0;
+        world.run_schedule(FixedUpdate);
+        world.get_mut::<Transform>(b).unwrap().translation.x = 0.0;
+        world.run_schedule(FixedUpdate);
+        assert_eq!(health(world), [6.0, 8.0]);
     }
 
     #[test]
