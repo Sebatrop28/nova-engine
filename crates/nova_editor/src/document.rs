@@ -1,0 +1,482 @@
+use std::{
+    env, io,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Child, Command as Process, ExitStatus},
+};
+
+use bevy::prelude::Resource;
+use nova_core::{EntityId, Scene, SceneEntity, SceneError};
+use nova_editor::command::{Command, CommandStack};
+use tempfile::{Builder, NamedTempFile};
+
+const SAMPLE: &str = "assets/scenes/sample.ron";
+const SAMPLE_SOURCE: &str = include_str!("../../../assets/scenes/sample.ron");
+pub(crate) const HISTORY_LIMIT: usize = 128;
+
+struct SceneChange(Scene);
+
+impl Command<Scene> for SceneChange {
+    fn execute(&mut self, scene: &mut Scene) {
+        std::mem::swap(scene, &mut self.0);
+    }
+
+    fn undo(&mut self, scene: &mut Scene) {
+        self.execute(scene);
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct Document {
+    scene: Scene,
+    saved: Scene,
+    pub(crate) history: CommandStack<Scene>,
+    pub(crate) selection: Option<EntityId>,
+    pub(crate) path: Option<PathBuf>,
+}
+
+impl Document {
+    pub(crate) fn startup() -> Self {
+        let path = Path::new(SAMPLE);
+        match Self::open(path) {
+            Ok(document) => document,
+            Err(SceneError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Self::new(
+                Scene::from_ron(SAMPLE_SOURCE).expect("checked-in scene"),
+                None,
+            ),
+            Err(error) => {
+                bevy::log::warn!("Could not open {SAMPLE}: {error}; using the bundled sample");
+                Self::new(
+                    Scene::from_ron(SAMPLE_SOURCE).expect("checked-in scene"),
+                    None,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn new(scene: Scene, path: Option<PathBuf>) -> Self {
+        Self {
+            saved: scene.clone(),
+            scene,
+            history: CommandStack::new(HISTORY_LIMIT),
+            selection: None,
+            path,
+        }
+    }
+
+    pub(crate) fn open(path: &Path) -> Result<Self, SceneError> {
+        let path = std::path::absolute(path).map_err(SceneError::Io)?;
+        Ok(Self::new(Scene::load(&path)?, Some(path)))
+    }
+
+    pub(crate) fn save(&mut self, path: &Path) -> Result<(), SceneError> {
+        let path = std::path::absolute(path).map_err(SceneError::Io)?;
+        self.snapshot(path.parent(), ".nova-save-")?
+            .persist(&path)
+            .map_err(|error| SceneError::Io(error.error))?;
+        self.path = Some(path);
+        self.saved = self.scene.clone();
+        Ok(())
+    }
+
+    pub(crate) fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    pub(crate) fn dirty(&self) -> bool {
+        self.scene != self.saved
+    }
+
+    pub(crate) fn scene_dir(&self) -> PathBuf {
+        self.path.as_deref().and_then(Path::parent).map_or_else(
+            || env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            Path::to_path_buf,
+        )
+    }
+
+    pub(crate) fn asset_root(&self) -> PathBuf {
+        let dir = self.scene_dir();
+        match dir.parent() {
+            Some(parent) if dir.ends_with("scenes") && parent.ends_with("assets") => {
+                parent.to_path_buf()
+            }
+            _ => dir,
+        }
+    }
+
+    pub(crate) fn selected(&self) -> Option<&SceneEntity> {
+        self.selection.and_then(|id| self.scene.entity(id))
+    }
+
+    pub(crate) fn create(&mut self, parent: Option<EntityId>) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        let id = next.spawn("Entity", parent)?;
+        self.commit(next);
+        self.selection = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn delete(&mut self, id: EntityId) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        next.remove_subtree(id)?;
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn reparent(
+        &mut self,
+        id: EntityId,
+        parent: Option<EntityId>,
+    ) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        next.reparent(id, parent)?;
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn rename(&mut self, id: EntityId, name: String) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        *next.name_mut(id).ok_or(SceneError::UnknownEntity(id))? = name;
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn edit(&mut self, entity: SceneEntity) -> Result<(), SceneError> {
+        let id = entity.id();
+        let mut next = self.scene.clone();
+        *next.name_mut(id).ok_or(SceneError::UnknownEntity(id))? = entity.name;
+        *next.transform_mut(id).unwrap() = entity.transform;
+        *next.sprite_mut(id).unwrap() = entity.sprite;
+        *next.camera_mut(id).unwrap() = entity.camera;
+        *next.rigid_body_mut(id).unwrap() = entity.rigid_body;
+        *next.collider_mut(id).unwrap() = entity.collider;
+        // Use the same component validation as opening the document.
+        Scene::from_ron(&next.to_ron()?)?;
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn navigate(&mut self, redo: bool) {
+        if redo {
+            self.history.redo(&mut self.scene);
+        } else {
+            self.history.undo(&mut self.scene);
+        }
+        self.validate_selection();
+    }
+
+    pub(crate) fn history_target(&mut self) -> (&mut CommandStack<Scene>, &mut Scene) {
+        (&mut self.history, &mut self.scene)
+    }
+
+    fn commit(&mut self, next: Scene) {
+        if next != self.scene {
+            self.history.execute(SceneChange(next), &mut self.scene);
+            self.validate_selection();
+        }
+    }
+
+    pub(crate) fn validate_selection(&mut self) {
+        if self.selected().is_none() {
+            self.selection = None;
+        }
+    }
+
+    fn snapshot(&self, dir: Option<&Path>, prefix: &str) -> Result<NamedTempFile, SceneError> {
+        let mut builder = Builder::new();
+        builder.prefix(prefix).suffix(".ron");
+        let mut file = match dir {
+            Some(dir) => builder.tempfile_in(dir),
+            None => builder.tempfile(),
+        }
+        .map_err(SceneError::Io)?;
+        file.write_all(self.scene.to_ron()?.as_bytes())
+            .map_err(SceneError::Io)?;
+        file.as_file().sync_all().map_err(SceneError::Io)?;
+        Ok(file)
+    }
+
+    fn play_source(&self) -> Result<PlaySource, String> {
+        if let Some(path) = self.path.as_ref().filter(|path| {
+            !self.dirty() && Scene::load(path).is_ok_and(|on_disk| on_disk == self.scene)
+        }) {
+            return Ok(PlaySource::Saved(path.clone()));
+        }
+        self.play_snapshot().map(PlaySource::Snapshot)
+    }
+
+    fn play_snapshot(&self) -> Result<NamedTempFile, String> {
+        let needs_scene_dir = self.scene.entities().iter().any(|entity| {
+            entity.script.is_some()
+                || entity
+                    .sprite
+                    .as_ref()
+                    .is_some_and(|sprite| sprite.asset_id.is_none() && sprite.asset_path.is_some())
+        });
+        let dir = self.scene_dir();
+        self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
+            .map_err(|error| {
+                if needs_scene_dir {
+                    format!(
+                        "Could not write the Play snapshot beside the scene in {}: {error}. Relative scripts and textures require a writable scene directory when Play cannot reuse the saved file.",
+                        dir.display()
+                    )
+                } else {
+                    format!("Could not write the temporary Play snapshot: {error}")
+                }
+            })
+    }
+}
+
+enum PlaySource {
+    Saved(PathBuf),
+    Snapshot(NamedTempFile),
+}
+
+impl PlaySource {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Saved(path) => path,
+            Self::Snapshot(file) => file.path(),
+        }
+    }
+}
+
+pub(crate) struct Playback {
+    child: Child,
+    _source: PlaySource,
+}
+
+impl Playback {
+    pub(crate) fn launch(document: &Document) -> Result<Self, String> {
+        let runtime = env::current_exe()
+            .map_err(|error| error.to_string())?
+            .with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
+        let source = document.play_source()?;
+        let child = Process::new(&runtime)
+            .arg("--assets")
+            .arg(document.asset_root())
+            .arg(source.path())
+            .spawn()
+            .map_err(|error| {
+                format!(
+                    "Could not launch {}: {error}. Build nova_runtime first.",
+                    runtime.display()
+                )
+            })?;
+        Ok(Self {
+            child,
+            _source: source,
+        })
+    }
+
+    pub(crate) fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nova_core::{Camera2D, Collider, RigidBody, Sprite};
+
+    #[test]
+    fn hierarchy_commands_restore_ids_order_and_subtrees() {
+        let mut doc = Document::new(Scene::new("Test"), None);
+        doc.create(None).unwrap();
+        let root = doc.selection.unwrap();
+        doc.create(Some(root)).unwrap();
+        let child = doc.selection.unwrap();
+        doc.rename(child, "Child".into()).unwrap();
+        let tree = doc.scene().clone();
+        assert!(matches!(
+            doc.reparent(root, Some(child)),
+            Err(SceneError::Cycle(_))
+        ));
+        doc.reparent(child, None).unwrap();
+        assert_eq!(doc.selected().unwrap().parent(), None);
+        doc.navigate(false);
+        assert_eq!(doc.scene(), &tree);
+        doc.delete(root).unwrap();
+        assert!(doc.scene().entities().is_empty());
+        assert_eq!(doc.selection, None);
+        doc.navigate(false);
+        assert_eq!(doc.scene(), &tree);
+        doc.navigate(false);
+        assert_eq!(doc.scene().entity(child).unwrap().name, "Entity");
+        doc.navigate(false);
+        assert!(doc.scene().entity(child).is_none());
+        for _ in 0..3 {
+            doc.navigate(true);
+        }
+        assert!(doc.scene().entities().is_empty());
+    }
+
+    #[test]
+    fn inspector_commit_updates_and_restores_all_editable_fields() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Entity", None).unwrap();
+        let mut doc = Document::new(scene, None);
+        let old = doc.scene().entity(id).unwrap().clone();
+        let mut draft = old.clone();
+        draft.name = "Player".into();
+        draft.transform.translation = [5.0, -8.0];
+        draft.transform.rotation = 0.5;
+        draft.transform.scale = [2.0, 1.0];
+        draft.sprite = Some(Sprite {
+            color: [1.0; 4],
+            size: [8.0, 8.0],
+            asset_id: None,
+            asset_path: None,
+        });
+        draft.camera = Some(Camera2D { zoom: 1.5 });
+        draft.rigid_body = Some(RigidBody::Dynamic {
+            velocity: [1.0, 2.0],
+        });
+        draft.collider = Some(Collider::Circle { radius: 4.0 });
+        doc.edit(draft.clone()).unwrap();
+        let mut invalid = draft.clone();
+        invalid.collider = Some(Collider::Circle { radius: 0.0 });
+        assert!(doc.edit(invalid).is_err());
+        assert_eq!(doc.scene().entity(id), Some(&draft));
+        assert!(doc.dirty());
+        doc.navigate(false);
+        assert_eq!(doc.scene().entity(id), Some(&old));
+        assert!(!doc.dirty());
+        doc.navigate(true);
+        assert_eq!(doc.scene().entity(id), Some(&draft));
+    }
+
+    #[test]
+    fn inspector_edits_and_save_preserve_sprite_animation() {
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/animated.ron")).unwrap();
+        let mut doc = Document::new(scene, None);
+        let mut draft = doc
+            .scene()
+            .entities()
+            .iter()
+            .find(|entity| entity.sprite_animation.is_some())
+            .unwrap()
+            .clone();
+        let id = draft.id();
+        let animation = draft.sprite_animation.take();
+        draft.name = "Edited animated sprite".into();
+        doc.edit(draft).unwrap();
+        doc.navigate(false);
+        doc.navigate(true);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        doc.save(&path).unwrap();
+        let saved = Scene::load(path).unwrap();
+        let entity = saved.entity(id).unwrap();
+        assert_eq!(entity.name, "Edited animated sprite");
+        assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
+    fn play_reuses_a_clean_saved_scripted_scene_without_writing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        scene.save(&path).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        let source = doc.play_source().unwrap();
+        assert!(matches!(&source, PlaySource::Saved(_)));
+        assert_eq!(source.path(), path);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        doc.create(None).unwrap();
+        assert!(matches!(
+            doc.play_source().unwrap(),
+            PlaySource::Snapshot(_)
+        ));
+        doc.path = Some(dir.path().join("missing").join("scene.ron"));
+        let Err(error) = doc.play_source() else {
+            panic!("expected a sibling snapshot error")
+        };
+        assert!(error.contains("Relative scripts and textures require a writable scene directory"));
+    }
+
+    #[test]
+    fn play_snapshots_the_open_scene_when_the_saved_file_has_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        scene.save(&path).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let replacement = Scene::new("Edited outside this window");
+        replacement.save(&path).unwrap();
+
+        assert!(!doc.dirty());
+        let source = doc.play_source().unwrap();
+        assert!(matches!(&source, PlaySource::Snapshot(_)));
+        assert_ne!(source.path(), path);
+        assert_eq!(source.path().parent(), path.parent());
+        assert_eq!(Scene::load(source.path()).unwrap(), scene);
+        assert_eq!(Scene::load(&path).unwrap(), replacement);
+    }
+
+    #[test]
+    fn play_snapshot_keeps_scripted_scenes_beside_the_authored_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let scene = Scene::from_ron(include_str!("../../../assets/scenes/scripted.ron")).unwrap();
+        let mut doc = Document::new(scene, Some(path.clone()));
+        let mut draft = doc
+            .scene()
+            .entities()
+            .iter()
+            .find(|entity| entity.script.is_some())
+            .unwrap()
+            .clone();
+        let id = draft.id();
+        let script = draft.script.take();
+        draft.name = "Edited scripted entity".into();
+        doc.edit(draft).unwrap();
+        let snapshot = doc.play_snapshot().unwrap();
+        assert_eq!(snapshot.path().parent(), path.parent());
+        let playback = Scene::load(snapshot.path()).unwrap();
+        let entity = playback.entity(id).unwrap();
+        assert_eq!(entity.name, "Edited scripted entity");
+        assert_eq!(entity.script, script);
+    }
+
+    #[test]
+    fn save_open_and_play_snapshot_keep_unsaved_changes_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let mut doc = Document::new(Scene::new("Test"), None);
+        doc.create(None).unwrap();
+        doc.save(&path).unwrap();
+        let id = doc.selection.unwrap();
+        let mut sprite = doc.selected().unwrap().clone();
+        sprite.sprite = Some(Sprite {
+            asset_id: None,
+            asset_path: Some("sprite.png".into()),
+            color: [1.0; 4],
+            size: [4.0; 2],
+        });
+        doc.edit(sprite).unwrap();
+        doc.rename(id, "Unsaved".into()).unwrap();
+        let snapshot = doc.play_snapshot().unwrap();
+        assert_eq!(snapshot.path().parent(), path.parent());
+        assert_eq!(&Scene::load(snapshot.path()).unwrap(), doc.scene());
+        assert!(doc.dirty());
+        let reopened = Document::open(&path).unwrap();
+        assert_eq!(reopened.scene().entity(id).unwrap().name, "Entity");
+        assert!(!reopened.history.can_undo());
+        assert_eq!(reopened.selection, None);
+        doc.save(&path).unwrap();
+        assert_eq!(Document::open(&path).unwrap().scene(), doc.scene());
+        assert!(!doc.dirty());
+    }
+}

@@ -4,7 +4,7 @@ NOVA uses a Rust 2021 Cargo workspace. Arrows point from a crate to its
 direct dependencies.
 
 ```text
-nova_editor    -> nova_core, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
+nova_editor    -> nova_core, nova_assets, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tempfile, tracing, tracing-subscriber
 nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
 nova_export    -> nova_core, nova_assets, Serde, RON
@@ -15,9 +15,8 @@ nova_scripting -> Rhai
 
 ## Boundaries
 
-- **Editor:** owns desktop authoring UI, workspace layout, and in-memory
-  command history. The hierarchy, inspector, and viewport remain placeholders
-  with no scene-model integration. The Console subscribes to Bevy's logging
+- **Editor:** owns desktop authoring UI, workspace layout, scene documents,
+  and in-memory command history. The Console subscribes to Bevy's logging
   pipeline; it does not replace the terminal logger. Editor commands implement
   `nova_editor::command::Command<T>`; the stack operates on an explicit target
   and has no dependency on the dock or the runtime. Neither binary imports the
@@ -57,6 +56,29 @@ file is `$XDG_CONFIG_HOME/nova-editor/layout.ron`, or
 `~/.config/nova-editor/layout.ron` if no absolute XDG config path is set.
 Missing or unreadable layouts fall back to defaults; **View → Reset Layout**
 restores the defaults without changing project data.
+
+The editor opens `assets/scenes/sample.ron` on startup, with an embedded
+fallback when the checkout's file is unavailable. File → New starts an empty
+document; Open and Save As accept a relative or absolute `.ron` path. Opening
+or creating a scene resets history and selection. Save atomically replaces the
+current file and keeps history. Each document tracks its last saved state.
+
+Hierarchy actions and Inspector → Apply use the same bounded scene command
+stack. Commands swap validated snapshots rather than rebuilding entities:
+undoing deletion restores a whole subtree with its original IDs, order,
+and components. The viewport uses scene-local transforms composed through
+the parent tree and shares selection with the other docks. It shows sprite
+PNGs or colored quads, collider outlines, and markers for other entities.
+Pan and zoom are editor state, not authored camera properties.
+
+Play runs the adjacent `nova_runtime` executable on the saved file when
+there are no unsaved changes and the file still matches the open scene.
+Otherwise it writes a temporary RON snapshot without saving over the scene
+and keeps it until the child exits or is stopped. Legacy textures and
+scripts resolve beside the scene, so their snapshots need a writable scene
+directory. Imported asset IDs use the scene directory, or its parent for an
+`assets/scenes/` directory, as the runtime's `--assets` root.
+Relative asset paths follow the scene after Save As; assets are not copied.
 
 ## Script host contract
 
@@ -156,8 +178,7 @@ restores the defaults without changing project data.
   Bevy entities and attaches parent relationships after all entities are
   spawned so Bevy propagates world transforms. The first authored camera
   is used (positive zoom factors above 1 magnify); if none is present
-  the runtime adds a default 2D camera. There is no authored draw order or
-  editor viewport integration yet.
+  the runtime adds a default 2D camera. There is no authored draw order yet.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
   asset decoding, audio output, or a window.
