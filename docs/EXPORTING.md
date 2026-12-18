@@ -11,7 +11,8 @@ my-game/
 ├── project.ron
 ├── scenes/
 │   ├── entry.ron
-│   └── entry.rhai          # relative scripts next to the scene
+│   ├── entry.rhai          # relative Rhai scripts next to the scene
+│   └── entry.vscript.ron   # relative visual script graphs next to the scene
 ├── assets/                 # optional; imported assets + .meta.ron sidecars
 │   ├── textures/
 │   │   ├── hero.png
@@ -38,7 +39,7 @@ my-game/
 | --- | --- |
 | `version` | Must be `1`. |
 | `name` | Non-blank display name. |
-| `entry_scene` | Relative portable ASCII path under `scenes/` ending in `.ron` (not `.meta.ron`). No `..`, `\`, `:`, or leading `/`. |
+| `entry_scene` | Relative portable ASCII path under `scenes/` ending in `.ron` (not `.meta.ron` or `.vscript.ron`). No `..`, `\`, `:`, or leading `/`. |
 
 ## CLI Usage
 
@@ -135,7 +136,7 @@ Before copying any files, `nova_export` validates:
 1. `project.ron` syntax, schema version (`1`), non-blank name, and `entry_scene` path and existence.
 2. Every directory tree under `scenes/`, `assets/`, and `scripts/` contains only regular files and directories (symlinks and special files are rejected).
 3. `assets/` sidecars load cleanly via `AssetRegistry::load_imported_dir`.
-4. Every `.ron` scene under `scenes/` loads via `nova_core::Scene::load`, and every referenced script file, sprite `asset_id` (verified to exist and have kind `Texture2d`), and legacy sprite `asset_path` (relative to and inside the scene directory) exists.
+4. Every `.ron` scene under `scenes/` (excluding `.meta.ron` sidecars and `.vscript.ron` visual scripts) loads via `nova_core::Scene::load`, and every referenced script file (`.rhai` or `.vscript.ron`), sprite `asset_id` (verified to exist and have kind `Texture2d`), audio `asset_id` (verified to exist and have kind `Audio`), and legacy sprite `asset_path` (relative to and inside the scene directory) exists. Referenced `.vscript.ron` graphs are additionally parsed via `VisualScriptGraph::from_ron` and compiled via `compile_rhai()`, rejecting malformed, invalid, or uncompilable graphs before packaging across desktop, Android, and WebAssembly targets.
 
 After writing the bundle and launcher script, `nova_export` automatically runs a headless smoke check on the **copied** runtime binary:
 

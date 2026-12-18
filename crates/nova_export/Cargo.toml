@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 nova_assets.workspace = true
 nova_core.workspace = true
+nova_scripting.workspace = true
 ron.workspace = true
 serde.workspace = true
 

@@ -2956,6 +2956,7 @@ version = "0.1.0"
 dependencies = [
  "nova_assets",
  "nova_core",
+ "nova_scripting",
  "ron 0.11.0",
  "serde",
  "tempfile",

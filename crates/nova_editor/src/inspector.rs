@@ -106,7 +106,10 @@ impl Draft {
         }
         if let Some(script) = &entity.script {
             if !Script::is_valid_path(&script.path) {
-                return Err("Script path must be a scene-relative .rhai file (use /).".into());
+                return Err(
+                    "Script path must be a scene-relative .rhai or .vscript.ron file (use /)."
+                        .into(),
+                );
             }
         }
         entity.audio_source = self
@@ -157,7 +160,7 @@ impl Inspector {
             path: String::new(),
         });
         if let Some(script) = &mut entity.script {
-            text_field(ui, ".rhai path", &mut script.path);
+            text_field(ui, "Script path", &mut script.path);
         }
         optional(
             ui,
