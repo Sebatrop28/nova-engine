@@ -9,7 +9,7 @@ platforms are Linux, Windows, Android, and WebAssembly where feasible.
 | P0 | Working desktop editor | A Linux desktop editor opens with a menu, hierarchy, inspector, console, and viewport; the workspace builds, lints, and tests in CI. |
 | P1 | Scene management and asset importing | Create, open, edit, and save versioned scenes; import a 2D asset and show its reference in a scene. Imported PNGs now render by stable ID in the runtime; editor authoring remains open. |
 | P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, and sprite animation. |
-| P3 | Scripting and visual programming | Attach a bounded Rhai script to a scene entity and run a minimal visual program through a documented execution interface. |
+| P3 | Scripting and visual programming | The bounded Rhai host API is implemented. Attach scripts to scene entities and run a minimal visual program through a documented execution interface. |
 | P4 | Independent game runtime | Load and play the sample project in the standalone runtime without editor dependencies. |
 | P5 | Windows and Android exports | Produce repeatable Windows and Android builds, and launch the sample game on both. Assess WebAssembly feasibility separately. |
 | P6 | Documentation and commercial release | Publish versioned tutorials and release documentation, complete QA, and obtain owner approval before a public stable release. |

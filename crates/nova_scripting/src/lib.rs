@@ -1,9 +1,362 @@
-use rhai::{Engine, EvalAltResult, INT};
+use rhai::{
+    module_resolvers::DummyModuleResolver,
+    packages::{
+        ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMathPackage,
+        BasicStringPackage, LogicPackage, Package,
+    },
+    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, OptimizationLevel, Position,
+    Scope, AST, FLOAT, INT,
+};
+use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc};
+
+const MAX_SOURCE_BYTES: usize = 64 * 1024;
+const MAX_OPERATIONS: u64 = 10_000;
+const MAX_LOG_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform2d {
+    pub position: [f64; 2],
+    pub rotation: f64,
+    pub scale: [f64; 2],
+}
+
+impl Default for Transform2d {
+    fn default() -> Self {
+        Self {
+            position: [0.0, 0.0],
+            rotation: 0.0,
+            scale: [1.0, 1.0],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub level: LogLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptErrorKind {
+    Io,
+    SourceTooLarge,
+    Syntax,
+    Runtime,
+    OperationLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptError {
+    pub kind: ScriptErrorKind,
+    pub script_name: String,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub message: String,
+}
+
+impl ScriptError {
+    fn new(
+        kind: ScriptErrorKind,
+        name: &str,
+        position: Position,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            script_name: name.into(),
+            line: position.line(),
+            column: position.position(),
+            message: message.into(),
+        }
+    }
+
+    fn runtime(name: &str, error: &EvalAltResult) -> Self {
+        let cause = error.unwrap_inner();
+        let kind = match cause {
+            EvalAltResult::ErrorTooManyOperations(_) => ScriptErrorKind::OperationLimit,
+            _ => ScriptErrorKind::Runtime,
+        };
+        let position = if cause.position().is_none() {
+            error.position()
+        } else {
+            cause.position()
+        };
+        Self::new(kind, name, position, error.to_string())
+    }
+
+    fn source_too_large(name: &str) -> Self {
+        Self::new(
+            ScriptErrorKind::SourceTooLarge,
+            name,
+            Position::NONE,
+            format!("script source exceeds {MAX_SOURCE_BYTES} bytes"),
+        )
+    }
+}
+
+impl fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.script_name)?;
+        if let Some(line) = self.line {
+            write!(f, ":{line}")?;
+            if let Some(column) = self.column {
+                write!(f, ":{column}")?;
+            }
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+impl std::error::Error for ScriptError {}
+
+struct HostState {
+    transform: Transform2d,
+    logs: Vec<LogEntry>,
+}
+
+/// An isolated script scope bound to one entity's local transform.
+pub struct ScriptInstance {
+    name: String,
+    engine: Engine,
+    ast: AST,
+    scope: Scope<'static>,
+    host: Rc<RefCell<HostState>>,
+    has_start: bool,
+    has_update: bool,
+    invalid_scope: Option<ScriptError>,
+}
+
+impl ScriptInstance {
+    /// Reads a host-selected UTF-8 script file and initializes its top-level scope.
+    pub fn from_file(path: impl AsRef<Path>, transform: Transform2d) -> Result<Self, ScriptError> {
+        let path = path.as_ref();
+        let name = path.to_string_lossy();
+        let io_error = |error: std::io::Error| {
+            ScriptError::new(
+                ScriptErrorKind::Io,
+                &name,
+                Position::NONE,
+                error.to_string(),
+            )
+        };
+        let mut bytes = Vec::new();
+        File::open(path)
+            .map_err(io_error)?
+            .take(MAX_SOURCE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if bytes.len() > MAX_SOURCE_BYTES {
+            return Err(ScriptError::source_too_large(&name));
+        }
+        let source = std::str::from_utf8(&bytes).map_err(|error| {
+            ScriptError::new(
+                ScriptErrorKind::Io,
+                &name,
+                Position::NONE,
+                error.to_string(),
+            )
+        })?;
+        Self::from_source(name, source, transform)
+    }
+
+    /// Compiles the script and runs its top-level statements once without calling hooks.
+    pub fn from_source(
+        name: impl Into<String>,
+        source: &str,
+        transform: Transform2d,
+    ) -> Result<Self, ScriptError> {
+        let name = name.into();
+        if source.len() > MAX_SOURCE_BYTES {
+            return Err(ScriptError::source_too_large(&name));
+        }
+        let host = Rc::new(RefCell::new(HostState {
+            transform,
+            logs: Vec::new(),
+        }));
+        let mut engine = sandbox_engine();
+        bind_host(&mut engine, &host);
+        let mut ast = engine.compile(source).map_err(|error| {
+            ScriptError::new(
+                ScriptErrorKind::Syntax,
+                &name,
+                error.position(),
+                error.err_type().to_string(),
+            )
+        })?;
+        ast.set_source(name.as_str());
+        let mut has_start = false;
+        let mut has_update = false;
+        for function in ast.iter_functions() {
+            match (function.name, function.params.len()) {
+                ("on_start", 0) => has_start = true,
+                ("on_update", 1) => has_update = true,
+                _ => (),
+            }
+        }
+        let mut scope = Scope::new();
+        engine
+            .run_ast_with_scope(&mut scope, &ast)
+            .and_then(|()| validate_scope(&engine, &scope))
+            .map_err(|error| ScriptError::runtime(&name, &error))?;
+        let mut globals = Module::new();
+        for (name, constant, value) in scope.iter() {
+            if constant {
+                globals.set_var(name, value);
+            }
+        }
+        engine.register_static_module("global", globals.into());
+        Ok(Self {
+            name,
+            engine,
+            ast,
+            scope,
+            host,
+            has_start,
+            has_update,
+            invalid_scope: None,
+        })
+    }
+
+    /// Calls the optional start hook. The host decides when to call it.
+    pub fn on_start(&mut self) -> Result<(), ScriptError> {
+        if self.has_start {
+            self.call_hook("on_start", ())?;
+        }
+        Ok(())
+    }
+
+    /// Calls the optional update hook with elapsed time in seconds.
+    pub fn on_update(&mut self, dt: f64) -> Result<(), ScriptError> {
+        if self.has_update {
+            self.call_hook("on_update", (dt,))?;
+        }
+        Ok(())
+    }
+
+    pub fn transform(&self) -> Transform2d {
+        self.host.borrow().transform
+    }
+
+    pub fn set_transform(&mut self, transform: Transform2d) {
+        self.host.borrow_mut().transform = transform;
+    }
+
+    /// Takes the buffered entries in order. New entries are dropped when the buffer is full.
+    pub fn drain_logs(&mut self) -> Vec<LogEntry> {
+        std::mem::take(&mut self.host.borrow_mut().logs)
+    }
+
+    fn call_hook(&mut self, name: &str, args: impl rhai::FuncArgs) -> Result<(), ScriptError> {
+        if let Some(error) = &self.invalid_scope {
+            return Err(error.clone());
+        }
+        let result = self
+            .engine
+            .call_fn_with_options::<Dynamic>(
+                CallFnOptions::new().eval_ast(false),
+                &mut self.scope,
+                &self.ast,
+                name,
+                args,
+            )
+            .and_then(|value| self.engine.ensure_data_size_within_limits(&value))
+            .map_err(|error| ScriptError::runtime(&self.name, &error));
+        if let Err(error) = validate_scope(&self.engine, &self.scope) {
+            let error = ScriptError::runtime(&self.name, &error);
+            self.scope.clear();
+            self.invalid_scope = Some(error.clone());
+            return result.and(Err(error));
+        }
+        result
+    }
+}
+
+fn validate_scope(engine: &Engine, scope: &Scope<'_>) -> Result<(), Box<EvalAltResult>> {
+    scope
+        .iter_raw()
+        .try_for_each(|(_, _, value)| engine.ensure_data_size_within_limits(value))
+}
+
+fn sandbox_engine() -> Engine {
+    let mut engine = Engine::new_raw();
+    ArithmeticPackage::new().register_into_engine(&mut engine);
+    BasicArrayPackage::new().register_into_engine(&mut engine);
+    BasicIteratorPackage::new().register_into_engine(&mut engine);
+    BasicMathPackage::new().register_into_engine(&mut engine);
+    BasicStringPackage::new().register_into_engine(&mut engine);
+    LogicPackage::new().register_into_engine(&mut engine);
+    engine
+        .set_module_resolver(DummyModuleResolver::new())
+        .disable_symbol("import")
+        .disable_symbol("export")
+        .disable_symbol("eval")
+        .disable_symbol("Fn")
+        .set_optimization_level(OptimizationLevel::None)
+        .set_max_operations(MAX_OPERATIONS)
+        .set_max_call_levels(32)
+        .set_max_expr_depths(32, 32)
+        .set_max_variables(128)
+        .set_max_functions(64)
+        .set_max_string_size(4096)
+        .set_max_array_size(256);
+    engine
+}
+
+fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
+    let state = Rc::clone(host);
+    engine.register_fn("get_position", move || -> Array {
+        state.borrow().transform.position.map(Dynamic::from).into()
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("set_position", move |x: FLOAT, y: FLOAT| {
+        state.borrow_mut().transform.position = [x, y];
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("get_rotation", move || state.borrow().transform.rotation);
+    let state = Rc::clone(host);
+    engine.register_fn("set_rotation", move |radians: FLOAT| {
+        state.borrow_mut().transform.rotation = radians;
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("get_scale", move || -> Array {
+        state.borrow().transform.scale.map(Dynamic::from).into()
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("set_scale", move |x: FLOAT, y: FLOAT| {
+        state.borrow_mut().transform.scale = [x, y];
+    });
+    for (name, level) in [
+        ("log_info", LogLevel::Info),
+        ("log_warn", LogLevel::Warn),
+        ("log_error", LogLevel::Error),
+    ] {
+        let state = Rc::clone(host);
+        engine.register_fn(name, move |message: &str| {
+            let mut host = state.borrow_mut();
+            if host.logs.len() < MAX_LOG_ENTRIES {
+                host.logs.push(LogEntry {
+                    level,
+                    message: message.into(),
+                });
+            }
+        });
+    }
+}
 
 pub fn evaluate_integer(source: &str) -> Result<INT, Box<EvalAltResult>> {
-    let mut engine = Engine::new();
-    engine.set_max_operations(10_000);
-    engine.eval(source)
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(
+            EvalAltResult::ErrorDataTooLarge("Script source".into(), Position::NONE).into(),
+        );
+    }
+    sandbox_engine().eval(source)
 }
 
 #[cfg(test)]
@@ -21,5 +374,52 @@ mod tests {
             *evaluate_integer("loop {}").unwrap_err(),
             EvalAltResult::ErrorTooManyOperations(_)
         ));
+    }
+
+    #[test]
+    fn enforces_call_depth_and_container_limits() {
+        for (source, expected) in [
+            ("fn recurse() { recurse(); } recurse();", "Stack overflow"),
+            (
+                "let s = \"xxxx\"; for i in 0..12 { s += s; }",
+                "Length of string",
+            ),
+            (
+                "let xs = [1]; for i in 0..10 { xs = xs + xs; }",
+                "Size of array",
+            ),
+        ] {
+            let error = ScriptInstance::from_source("limit.rhai", source, Transform2d::default())
+                .err()
+                .unwrap_or_else(|| panic!("script should reach a limit: {source}"));
+            assert_eq!(error.kind, ScriptErrorKind::Runtime, "{source}: {error}");
+            assert!(error.message.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_source() {
+        let error = ScriptInstance::from_source(
+            "large.rhai",
+            &" ".repeat(MAX_SOURCE_BYTES + 1),
+            Transform2d::default(),
+        )
+        .err()
+        .expect("script should exceed the size limit");
+        assert_eq!(error.kind, ScriptErrorKind::SourceTooLarge);
+    }
+
+    #[test]
+    fn log_buffer_is_bounded_and_reusable_after_draining() {
+        let mut script = ScriptInstance::from_source(
+            "logging.rhai",
+            "fn on_update(dt) { for i in 0..300 { log_info(\"tick\"); } }",
+            Transform2d::default(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            script.on_update(0.0).unwrap();
+            assert_eq!(script.drain_logs().len(), MAX_LOG_ENTRIES);
+        }
     }
 }
