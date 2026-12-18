@@ -6,8 +6,9 @@ use std::{
 
 use egui::Ui;
 use nova_core::{
-    Actor, Class, DialogueChoice, DialogueNode, DialogueTree, Enemy, Item, ItemEffect, Quest,
-    QuestObjective, QuestReward, RpgDatabase, Skill, Stats, SwitchDef, TargetScope, VariableDef,
+    Actor, Class, DialogueAction, DialogueChoice, DialogueCondition, DialogueNode, DialogueTree,
+    Enemy, Item, ItemEffect, Quest, QuestObjective, QuestReward, RpgDatabase, Skill, Stats,
+    SwitchDef, TargetScope, VariableDef,
 };
 use nova_editor::i18n::{tr, Locale, TextKey};
 
@@ -66,8 +67,6 @@ pub(crate) trait DatabaseEdits {
     fn add_switch(&mut self) -> usize;
     fn add_variable(&mut self) -> usize;
     fn add_dialogue(&mut self) -> usize;
-    fn remove_class(&mut self, idx: usize);
-    fn remove_switch(&mut self, idx: usize);
 }
 
 impl DatabaseEdits for RpgDatabase {
@@ -210,39 +209,6 @@ impl DatabaseEdits for RpgDatabase {
             nodes: vec![new_dialogue_node(1)],
         });
         self.dialogue_trees.len() - 1
-    }
-
-    fn remove_class(&mut self, idx: usize) {
-        if idx >= self.classes.len() {
-            return;
-        }
-        let removed_id = self.classes.remove(idx).id;
-        let fallback_id = self.classes.first().map_or(0, |entry| entry.id);
-        for actor in &mut self.actors {
-            if actor.class_id == removed_id {
-                actor.class_id = fallback_id;
-            }
-        }
-    }
-
-    fn remove_switch(&mut self, idx: usize) {
-        if idx >= self.switches.len() {
-            return;
-        }
-        let removed_id = self.switches.remove(idx).id;
-        for quest in &mut self.quests {
-            quest.objectives.retain(|objective| !matches!(objective, QuestObjective::SetSwitch { switch_id, .. } if *switch_id == removed_id));
-        }
-        for node in self
-            .dialogue_trees
-            .iter_mut()
-            .flat_map(|tree| &mut tree.nodes)
-        {
-            for choice in &mut node.choices {
-                choice.conditions.retain(|condition| !matches!(condition, nova_core::DialogueCondition::SwitchEquals { switch_id, .. } if *switch_id == removed_id));
-                choice.actions.retain(|action| !matches!(action, nova_core::DialogueAction::SetSwitch { switch_id, .. } if *switch_id == removed_id));
-            }
-        }
     }
 }
 
@@ -434,9 +400,9 @@ impl DatabaseEditor {
         }
 
         if self.section == DatabaseSection::SwitchesAndVariables {
-            self.show_switches_and_variables(ui, locale);
+            self.show_switches_and_variables(ui, locale)?;
         } else {
-            self.show_list_and_detail(ui, locale);
+            self.show_list_and_detail(ui, locale)?;
         }
 
         if let Some(err) = error {
@@ -445,9 +411,10 @@ impl DatabaseEditor {
         Ok(())
     }
 
-    fn show_list_and_detail(&mut self, ui: &mut Ui, locale: Locale) {
+    fn show_list_and_detail(&mut self, ui: &mut Ui, locale: Locale) -> Result<(), String> {
         let t = |key| tr(locale, key);
         self.clamp_selection();
+        let mut result = Ok(());
 
         egui::SidePanel::left(ui.id().with("db_list_sidebar"))
             .resizable(true)
@@ -475,7 +442,7 @@ impl DatabaseEditor {
                         .clicked()
                     {
                         if let Some(idx) = self.selected {
-                            self.delete_entry_in_current_section(idx);
+                            result = self.delete_entry_in_current_section(idx, locale);
                             self.clamp_selection();
                         }
                     }
@@ -550,16 +517,20 @@ impl DatabaseEditor {
                 }
                 DatabaseSection::Dialogues => {
                     if let Some(entry) = self.db.dialogue_trees.get_mut(idx) {
-                        show_dialogue_editor(ui, entry, locale);
+                        if let Err(error) = show_dialogue_editor(ui, entry, locale) {
+                            result = Err(error);
+                        }
                     }
                 }
                 DatabaseSection::SwitchesAndVariables => unreachable!(),
             });
         });
+        result
     }
 
-    fn show_switches_and_variables(&mut self, ui: &mut Ui, locale: Locale) {
+    fn show_switches_and_variables(&mut self, ui: &mut Ui, locale: Locale) -> Result<(), String> {
         let t = |key| tr(locale, key);
+        let mut result = Ok(());
         ui.columns(2, |columns| {
             columns[0].horizontal(|ui| {
                 ui.strong(t(TextKey::DbSwitches));
@@ -587,7 +558,11 @@ impl DatabaseEditor {
                     }
                 });
             if let Some(idx) = remove_switch {
-                self.db.remove_switch(idx);
+                let id = self.db.switches[idx].id;
+                result = check_delete(&self.db, RecordRef::Switch(id), locale);
+                if result.is_ok() {
+                    self.db.switches.remove(idx);
+                }
             }
 
             columns[1].horizontal(|ui| {
@@ -616,9 +591,16 @@ impl DatabaseEditor {
                     }
                 });
             if let Some(idx) = remove_var {
-                self.db.variables.remove(idx);
+                let id = self.db.variables[idx].id;
+                match check_delete(&self.db, RecordRef::Variable(id), locale) {
+                    Ok(()) => {
+                        self.db.variables.remove(idx);
+                    }
+                    Err(error) => result = Err(error),
+                }
             }
         });
+        result
     }
 
     fn current_section_summaries(&self) -> Vec<(u32, String)> {
@@ -730,7 +712,23 @@ impl DatabaseEditor {
         }
     }
 
-    fn delete_entry_in_current_section(&mut self, idx: usize) {
+    fn delete_entry_in_current_section(
+        &mut self,
+        idx: usize,
+        locale: Locale,
+    ) -> Result<(), String> {
+        use RecordRef::*;
+        let target = match self.section {
+            DatabaseSection::Classes => self.db.classes.get(idx).map(|entry| Class(entry.id)),
+            DatabaseSection::Skills => self.db.skills.get(idx).map(|entry| Skill(entry.id)),
+            DatabaseSection::Items => self.db.items.get(idx).map(|entry| Item(entry.id)),
+            DatabaseSection::Enemies => self.db.enemies.get(idx).map(|entry| Enemy(entry.id)),
+            DatabaseSection::Quests => self.db.quests.get(idx).map(|entry| Quest(entry.id)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            check_delete(&self.db, target, locale)?;
+        }
         match self.section {
             DatabaseSection::Actors => {
                 if idx < self.db.actors.len() {
@@ -738,7 +736,9 @@ impl DatabaseEditor {
                 }
             }
             DatabaseSection::Classes => {
-                self.db.remove_class(idx);
+                if idx < self.db.classes.len() {
+                    self.db.classes.remove(idx);
+                }
             }
             DatabaseSection::Skills => {
                 if idx < self.db.skills.len() {
@@ -765,6 +765,120 @@ impl DatabaseEditor {
             }
             DatabaseSection::SwitchesAndVariables => {}
         }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RecordRef {
+    Class(u32),
+    Skill(u32),
+    Item(u32),
+    Enemy(u32),
+    Quest(u32),
+    Switch(u32),
+    Variable(u32),
+}
+
+fn check_delete(db: &RpgDatabase, target: RecordRef, locale: Locale) -> Result<(), String> {
+    use RecordRef::*;
+    let mut owners = Vec::new();
+    let mut owner = |key, id, name| owners.push(format!("{} #{id}: {name}", tr(locale, key)));
+    for actor in &db.actors {
+        if match target {
+            Class(id) => actor.class_id == id,
+            Skill(id) => actor.starting_skills.contains(&id),
+            _ => false,
+        } {
+            owner(TextKey::DbActors, actor.id, actor.name.as_str());
+        }
+    }
+    if let Skill(id) = target {
+        for class in &db.classes {
+            if class.learn_skills.values().any(|ids| ids.contains(&id)) {
+                owner(TextKey::DbClasses, class.id, class.name.as_str());
+            }
+        }
+    }
+    for enemy in &db.enemies {
+        if match target {
+            Skill(id) => enemy.skills.contains(&id),
+            Item(id) => enemy.item_drops.contains_key(&id),
+            _ => false,
+        } {
+            owner(TextKey::DbEnemies, enemy.id, enemy.name.as_str());
+        }
+    }
+    if let Enemy(id) = target {
+        for troop in &db.enemy_troops {
+            if troop.members.iter().any(|member| member.enemy_id == id) {
+                owner(TextKey::DbEnemyTroops, troop.id, troop.name.as_str());
+            }
+        }
+    }
+    for quest in &db.quests {
+        if matches!(target, Item(id) if quest.reward.items.contains_key(&id))
+            || quest
+                .objectives
+                .iter()
+                .any(|objective| match (target, objective) {
+                    (Enemy(id), QuestObjective::DefeatEnemy { enemy_id, .. }) => id == *enemy_id,
+                    (Item(id), QuestObjective::CollectItem { item_id, .. }) => id == *item_id,
+                    (Switch(id), QuestObjective::SetSwitch { switch_id, .. }) => id == *switch_id,
+                    _ => false,
+                })
+        {
+            owner(TextKey::DbQuests, quest.id, quest.name.as_str());
+        }
+    }
+    for tree in &db.dialogue_trees {
+        if tree
+            .nodes
+            .iter()
+            .flat_map(|node| &node.choices)
+            .any(|choice| {
+                choice
+                    .conditions
+                    .iter()
+                    .any(|condition| match (target, condition) {
+                        (Switch(id), DialogueCondition::SwitchEquals { switch_id, .. }) => {
+                            id == *switch_id
+                        }
+                        (Variable(id), DialogueCondition::VariableAtLeast { variable_id, .. }) => {
+                            id == *variable_id
+                        }
+                        (Quest(id), DialogueCondition::QuestIs { quest_id, .. }) => id == *quest_id,
+                        _ => false,
+                    })
+                    || choice.actions.iter().any(|action| match (target, action) {
+                        (Switch(id), DialogueAction::SetSwitch { switch_id, .. }) => {
+                            id == *switch_id
+                        }
+                        (Variable(id), DialogueAction::SetVariable { variable_id, .. }) => {
+                            id == *variable_id
+                        }
+                        (Quest(id), DialogueAction::SetQuestStatus { quest_id, .. }) => {
+                            id == *quest_id
+                        }
+                        _ => false,
+                    })
+            })
+        {
+            owner(TextKey::DbDialogues, tree.id, tree.name.as_str());
+        }
+    }
+    delete_result(locale, owners)
+}
+
+fn delete_result(locale: Locale, owners: Vec<String>) -> Result<(), String> {
+    if owners.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} {}",
+            tr(locale, TextKey::DbDeleteReferenced),
+            owners.join("; ")
+        ))
     }
 }
 
@@ -919,7 +1033,11 @@ fn new_dialogue_node(id: u32) -> DialogueNode {
     }
 }
 
-fn show_dialogue_editor(ui: &mut Ui, entry: &mut DialogueTree, locale: Locale) {
+fn show_dialogue_editor(
+    ui: &mut Ui,
+    entry: &mut DialogueTree,
+    locale: Locale,
+) -> Result<(), String> {
     let t = |key| tr(locale, key);
     egui::Grid::new("db_dialogue_grid")
         .num_columns(2)
@@ -979,13 +1097,31 @@ fn show_dialogue_editor(ui: &mut Ui, entry: &mut DialogueTree, locale: Locale) {
         });
     }
     if let Some(id) = removed {
+        delete_result(
+            locale,
+            entry
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.id != id
+                        && node
+                            .choices
+                            .iter()
+                            .any(|choice| choice.target_node_id == Some(id))
+                })
+                .map(|node| {
+                    format!(
+                        "{} #{}: {}",
+                        t(TextKey::DbDialogueNodes),
+                        node.id,
+                        node.speaker
+                    )
+                })
+                .collect(),
+        )?;
         entry.nodes.retain(|node| node.id != id);
-        for choice in entry.nodes.iter_mut().flat_map(|node| &mut node.choices) {
-            if choice.target_node_id == Some(id) {
-                choice.target_node_id = None;
-            }
-        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1016,7 +1152,12 @@ mod tests {
                 let second = editor.duplicate_entry_in_current_section(first);
                 assert_eq!(second, 1);
                 assert_eq!(editor.section_len(), 2);
-                editor.delete_entry_in_current_section(first);
+                if section == DatabaseSection::Classes {
+                    editor.db.actors[0].class_id = editor.db.classes[second].id;
+                }
+                editor
+                    .delete_entry_in_current_section(first, Locale::En)
+                    .unwrap();
                 assert_eq!(editor.section_len(), 1);
             }
         }
@@ -1053,30 +1194,47 @@ mod tests {
     }
 
     #[test]
-    fn deleting_referenced_entries_clears_or_rebinds_links() {
-        let mut db = RpgDatabase::starter_defaults();
-        let second_class_idx = db.add_class();
-        let second_class_id = db.classes[second_class_idx].id;
-        db.actors[0].class_id = second_class_id;
-
-        let switch_id = db.switches[0].id;
-        db.quests[0].objectives.push(QuestObjective::SetSwitch {
-            switch_id,
-            value: true,
-        });
-
-        db.remove_class(second_class_idx);
-        assert_eq!(db.actors[0].class_id, db.classes[0].id);
-
-        // Deleting the final class clears actor class_id to 0, and adding a replacement class rebinds it
-        db.remove_class(0);
-        assert_eq!(db.actors[0].class_id, 0);
-        let replacement_idx = db.add_class();
-        assert_eq!(db.actors[0].class_id, db.classes[replacement_idx].id);
-
-        db.remove_switch(0);
-        assert!(db.quests[0].objectives.iter().all(|objective| !matches!(objective, QuestObjective::SetSwitch { switch_id: id, .. } if *id == switch_id)));
-        db.validate().unwrap();
+    fn deleting_referenced_entries_preserves_records_and_names_owners() {
+        let mut editor = DatabaseEditor::default();
+        let before = editor.db.clone();
+        for locale in Locale::ALL {
+            editor.section = DatabaseSection::Enemies;
+            let error = editor
+                .delete_entry_in_current_section(0, locale)
+                .unwrap_err();
+            assert!(error.starts_with(tr(locale, TextKey::DbDeleteReferenced)));
+            assert!(error.contains(&before.enemy_troops[0].name));
+            assert!(error.contains(&before.quests[0].name));
+            editor.section = DatabaseSection::Classes;
+            let error = editor
+                .delete_entry_in_current_section(0, locale)
+                .unwrap_err();
+            assert!(error.contains(&before.actors[0].name));
+            assert_eq!(editor.db, before);
+        }
+        for (section, owner) in [
+            (DatabaseSection::Skills, before.enemies[0].name.as_str()),
+            (DatabaseSection::Items, before.quests[0].name.as_str()),
+            (
+                DatabaseSection::Quests,
+                before.dialogue_trees[0].name.as_str(),
+            ),
+        ] {
+            editor.section = section;
+            let error = editor
+                .delete_entry_in_current_section(0, Locale::En)
+                .unwrap_err();
+            assert!(error.contains(owner));
+        }
+        for target in [
+            RecordRef::Switch(before.switches[0].id),
+            RecordRef::Variable(before.variables[0].id),
+        ] {
+            let error = check_delete(&editor.db, target, Locale::En).unwrap_err();
+            assert!(error.contains(&before.dialogue_trees[0].name));
+        }
+        assert_eq!(editor.db, before);
+        editor.db.validate().unwrap();
     }
 
     #[test]
