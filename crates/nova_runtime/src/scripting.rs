@@ -30,6 +30,8 @@ struct ScriptBinding {
     entity: Entity,
     script_path: String,
     instance: ScriptInstance,
+    unwrapped_rotation: f64,
+    last_rotation: Quat,
     failed: bool,
 }
 
@@ -79,6 +81,8 @@ impl GameScripts {
                         entity: entities[&entity.id()],
                         script_path: script.path.clone(),
                         instance,
+                        unwrapped_rotation: entity.transform.rotation as f64,
+                        last_rotation: Quat::from_rotation_z(entity.transform.rotation),
                         failed: false,
                     });
                 }
@@ -103,12 +107,14 @@ impl GameScripts {
             }
             let result = binding.instance.on_start();
             flush_logs(binding);
+            let next_transform = binding.instance.transform();
             if let Ok(mut transform) = transforms.get_mut(binding.entity) {
-                if let Err(message) =
-                    apply_script_transform(&mut transform, binding.instance.transform())
-                {
+                if let Err(message) = apply_script_transform(&mut transform, next_transform) {
                     binding.failed = true;
                     new_errors.push(make_error(binding, ScriptPhase::Start, message));
+                } else {
+                    binding.unwrapped_rotation = next_transform.rotation;
+                    binding.last_rotation = transform.rotation;
                 }
             }
             if let Err(err) = result {
@@ -129,18 +135,25 @@ impl GameScripts {
                 continue;
             }
             if let Ok(transform) = transforms.get(binding.entity) {
+                let rotation = if transform.rotation == binding.last_rotation {
+                    binding.unwrapped_rotation
+                } else {
+                    transform.rotation.to_euler(EulerRot::ZYX).0 as f64
+                };
                 binding
                     .instance
-                    .set_transform(from_bevy_transform(transform));
+                    .set_transform(from_bevy_transform(transform, rotation));
             }
             let result = binding.instance.on_update(dt);
             flush_logs(binding);
+            let next_transform = binding.instance.transform();
             if let Ok(mut transform) = transforms.get_mut(binding.entity) {
-                if let Err(message) =
-                    apply_script_transform(&mut transform, binding.instance.transform())
-                {
+                if let Err(message) = apply_script_transform(&mut transform, next_transform) {
                     binding.failed = true;
                     new_errors.push(make_error(binding, ScriptPhase::Update, message));
+                } else {
+                    binding.unwrapped_rotation = next_transform.rotation;
+                    binding.last_rotation = transform.rotation;
                 }
             }
             if let Err(err) = result {
@@ -254,13 +267,13 @@ fn to_script_transform(transform: Transform2D) -> nova_scripting::Transform2d {
     }
 }
 
-fn from_bevy_transform(transform: &Transform) -> nova_scripting::Transform2d {
+fn from_bevy_transform(transform: &Transform, rotation: f64) -> nova_scripting::Transform2d {
     nova_scripting::Transform2d {
         position: [
             transform.translation.x as f64,
             transform.translation.y as f64,
         ],
-        rotation: transform.rotation.to_euler(EulerRot::ZYX).0 as f64,
+        rotation,
         scale: [transform.scale.x as f64, transform.scale.y as f64],
     }
 }

@@ -897,9 +897,8 @@ mod tests {
 
         let mut scene = Scene::new("Scripted platform");
         let platform = scene.spawn("Platform", None).unwrap();
-        *scene.collider_mut(platform).unwrap() = Some(nova_core::Collider::Box {
-            size: [80.0, 10.0],
-        });
+        *scene.collider_mut(platform).unwrap() =
+            Some(nova_core::Collider::Box { size: [80.0, 10.0] });
         *scene.script_mut(platform).unwrap() = Some(nova_core::Script {
             path: "lift.rhai".into(),
         });
@@ -926,6 +925,53 @@ mod tests {
             positions["Ball"].abs_diff_eq(Vec3::new(0.0, 40.0, 0.0), 1e-3),
             "ball={:?}",
             positions["Ball"]
+        );
+    }
+
+    #[test]
+    fn script_rotation_preserves_unwrapped_turns_across_updates() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-rot-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("spinner.rhai"),
+            r#"
+            fn on_update(dt) {
+                let next = get_rotation() + dt * 10.0;
+                set_rotation(next);
+                if next >= 6.283185 {
+                    set_position(1.0, 0.0);
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::new("Spinner");
+        let spinner = scene.spawn("Spinner", None).unwrap();
+        *scene.script_mut(spinner).unwrap() = Some(nova_core::Script {
+            path: "spinner.rhai".into(),
+        });
+
+        let mut app = headless_app_with_script_root(scene, dir.clone());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        // 1st update has dt=0; 4 more updates at 0.2s * 10.0 = 8.0 rad > 2*PI
+        for _ in 0..5 {
+            app.update();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let world = app.world_mut();
+        let (_, transform) = world.query::<(&Name, &Transform)>().single(world).unwrap();
+        assert!(
+            transform
+                .translation
+                .abs_diff_eq(Vec3::new(1.0, 0.0, 0.0), 1e-4),
+            "expected spinner to reach full turn threshold, got {transform:?}"
         );
     }
 }
