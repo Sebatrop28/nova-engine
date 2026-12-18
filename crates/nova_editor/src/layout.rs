@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
@@ -64,10 +64,16 @@ impl EditorLayout {
     fn save(&self, path: &Path) -> io::Result<()> {
         let text =
             ron::ser::to_string(&SavedLayout::V1(self.dock.clone())).map_err(io::Error::other)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, text)
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -148,5 +154,36 @@ mod tests {
         assert!(decode("not valid RON").is_err());
         let incomplete = SavedLayout::V1(DockState::new(vec![Panel::Inspector]));
         assert!(decode(&ron::ser::to_string(&incomplete).unwrap()).is_err());
+    }
+
+    #[test]
+    fn save_replaces_existing_layout_without_leaving_a_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layout.ron");
+        fs::write(&path, "old layout").unwrap();
+        let layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+
+        layout.save(&path).unwrap();
+
+        assert!(decode(&fs::read_to_string(&path).unwrap()).is_ok());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_replace_cleans_up_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("layout.ron");
+        fs::create_dir(&path).unwrap();
+        let layout = EditorLayout {
+            dock: default_dock(),
+            path: None,
+        };
+
+        assert!(layout.save(&path).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
