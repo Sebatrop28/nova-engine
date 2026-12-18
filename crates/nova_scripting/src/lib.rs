@@ -4,8 +4,8 @@ use rhai::{
         ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMathPackage,
         BasicStringPackage, LogicPackage, Package,
     },
-    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, OptimizationLevel, Position, Scope, AST,
-    FLOAT, INT,
+    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, OptimizationLevel, Position,
+    Scope, AST, FLOAT, INT,
 };
 use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc};
 
@@ -203,6 +203,13 @@ impl ScriptInstance {
         engine
             .run_ast_with_scope(&mut scope, &ast)
             .map_err(|error| ScriptError::runtime(&name, &error))?;
+        let mut globals = Module::new();
+        for (name, constant, value) in scope.iter() {
+            if constant {
+                globals.set_var(name, value);
+            }
+        }
+        engine.register_static_module("global", globals.into());
         Ok(Self {
             name,
             engine,

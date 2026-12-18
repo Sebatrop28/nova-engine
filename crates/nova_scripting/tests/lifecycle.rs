@@ -68,6 +68,27 @@ fn source_instances_keep_separate_transforms_and_accept_host_changes() {
     empty.on_update(1.0).unwrap();
 }
 
+#[test]
+fn both_hooks_can_read_initialized_global_constants() {
+    let mut script = ScriptInstance::from_source(
+        "constants.rhai",
+        r#"
+            const SPEED = 3.0 * 2.0;
+            log_info("initialized");
+            fn on_start() { set_rotation(global::SPEED); }
+            fn on_update(dt) { set_rotation(get_rotation() + global::SPEED * dt); }
+        "#,
+        Transform2d::default(),
+    )
+    .unwrap();
+
+    script.on_start().unwrap();
+    assert_eq!(script.transform().rotation, 6.0);
+    script.on_update(0.5).unwrap();
+    assert_eq!(script.transform().rotation, 9.0);
+    assert_eq!(script.drain_logs().len(), 1);
+}
+
 fn load_error(name: &str, source: &str) -> ScriptError {
     ScriptInstance::from_source(name, source, Transform2d::default())
         .err()
