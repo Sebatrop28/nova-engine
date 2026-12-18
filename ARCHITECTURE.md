@@ -489,8 +489,10 @@ simulation; the core scene format only stores the initial authored data.
 - Each fixed tick records the first overlap and normal found for each pair
   across the solver passes, including static-static pairs. It also checks
   trigger overlaps before the first pass so separation cannot mask them.
-  The runtime processes pairs in ascending body-index order (bodies are attached in
-  breadth-first scene hierarchy order, preserving sibling order). Both scripts
+  Triggers still overlapping after separation use the final contact normal
+  for knockback; otherwise they keep the normal from their first overlap.
+  The runtime processes pairs in ascending body-index order (bodies are
+  attached in breadth-first scene hierarchy order, preserving sibling order). Both scripts
   receive the other entity's scene name, lower body index first. Callbacks
   fire once on entry and re-arm after a tick without contact; no exit hook
   is emitted.

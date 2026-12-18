@@ -65,6 +65,12 @@ pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
             }
         }
     }
+    for event in contacts.values_mut().filter(|event| event.is_trigger) {
+        let (a, b) = event.pair;
+        if let Some((normal, _)) = body_contact(&bodies[a], &bodies[b]) {
+            event.normal = normal;
+        }
+    }
     contacts.into_values().collect()
 }
 
@@ -234,6 +240,32 @@ mod tests {
                 .iter()
                 .any(|event| event.pair == (1, 2) && event.is_trigger),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn sustained_trigger_overlap_uses_the_normal_after_solid_separation() {
+        let body = |y, size, dynamic, is_trigger| Body {
+            position: Vec2::new(0.0, y),
+            velocity: Vec2::ZERO,
+            dynamic,
+            collider: Some(Collider::Box { size }),
+            is_trigger,
+        };
+        let mut bodies = [
+            body(0.0, [12.0, 2.0], false, false),
+            body(1.5, [3.0, 2.0], false, true),
+            body(1.3, [2.0, 2.0], true, false),
+        ];
+        let events = step(&mut bodies);
+        assert_eq!(bodies[2].position.y, 2.0);
+        assert_eq!(
+            events.iter().find(|event| event.pair == (1, 2)),
+            Some(&Contact {
+                pair: (1, 2),
+                normal: Vec2::Y,
+                is_trigger: true
+            })
         );
     }
 }
