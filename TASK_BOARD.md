@@ -16,7 +16,6 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | CORE-02 | Core Engine | P4 | The runtime loads and renders standalone 2D RON scenes, including scripted gameplay with keyboard input. Runtime project loading remains open. |
 | EXPORT-03 | Export | P5 | Build the exported sample APK with an installed SDK/NDK, verify scene/assets/scripts on a device or emulator, and document mobile input and graphics constraints. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
-| DOCS-01 | Docs | P6 | Draft a Linux quickstart and a release documentation checklist using only today’s supported bootstrap commands; mark all future workflow steps as planned. |
 
 QA-01 is the remaining P0 follow-up on this board.
 
@@ -24,6 +23,7 @@ QA-01 is the remaining P0 follow-up on this board.
 
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
+| DOCS-01 | Docs | P6 | User guides under `docs/` (`GETTING_STARTED.md`, `SCENES_AND_ASSETS.md`, `SCRIPTING_AND_INPUT.md`, `EXPORTING.md`) and updated `README.md`, verified against the workspace CLI, RON schemas, and Rhai API on `main`. |
 | EDITOR-01 | Editor | P1 | Load and save RON scenes; bind Hierarchy, Inspector, and Scene Viewport to shared scene and selection state; undo and redo scene edits; launch standalone runtime playback. |
 | EDITOR-02 | Editor | P0 | Dockable desktop frame with saved layout, live Console, and a tested undo/redo command stack for future editor actions. No scene-model integration. |
 | EDITOR-03 | Editor | P1 | Docked PNG/audio Asset Browser with import, refresh and undoable Sprite assignment; undoable Script and SpriteAnimation Inspector edits; native desktop export from the File menu with background execution and Console results. |
