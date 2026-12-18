@@ -415,12 +415,12 @@ fn animation_fields(
                 columns,
                 rows,
             } => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(t(TextKey::GridFrame));
                     ui.add(DragValue::new(&mut frame_size[0]).range(1..=u32::MAX));
                     ui.add(DragValue::new(&mut frame_size[1]).range(1..=u32::MAX));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add(
                         DragValue::new(columns)
                             .range(1..=u32::MAX)
@@ -703,6 +703,60 @@ mod tests {
             inspector.0 = Some(Draft::new(doc.selected().unwrap()));
             assert!(!inspector.has_pending_edits(&doc));
         }
+    }
+
+    #[test]
+    fn translated_grid_height_wraps_inside_a_narrow_panel() {
+        let mut animation = default_animation();
+        animation.frames = SpriteFrames::Grid {
+            frame_size: [32, 64],
+            columns: 1,
+            rows: 1,
+        };
+        let mut new_clip = String::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(205.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                animation_fields(ui, &mut animation, &mut new_clip, Locale::Es);
+            });
+        });
+        let field = |value| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == value => {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clipped.clip_rect.contains_rect(bounds));
+                        Some(bounds)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    let rendered = output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) => Some((text.galley.text(), text.pos)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    panic!("frame dimension {value} was not rendered: {rendered:?}");
+                })
+        };
+        let width = field("32");
+        let height = field("64");
+        let label = field(tr(Locale::Es, TextKey::GridFrame));
+        assert!(height.top() >= label.bottom());
+        assert!(height.top() >= width.top());
     }
 
     #[test]

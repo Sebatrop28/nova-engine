@@ -47,7 +47,7 @@ impl AssetBrowser {
         let root = doc.asset_root();
         ui.label(root.display().to_string());
         let (import, refresh) = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 (
                     ui.button(t(TextKey::ImportAssets)).clicked(),
                     ui.button(t(TextKey::Refresh)).clicked(),
@@ -104,6 +104,43 @@ impl AssetBrowser {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn translated_refresh_wraps_inside_a_narrow_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = Document::new(
+            nova_core::Scene::new("Test"),
+            Some(dir.path().join("scene.ron")),
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(170.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut browser = AssetBrowser::default();
+        let output = egui::Context::default().run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                browser.show(ui, &mut doc, false, Locale::Fr).unwrap();
+            });
+        });
+        let button = |key| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == tr(Locale::Fr, key) => {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clipped.clip_rect.contains_rect(bounds));
+                        Some(bounds)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(button(TextKey::Refresh).top() >= button(TextKey::ImportAssets).bottom());
+    }
 
     #[test]
     fn import_and_refresh_index_the_same_texture_and_audio_ids() {
