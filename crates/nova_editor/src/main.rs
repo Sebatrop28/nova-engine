@@ -410,7 +410,12 @@ impl Editor {
             });
             if submit {
                 let output = PathBuf::from(path.trim());
-                match desktop_export::start(document, output.clone()) {
+                let play_snapshot = self.playback.as_ref().and_then(Playback::snapshot_path);
+                match desktop_export::start(
+                    document,
+                    output.clone(),
+                    play_snapshot.map(Path::to_path_buf),
+                ) {
                     Ok(worker) => {
                         info!("Exporting desktop bundle to {}", output.display());
                         self.export = Some(worker);
@@ -534,7 +539,11 @@ impl Editor {
                     self.playback = None;
                     info!("Stopped scene playback");
                 }
-            } else if ui.button("▶ Play").clicked() {
+            } else if ui
+                .add_enabled(self.export.is_none(), Button::new("▶ Play"))
+                .on_disabled_hover_text("Wait for the desktop export to finish.")
+                .clicked()
+            {
                 match Playback::launch(document) {
                     Ok(playback) => {
                         self.playback = Some(playback);

@@ -25,6 +25,7 @@ struct ProjectManifest {
 pub(crate) fn start(
     document: &Document,
     output: PathBuf,
+    play_snapshot: Option<PathBuf>,
 ) -> Result<Receiver<ExportResult>, String> {
     let scene_path = document
         .path
@@ -36,13 +37,18 @@ pub(crate) fn start(
     thread::Builder::new()
         .name("nova-desktop-export".into())
         .spawn(move || {
-            let _ = send.send(run(&scene_path, &scene, &output));
+            let _ = send.send(run(&scene_path, &scene, &output, play_snapshot.as_deref()));
         })
         .map_err(|error| format!("Could not start the export worker: {error}"))?;
     Ok(receive)
 }
 
-fn run(scene_path: &Path, scene: &Scene, output: &Path) -> ExportResult {
+fn run(
+    scene_path: &Path,
+    scene: &Scene,
+    output: &Path,
+    play_snapshot: Option<&Path>,
+) -> ExportResult {
     let scene_on_disk = Scene::load(scene_path).map_err(|error| error.to_string())?;
     if scene_on_disk != *scene {
         return Err("The scene changed on disk. Reopen or save it before exporting.".into());
@@ -50,6 +56,20 @@ fn run(scene_path: &Path, scene: &Scene, output: &Path) -> ExportResult {
     let root = crate::document::find_project_root(scene_path.parent().unwrap_or(Path::new(".")))
         .ok_or("No project.ron found. Save the scene under a project’s scenes/ directory.")?;
     let entry = scene_entry(&root, scene_path)?;
+    if let Some(snapshot) = play_snapshot {
+        let project = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let snapshot = snapshot
+            .canonicalize()
+            .unwrap_or_else(|_| snapshot.to_path_buf());
+        if ["scenes", "assets", "scripts"]
+            .iter()
+            .any(|dir| snapshot.starts_with(project.join(dir)))
+        {
+            return Err(
+                "Stop Play before exporting. Its temporary scene is inside this project.".into(),
+            );
+        }
+    }
     let manifest_path = root.join("project.ron");
     let source = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("Could not read {}: {error}", manifest_path.display()))?;
@@ -129,11 +149,30 @@ mod tests {
     #[test]
     fn export_rejects_unsaved_and_dirty_documents() {
         let mut doc = Document::new(Scene::new("Test"), None);
-        assert!(start(&doc, "bundle".into()).is_err());
+        assert!(start(&doc, "bundle".into(), None).is_err());
         let dir = tempfile::tempdir().unwrap();
         doc.save(&dir.path().join("scene.ron")).unwrap();
         doc.create(None).unwrap();
-        assert!(start(&doc, "bundle".into()).is_err());
+        assert!(start(&doc, "bundle".into(), None).is_err());
+    }
+
+    #[test]
+    fn a_play_snapshot_inside_the_project_prevents_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scenes = root.join("scenes");
+        fs::create_dir(&scenes).unwrap();
+        fs::write(root.join("project.ron"), "").unwrap();
+        let scene = Scene::new("Test");
+        let entry = scenes.join("entry.ron");
+        scene.save(&entry).unwrap();
+        let snapshot = scenes.join(".nova-play-test.ron");
+        scene.save(&snapshot).unwrap();
+        let output = root.join("bundle");
+        assert!(run(&entry, &scene, &output, Some(&snapshot))
+            .unwrap_err()
+            .starts_with("Stop Play"));
+        assert!(!output.exists());
     }
 
     #[test]

@@ -276,7 +276,7 @@ impl PlaySource {
 
 pub(crate) struct Playback {
     child: Child,
-    _source: PlaySource,
+    source: PlaySource,
 }
 
 impl Playback {
@@ -296,10 +296,14 @@ impl Playback {
                     runtime.display()
                 )
             })?;
-        Ok(Self {
-            child,
-            _source: source,
-        })
+        Ok(Self { child, source })
+    }
+
+    pub(crate) fn snapshot_path(&self) -> Option<&Path> {
+        match &self.source {
+            PlaySource::Snapshot(file) => Some(file.path()),
+            PlaySource::Saved(_) => None,
+        }
     }
 
     pub(crate) fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
