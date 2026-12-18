@@ -3,7 +3,9 @@ mod format;
 mod registry;
 
 pub use error::AssetError;
-pub use registry::{AssetRecord, AssetRegistry};
+pub use registry::{
+    is_legacy_texture_path, resolve_legacy_texture_path, AssetRecord, AssetRegistry,
+};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;

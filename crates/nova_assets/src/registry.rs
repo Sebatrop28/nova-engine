@@ -3,7 +3,7 @@ use crate::{AssetError, AssetId, AssetKind, AssetMetadata, AssetSidecar};
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -276,8 +276,37 @@ fn asset_path(root: &Path, relative: &str) -> Result<PathBuf, AssetError> {
         return Err(AssetError::InvalidPath(relative.into()));
     }
 
+    join_without_links(root, Path::new(relative))
+}
+
+/// Checks a scene-relative texture reference without accessing the filesystem.
+pub fn is_legacy_texture_path(relative: &str) -> bool {
+    !relative.contains('\0')
+        && (!cfg!(windows) || !relative.contains(':'))
+        && !matches!(
+            relative.rsplit(std::path::is_separator).next(),
+            Some("" | ".")
+        )
+        && Path::new(relative)
+            .components()
+            .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))
+}
+
+/// Rejects links and non-file targets beneath the selected scene directory.
+pub fn resolve_legacy_texture_path(root: &Path, relative: &str) -> Result<PathBuf, AssetError> {
+    if !is_legacy_texture_path(relative) {
+        return Err(AssetError::InvalidPath(relative.into()));
+    }
+    let path = join_without_links(root, Path::new(relative))?;
+    if existing_metadata(&path)?.is_some_and(|info| !info.is_file()) {
+        return Err(AssetError::InvalidPath(path));
+    }
+    Ok(path)
+}
+
+fn join_without_links(root: &Path, relative: &Path) -> Result<PathBuf, AssetError> {
     let mut path = root.to_path_buf();
-    for component in relative.split('/') {
+    for component in relative {
         path.push(component);
         if existing_metadata(&path)?.is_some_and(|info| info.is_symlink()) {
             return Err(AssetError::InvalidPath(path));

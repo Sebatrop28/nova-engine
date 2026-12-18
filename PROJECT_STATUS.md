@@ -2,8 +2,9 @@
 
 ## Bootstrap scope (P0)
 
-- Cargo workspace with distinct editor and runtime binaries and a shared
-  project model.
+- Six workspace crates: `nova_assets`, `nova_core`, `nova_editor`,
+  `nova_export`, `nova_runtime`, and `nova_scripting`. The runtime binary
+  does not depend on the editor or egui.
 - The Linux editor provides a native window with dockable, resizable Hierarchy,
   Inspector, Scene Viewport, Asset Browser, Console, and Visual Script tabs. Layout is
   restored on startup and can be reset from View → Reset Layout.
@@ -28,9 +29,10 @@
   solid contacts, and health reduction. Optional health and contact damage
   use fixed-tick invulnerability and knockback without editor dependencies.
   Trigger flags, Health, and Damage are authorable in the Inspector with undo/redo.
-- The [audio sample](assets/scenes/audio.ron) demonstrates windowed chime
-  playback by imported asset ID. Audio sources support volume, looping, and
-  autoplay; headless runs validate asset IDs without opening an audio device.
+- The [audio sample](assets/scenes/audio.ron) configures a windowed chime
+  by imported asset ID. Audio sources support volume, looping, and autoplay.
+  Headless runs validate asset IDs without opening an audio device; the QA
+  audit does not verify audible playback or hardware GPU rendering.
 - The editor loads the orbital relay sample on launch and supports New,
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
@@ -77,7 +79,8 @@
 
 ## Work and health
 
-- [Test Report](TEST_REPORT.md) records verification evidence.
+- [Test Report](TEST_REPORT.md) records the workspace audit after PRs #1–#25,
+  with current counts and historical verification separated.
 - [Technical Debt](TECHNICAL_DEBT.md) tracks implementation and portability gaps.
 - The [Task Board](TASK_BOARD.md) contains the next tasks; it does not claim
   that the work is assigned or underway.

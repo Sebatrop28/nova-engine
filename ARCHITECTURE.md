@@ -1,16 +1,15 @@
 # NOVA architecture
 
-NOVA uses a Rust 2021 Cargo workspace. Arrows point from a crate to its
-direct dependencies.
+NOVA uses a six-crate Rust 2021 Cargo workspace. Arrows show the direct
+dependencies between workspace crates.
 
 ```text
-nova_editor    -> nova_core, nova_assets, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
-                  tempfile, tracing, tracing-subscriber
-nova_runtime   -> nova_core, nova_assets, nova_scripting, Bevy
-nova_export    -> nova_core, nova_assets, nova_scripting, Serde, RON
-nova_core      -> nova_assets, Serde, RON
-nova_assets    -> Serde, RON
-nova_scripting -> nova_core, Rhai, Serde, RON
+nova_editor    -> nova_assets, nova_core, nova_scripting
+nova_runtime   -> nova_assets, nova_core, nova_scripting
+nova_export    -> nova_assets, nova_core, nova_scripting
+nova_core      -> nova_assets
+nova_assets    -> (none)
+nova_scripting -> nova_core
 ```
 
 ## Boundaries
@@ -251,7 +250,12 @@ node kinds, and directional connections between named ports:
   through `nova_assets` and passes the registered PNG path to Bevy for
   decoding. A missing ID or non-texture reference is a scene startup error.
   If no ID is set, a legacy `asset_path` is resolved relative to the scene
-  file's directory and may not be absolute or escape that directory.
+  file's directory. The runtime, editor preview, and exporter require
+  relative paths with no parent traversal; a leading `./` is supported.
+  Native legacy texture lookups reject symbolic links below the scene
+  directory, and export rejects them in all packaged content.
+  The runtime does not read Bevy `.meta` files; imported metadata comes
+  from NOVA's `.meta.ron` sidecars.
   If neither reference is set, the sprite is a solid rectangle.
 - `AudioSource` is optional; old scenes need no changes. It specifies an
   imported audio `asset_id`, a finite linear `volume` in `0.0..=1.0`
@@ -435,6 +439,7 @@ readers so scene, asset ID, and script lookups retain their desktop semantics.
 The exporter itself does not link the runtime, Bevy, or the editor.
 See the generated README for installing the SDK/NDK and building a debug
 APK via Gradle and `cargo-ndk` (ARM64 device or x86_64 emulator).
+APK assembly and execution on a device or emulator remain unverified.
 
 ## WebAssembly export
 

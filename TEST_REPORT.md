@@ -1,5 +1,54 @@
 # NOVA test report
 
+## Workspace audit after PRs #1–#25
+
+The baseline is `main` at `c52295e`; its first-parent history contains
+all 25 PRs (#1 through #25). The workspace has six crates. The checks
+below were run locally on Ubuntu 22.04.5 LTS (x86-64), Rust 1.100.0.
+Hosted Linux and Windows results are recorded on the QA pull request;
+local Linux results do not imply a Windows pass.
+
+| Linux check | `main` at `c52295e` | QA hardening branch |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. | Exit 0. |
+| `cargo test --workspace --locked` | 191 passed, 0 failed. | 192 passed, 0 failed. |
+| `cargo check -p nova_runtime --target wasm32-unknown-unknown --locked` | Exit 0. | Exit 0. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Exit 0. | Exit 0. |
+
+Linux QA branch totals: 18 assets, 29 core, 62 editor, 21 export,
+35 runtime, and 27 scripting. On `main`, the runtime had 34 tests; all
+other crate totals were the same. In both smoke runs the runtime exited
+without a display and the editor opened and closed under Xvfb using Mesa
+llvmpipe (software rendering).
+
+- **Separation:** `cargo tree -p nova_runtime --locked` contains no
+  `nova_editor`, `bevy_egui`, or other egui crates.
+  `cargo tree -p nova_export --locked --edges normal` contains no editor,
+  runtime, Bevy, or egui crates.
+- **Script boundary:** scripting tests cover rejection of imports, dynamic
+  evaluation, filesystem calls, and blocking sleep, plus source, operation,
+  call-depth, data-size, and host-state limits. Rhai limits are in-process,
+  not OS isolation. Native script paths are validated by the scene loader
+  and checked for links below the scene directory before loading.
+- **Asset and export boundary:** the registry checks relative asset paths,
+  file types, and sidecars. The exporter rejects links in packaged content
+  and validates scene references and output placement. A native scene-loader
+  regression test covers both linked parent directories and linked files
+  for legacy textures; a leading `./` remains valid.
+- **Determinism:** headless physics tests use manual time and compare
+  frame cadences; the Star Collector replay checks event order and
+  outcomes in both the source project and a relocated desktop bundle.
+- **Not verified by this audit:** Android APK assembly or device/emulator
+  startup, audible windowed playback, or hardware GPU rendering. Android
+  tests validate project generation only; the Linux Xvfb smoke test checks
+  editor window lifecycle, not visual fidelity. The Wasm compile check
+  does not exercise a browser or cross-browser compatibility.
+
+**Historical feature verification:** the sections below preserve evidence from earlier
+changes. Their test totals are historical, not current workspace counts.
+
 ## Star Collector vertical slice
 
 Run `cargo test --locked -p nova_export --test export star_collector_plays_headlessly_and_exports_to_all_targets`
@@ -10,13 +59,10 @@ the visual script puts in the hangar. The same replay runs in a relocated
 Desktop export, and the Android and WebAssembly export commands verify
 project generation and packaged asset and script contents.
 
-The Linux workspace run completed with 183 tests passed and no failures,
-including the new export integration and Rhai numeric-state tests.
-
 This check does not build an APK or execute the Wasm in a browser. Headless
 runtime checks do not validate graphics or audible output.
 
-Baseline workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Earlier workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. Hosted CI runs on Linux and Windows; consult the pull request
 checks for the result on each platform.
 

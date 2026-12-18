@@ -8,7 +8,7 @@ mod wasm;
 pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 pub use wasm::{export_wasm, WasmExportManifest};
 
-use nova_assets::{AssetId, AssetKind, AssetRegistry};
+use nova_assets::{is_legacy_texture_path, AssetId, AssetKind, AssetRegistry};
 use nova_core::{Scene, Script};
 use nova_scripting::visual::VisualScriptGraph;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::{
     fmt,
     fs::{self, Metadata},
     io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -128,8 +128,6 @@ impl ValidatedProject {
             ))
         })?;
         let entry = root.join(&project.entry_scene);
-        require_file(&entry, "entry scene")?;
-
         let mut files = ProjectFiles::default();
         files.collect(root, Path::new(SCENES))?;
         for directory in [ASSETS, SCRIPTS] {
@@ -137,6 +135,7 @@ impl ValidatedProject {
                 files.collect(root, Path::new(directory))?;
             }
         }
+        require_file(&entry, "entry scene")?;
         let assets = root.join(ASSETS);
         let registry = if assets.is_dir() {
             at(&assets, AssetRegistry::load_imported_dir(&assets))?
@@ -333,18 +332,14 @@ fn validate_scene(
                 &context,
             )?;
         } else if let Some(relative) = &sprite.asset_path {
-            let texture = Path::new(relative);
-            if relative.ends_with(std::path::is_separator)
+            if !is_legacy_texture_path(relative)
                 || (packaged.is_some() && relative.contains(['\\', ':']))
-                || !texture
-                    .components()
-                    .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
             {
                 return Err(ExportError(format!(
                     "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
                 )));
             }
-            let texture = directory.join(texture);
+            let texture = directory.join(relative);
             require_file(&texture, &context)?;
             if let Some(paths) = packaged {
                 paths.require_exact_path(&texture, &context)?;

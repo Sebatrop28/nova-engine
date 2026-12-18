@@ -7,24 +7,27 @@ mod scripting;
 mod web;
 
 use audio::AudioAssets;
-#[cfg(not(target_arch = "wasm32"))]
-use bevy::{asset::AssetPlugin, transform::TransformPlugin};
 use bevy::{
     asset::{io::AssetSource, AssetPath},
     math::Affine3A,
     prelude::*,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use nova_assets::AssetRegistry;
+use bevy::{
+    asset::{AssetMetaCheck, AssetPlugin},
+    transform::TransformPlugin,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use nova_assets::{resolve_legacy_texture_path, AssetRegistry};
 use nova_assets::{AssetId, AssetKind};
 use nova_core::{Damage, EntityId, Health, HealthState, RigidBody, Scene, Transform2D};
 #[cfg(not(target_arch = "wasm32"))]
 use nova_core::{InputKey, InputMap};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{collections::BTreeMap, ffi::OsString};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -116,7 +119,11 @@ impl Args {
             None => (Scene::from_ron(SAMPLE_SCENE), "sample scene".into()),
         };
         let scene = scene.map_err(|error| format!("{source}: {error}"))?;
-        validate_sprite_paths(&scene).map_err(|error| format!("{source}: {error}"))?;
+        let root = self.asset_directory()?;
+        validate_sprite_paths(&scene, |path| {
+            resolve_legacy_texture_path(&root, path).is_ok()
+        })
+        .map_err(|error| format!("{source}: {error}"))?;
         Ok(scene)
     }
 
@@ -132,7 +139,7 @@ impl Args {
     }
 }
 
-fn validate_sprite_paths(scene: &Scene) -> Result<(), String> {
+fn validate_sprite_paths(scene: &Scene, is_valid: impl Fn(&str) -> bool) -> Result<(), String> {
     for entity in scene.entities() {
         if let Some(path) = entity
             .sprite
@@ -140,7 +147,7 @@ fn validate_sprite_paths(scene: &Scene) -> Result<(), String> {
             .filter(|sprite| sprite.asset_id.is_none())
             .and_then(|sprite| sprite.asset_path.as_deref())
         {
-            if AssetPath::from_path(Path::new(path)).is_unapproved() {
+            if !is_valid(path) {
                 return Err(format!(
                     "sprite texture path {path:?} for entity {} must be relative to and stay inside the scene directory",
                     entity.id()
@@ -327,6 +334,7 @@ fn run(args: Args) -> Result<AppExit, String> {
             DefaultPlugins
                 .set(AssetPlugin {
                     file_path,
+                    meta_check: AssetMetaCheck::Never,
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -634,6 +642,7 @@ fn local_transform(transform: Transform2D) -> Transform {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use nova_assets::is_legacy_texture_path;
 
     #[test]
     fn headless_runtime_updates_without_a_window_plugin() {
@@ -685,7 +694,9 @@ mod tests {
         let sprite = scene.spawn("Ship", None).unwrap();
         for (path, valid) in [
             ("textures/ship.png", true),
+            ("./textures/ship.png", true),
             ("textures/../../ship.png", false),
+            ("textures/../ship.png", false),
             ("../textures/ship.png", false),
             ("/textures/ship.png", false),
         ] {
@@ -696,13 +707,56 @@ mod tests {
                 size: [32.0; 2],
             });
             if valid {
-                validate_sprite_paths(&scene).unwrap();
+                validate_sprite_paths(&scene, is_legacy_texture_path).unwrap();
             } else {
-                let error = validate_sprite_paths(&scene).unwrap_err();
+                let error = validate_sprite_paths(&scene, is_legacy_texture_path).unwrap_err();
                 assert!(error.contains(path));
                 assert!(error.contains("must be relative to and stay inside the scene directory"));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scene_loader_rejects_linked_legacy_textures() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let root = std::env::temp_dir().join(AssetId::generate().as_str());
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("textures")).unwrap();
+        fs::write(root.join("textures/ship.png"), []).unwrap();
+        symlink("textures", root.join("linked")).unwrap();
+        symlink("textures/ship.png", root.join("ship.png")).unwrap();
+        let scene_path = root.join("scene.ron");
+        let args = Args {
+            scene: Some(scene_path.clone()),
+            ..Args::default()
+        };
+        let mut scene = Scene::new("Textures");
+        let entity = scene.spawn("Ship", None).unwrap();
+        for (path, valid) in [
+            ("./textures/ship.png", true),
+            ("linked/ship.png", false),
+            ("ship.png", false),
+        ] {
+            *scene.sprite_mut(entity).unwrap() = Some(nova_core::Sprite {
+                asset_id: None,
+                asset_path: Some(path.into()),
+                color: [1.0; 4],
+                size: [1.0; 2],
+            });
+            scene.save(&scene_path).unwrap();
+            if valid {
+                args.load_scene().unwrap();
+            } else {
+                let error = args.load_scene().unwrap_err();
+                assert!(
+                    error.contains(path) && error.contains("stay inside"),
+                    "{error}"
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
