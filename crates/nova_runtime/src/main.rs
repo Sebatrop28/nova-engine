@@ -822,9 +822,9 @@ mod tests {
             });
             scene.save(&scene_path).unwrap();
             if valid {
-                args.load_scene().unwrap();
+                load_scene(args.scene.as_deref(), None).unwrap();
             } else {
-                let error = args.load_scene().unwrap_err();
+                let error = load_scene(args.scene.as_deref(), None).unwrap_err();
                 assert!(
                     error.contains(path) && error.contains("stay inside"),
                     "{error}"
