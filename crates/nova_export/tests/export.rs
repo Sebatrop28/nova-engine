@@ -135,6 +135,7 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
         "android.app.NativeActivity",
         "android:label=\"@string/app_name\"",
         "android:exported=\"true\"",
+        "android:configChanges=\"orientation|screenSize|keyboardHidden|uiMode\"",
         "android:name=\"android.app.lib_name\" android:value=\"nova_runtime\"",
         "android.intent.category.LAUNCHER",
     ] {

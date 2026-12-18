@@ -4,7 +4,7 @@
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="nova_runtime" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
