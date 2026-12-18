@@ -25,8 +25,9 @@ nova_scripting -> Rhai, Serde, RON
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
   with `cargo build -p nova_runtime --locked`.
-- **Export:** validates project data and packages a prebuilt native runtime
-  as a file; it neither links the runtime nor depends on Bevy or the editor.
+- **Export:** validates project data and packages a prebuilt desktop runtime
+  or a standalone Android or web build project. It neither links the runtime
+  nor depends on Bevy or the editor.
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
 - **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
@@ -396,6 +397,25 @@ readers so scene, asset ID, and script lookups retain their desktop semantics.
 The exporter itself does not link the runtime, Bevy, or the editor.
 See the generated README for installing the SDK/NDK and building a debug
 APK via Gradle and `cargo-ndk` (ARM64 device or x86_64 emulator).
+
+## WebAssembly export
+
+`nova_export --target wasm <project.ron> <output-directory>` (or
+`nova_export::export_wasm`) validates every project scene and its referenced
+assets and scripts before writing a relocatable web build. Like Android,
+web export checks packaged paths for exact case and referenced scripts for UTF-8.
+It does not need a Wasm toolchain at export time.
+
+The generated bundle contains `index.html`, a JS bootstrap, `build.sh`,
+`export.ron`, a README, and the project content. The standalone Cargo workspace
+under `build/` snapshots the same runtime sources used by the engine. Build
+with `sh build.sh` to produce the browser JS/Wasm pair in `pkg/`.
+
+On `wasm32-unknown-unknown` the runtime starts on the page's canvas instead
+of parsing a native command line. The entry scene, its referenced Rhai
+sources, and an imported-asset ID table are compiled into the module; Bevy
+fetches texture and audio payloads over HTTP. The web build uses WebGL2,
+does not read a local filesystem, and uses the default keyboard input map.
 
 ## Sprite animation
 

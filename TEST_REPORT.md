@@ -70,6 +70,25 @@ content (including scene-relative scripts and asset sidecars).
 The tests are in the existing Linux and Windows workspace CI matrix and
 require no JDK, Gradle, Android SDK, or NDK. They do not build or run an APK.
 
+## WebAssembly export coverage
+
+- `cargo check -p nova_runtime --target wasm32-unknown-unknown --locked`
+  completed without warnings. The target's normal dependency tree contains
+  no `nova_editor`, `bevy_egui`, or `egui`.
+- The exporter integration suite covers offline bundle generation and
+  relocation by removing the source and checking the manifest, build inputs,
+  bootstrap, and copied payloads. It also covers a project without assets or
+  scripts, malformed scenes, missing asset and script references, and CLI
+  usage errors. These tests require no Wasm toolchain or browser.
+- Built a generated bundle with `sh build.sh` and wasm-bindgen 0.2.130.
+  Headless Chrome 156 on Linux with SwiftShader/WebGL2 loaded the generated
+  JS/Wasm and fetched and rendered the imported Orbital Relay PNG on the
+  800×540 canvas. This check did not exercise keyboard input, scripting,
+  animation, or audio.
+- The web runtime requires HTTP and WebGL2 and uses the default keyboard map.
+  Native CLI options and filesystem watching are unavailable. Audio autoplay
+  is subject to browser policy; audible playback is not verified.
+
 ## Input action coverage
 
 - `nova_core`: standalone binding maps parse custom action names, reject

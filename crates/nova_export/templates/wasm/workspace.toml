@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/nova_assets", "crates/nova_core", "crates/nova_runtime", "crates/nova_scripting"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+nova_assets = { path = "crates/nova_assets" }
+nova_core = { path = "crates/nova_core" }
+nova_scripting = { path = "crates/nova_scripting" }
+bevy = { version = "=0.17.3", default-features = false, features = ["std", "async_executor", "bevy_core_pipeline", "bevy_log", "bevy_winit"] }
+ron = "=0.11.0"
+rhai = "=1.25.1"
+serde = { version = "=1.0.228", features = ["derive"] }

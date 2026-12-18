@@ -1,5 +1,6 @@
 use nova_export::{
-    export, export_android, AndroidExportConfig, AndroidExportManifest, ExportManifest,
+    export, export_android, export_wasm, AndroidExportConfig, AndroidExportManifest,
+    ExportManifest, WasmExportManifest,
 };
 use std::{
     fs,
@@ -67,6 +68,124 @@ impl Sample {
         assert!(error.to_string().contains(expected), "{error}");
         assert!(!self.bundle.exists());
     }
+}
+
+#[test]
+fn cli_generates_a_relocatable_web_project_without_a_toolchain() {
+    let sample = Sample::new();
+    let mut scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = scene.entities()[0].id();
+    *scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "scripts/relay.rhai".into(),
+    });
+    sample.write(ENTRY, scene.to_ron().unwrap());
+    let output = Command::new(EXPORTER)
+        .args(["--target", "wasm"])
+        .arg(&sample.manifest)
+        .arg(&sample.bundle)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_success(output);
+
+    let expected: Vec<_> = [
+        ENTRY,
+        "scenes/second.ron",
+        TEXTURE,
+        SIDECAR,
+        "scenes/Relay Area/scripts/relay.rhai",
+        "scripts/common.rhai",
+    ]
+    .into_iter()
+    .map(|path| (path, fs::read(sample.project.join(path)).unwrap()))
+    .collect();
+    fs::remove_dir_all(&sample.project).unwrap();
+    let moved = sample.dir.path().join("relocated web project");
+    fs::rename(sample.bundle, &moved).unwrap();
+    let read = |path| fs::read_to_string(moved.join(path)).unwrap();
+    for (path, bytes) in expected {
+        assert_eq!(fs::read(moved.join(path)).unwrap(), bytes, "{path}");
+    }
+    assert_eq!(
+        ron::from_str::<WasmExportManifest>(&read("export.ron")).unwrap(),
+        WasmExportManifest {
+            version: 1,
+            name: "Orbital Relay Export".into(),
+            platform: "wasm".into(),
+            target: "wasm32-unknown-unknown".into(),
+            entry_scene: ENTRY.into(),
+            assets_dir: "assets".into(),
+            launcher: "index.html".into(),
+        }
+    );
+    assert!(read("index.html").contains("id=\"nova-game\""));
+    assert!(read("bootstrap.js").contains("./pkg/nova_runtime.js"));
+    assert!(read("build.sh").contains("wasm-bindgen --target web"));
+    assert!(!read("build.sh").contains('\r'));
+    assert!(read("README.md").contains("sh build.sh"));
+    assert!(read("build/Cargo.toml").contains("crates/nova_runtime"));
+    assert!(!read("build/Cargo.toml").contains("nova_editor"));
+    assert!(moved.join("build/Cargo.lock").is_file());
+    assert!(moved.join("build/crates/nova_runtime/src/web.rs").is_file());
+    let content = read("build/crates/nova_runtime/src/web_content.rs");
+    assert!(content.contains(ENTRY));
+    assert!(content.contains("scenes/Relay Area/scripts/relay.rhai"));
+    assert!(content.contains(
+        r#"("orbital-relay-patch", "textures/orbital-relay.png", AssetKind::Texture2d)"#
+    ));
+    assert!(!moved.join("pkg").exists());
+}
+
+#[test]
+fn web_export_accepts_a_project_without_assets_or_scripts() {
+    let sample = Sample::new();
+    sample.write(ENTRY, include_str!("../../../assets/scenes/sample.ron"));
+    fs::remove_dir_all(sample.project.join("assets")).unwrap();
+    fs::remove_dir_all(sample.project.join("scripts")).unwrap();
+    export_wasm(&sample.manifest, &sample.bundle).unwrap();
+    assert!(sample.bundle.join("assets").is_dir());
+    assert!(!sample.bundle.join("scripts").exists());
+}
+
+#[test]
+fn web_cli_reports_invalid_projects_without_writing_output() {
+    let sample = Sample::new();
+    let run = |expected: &str| {
+        let output = Command::new(EXPORTER)
+            .args(["--target", "wasm"])
+            .arg(&sample.manifest)
+            .arg(&sample.bundle)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!sample.bundle.exists());
+    };
+    sample.write("scenes/second.ron", "invalid RON");
+    run("second.ron");
+    fs::remove_file(sample.project.join("scenes/second.ron")).unwrap();
+    fs::remove_file(sample.project.join(SIDECAR)).unwrap();
+    run("missing asset ID");
+    sample.write(SIDECAR, METADATA);
+    let mut scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = scene.entities()[0].id();
+    *scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "missing.rhai".into(),
+    });
+    sample.write(ENTRY, scene.to_ron().unwrap());
+    run("script on entity");
+}
+
+#[test]
+fn web_cli_requires_project_and_output() {
+    let output = Command::new(EXPORTER)
+        .args(["--target", "wasm", "project.ron"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("--target wasm <project.ron> <output-directory>"));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use crate::{
-    at, bundle_path, encode_manifest, write_bundle, ExportError, ValidatedProject, ASSETS,
-    EXPORT_MANIFEST, VERSION,
+    at, bundle_path, encode_manifest, write_bundle, write_file, ExportError, ValidatedProject,
+    ASSETS, EXPORT_MANIFEST, VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -90,7 +90,7 @@ pub fn export_android(
     output: &Path,
 ) -> Result<AndroidExportManifest, ExportError> {
     config.validate()?;
-    let project = ValidatedProject::load(project_manifest, true)?;
+    let project = ValidatedProject::load(project_manifest, Some("Android"))?;
     let packaged_files = runtime::packaged_files(&project.files)?;
     let output = bundle_path(output, &project.root)?;
     let manifest = AndroidExportManifest {
@@ -165,13 +165,6 @@ fn strings_xml(label: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\&quot;");
     format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">\"{escaped}\"</string>\n</resources>\n")
-}
-
-fn write_file(output: &Path, relative: &str, contents: &str) -> Result<(), ExportError> {
-    let path = output.join(relative);
-    let parent = path.parent().expect("file has a parent");
-    at(parent, fs::create_dir_all(parent))?;
-    at(&path, fs::write(&path, contents))
 }
 
 #[cfg(test)]

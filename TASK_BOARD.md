@@ -16,6 +16,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | SCRIPT-02 | Scripting | P3 | Done in `nova_scripting`: versioned RON node graphs, typed ports and validation, and deterministic Rhai generation tested through `ScriptInstance`. Editor authoring and direct scene integration are separate work. |
 | CORE-02 | Core Engine | P4 | The runtime loads and renders standalone 2D RON scenes, including scripted gameplay with keyboard input. Runtime project loading remains open. |
 | EXPORT-03 | Export | P5 | Build the exported sample APK with an installed SDK/NDK, verify scene/assets/scripts on a device or emulator, and document mobile input and graphics constraints. |
+| EXPORT-05 | Export | P5 | Expand web verification to additional browser and graphics configurations and confirm audible playback under browser autoplay policies. |
 | QA-01 | QA | P0 | Add a Linux runtime smoke check that runs with no display and a dependency check that fails if the runtime acquires editor/UI dependencies. Do not touch the editor. |
 
 QA-01 is the remaining P0 follow-up on this board.
@@ -32,3 +33,4 @@ QA-01 is the remaining P0 follow-up on this board.
 | PLAY-03 | Gameplay | P2 | Optional `AudioSource` components with imported audio IDs, volume, looping, and autoplay; includes a WAV chime scene and headless runtime coverage. |
 | EXPORT-01 | Export | P5 | Linux and Windows desktop export CLI with project and asset validation, native runtime bundling, launchers, and a relocatable headless sample check. |
 | EXPORT-02 | Export | P5 | Android CLI and library target with config and content validation, standalone Gradle/native runtime project generation, and SDK-free workspace tests. |
+| EXPORT-04 | Export | P5 | Web CLI and library target with validated project bundles, standalone Wasm build and browser bootstrap, and toolchain-free export tests. |
