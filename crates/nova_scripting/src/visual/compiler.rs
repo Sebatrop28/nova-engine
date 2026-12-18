@@ -157,6 +157,11 @@ fn action(
         NodeKind::Rotate => format!("set_rotation(get_rotation() + {});", ref_for("radians")),
         NodeKind::SetPosition => format!("set_position({}, {});", ref_for("x"), ref_for("y")),
         NodeKind::Log { message } => format!("log_info({});", literal(message, node)?),
+        NodeKind::PlayAnimation { clip } => format!("play_animation({});", literal(clip, node)?),
+        NodeKind::StopAnimation => "stop_animation();".into(),
+        NodeKind::PlayAudio => "play_audio();".into(),
+        NodeKind::StopAudio => "stop_audio();".into(),
+        NodeKind::SetAudioVolume => format!("set_audio_volume({});", ref_for("volume")),
         _ => return Ok(()),
     };
     source.line(&format!("                {statement}"))?;

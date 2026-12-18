@@ -9,7 +9,14 @@ use rhai::{
     OptimizationLevel, Position, Scope, AST, FLOAT, INT,
 };
 use std::{
-    cell::RefCell, collections::HashMap, fmt, fs::File, io::Read, path::Path, rc::Rc, sync::Arc,
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    fmt,
+    fs::File,
+    io::Read,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
 };
 
 pub mod visual;
@@ -17,6 +24,7 @@ pub mod visual;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_OPERATIONS: u64 = 10_000;
 const MAX_LOG_ENTRIES: usize = 256;
+const MAX_COMMANDS: usize = 256;
 const MAX_STRING_BYTES: usize = 4096;
 const MAX_VARIABLES: usize = 128;
 const MAX_STATE_KEYS: usize = 32;
@@ -59,6 +67,16 @@ pub enum LogLevel {
 pub struct LogEntry {
     pub level: LogLevel,
     pub message: String,
+}
+
+/// Playback requests for the entity that owns the script. The runtime applies them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptCommand {
+    PlayAnimation { clip: String },
+    StopAnimation,
+    PlayAudio,
+    StopAudio,
+    SetAudioVolume { volume: f64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +156,25 @@ struct HostState {
     transform: Transform2d,
     health: Option<HealthState>,
     logs: Vec<LogEntry>,
+    commands: VecDeque<ScriptCommand>,
     numbers: HashMap<String, FLOAT>,
+}
+
+impl HostState {
+    fn queue_command(&mut self, command: ScriptCommand) {
+        if self.commands.len() == MAX_COMMANDS {
+            self.commands.pop_front();
+        }
+        self.commands.push_back(command);
+    }
+
+    fn queue_audio_volume(&mut self, volume: FLOAT) -> Result<(), Box<EvalAltResult>> {
+        if !(0.0..=1.0).contains(&volume) {
+            return Err("audio volume must be finite and in 0.0..=1.0".into());
+        }
+        self.queue_command(ScriptCommand::SetAudioVolume { volume });
+        Ok(())
+    }
 }
 
 /// An isolated script scope bound to one entity's local transform.
@@ -219,6 +255,7 @@ impl ScriptInstance {
             transform,
             health,
             logs: Vec::new(),
+            commands: VecDeque::new(),
             numbers: HashMap::new(),
         }));
         let mut engine = sandbox_engine();
@@ -337,6 +374,11 @@ impl ScriptInstance {
     /// Takes the buffered entries in order. New entries are dropped when the buffer is full.
     pub fn drain_logs(&mut self) -> Vec<LogEntry> {
         std::mem::take(&mut self.host.borrow_mut().logs)
+    }
+
+    /// Takes pending playback requests in call order. A full buffer drops its oldest request.
+    pub fn drain_commands(&mut self) -> Vec<ScriptCommand> {
+        std::mem::take(&mut self.host.borrow_mut().commands).into()
     }
 
     fn call_hook(
@@ -499,6 +541,37 @@ fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
             .as_mut()
             .is_some_and(|health| health.apply_damage(amount as f64))
     });
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "play_animation",
+        move |clip: &str| -> Result<(), Box<EvalAltResult>> {
+            if clip.is_empty() || clip.len() > MAX_STRING_BYTES {
+                return Err("invalid animation clip name".into());
+            }
+            state
+                .borrow_mut()
+                .queue_command(ScriptCommand::PlayAnimation { clip: clip.into() });
+            Ok(())
+        },
+    );
+    for (name, command) in [
+        ("stop_animation", ScriptCommand::StopAnimation),
+        ("play_audio", ScriptCommand::PlayAudio),
+        ("stop_audio", ScriptCommand::StopAudio),
+    ] {
+        let state = Rc::clone(host);
+        engine.register_fn(name, move || {
+            state.borrow_mut().queue_command(command.clone())
+        });
+    }
+    let state = Rc::clone(host);
+    engine.register_fn("set_audio_volume", move |volume: FLOAT| {
+        state.borrow_mut().queue_audio_volume(volume)
+    });
+    let state = Rc::clone(host);
+    engine.register_fn("set_audio_volume", move |volume: INT| {
+        state.borrow_mut().queue_audio_volume(volume as FLOAT)
+    });
     for (name, level) in [
         ("log_info", LogLevel::Info),
         ("log_warn", LogLevel::Warn),
@@ -641,5 +714,119 @@ mod tests {
             script.on_update(0.0).unwrap();
             assert_eq!(script.drain_logs().len(), MAX_LOG_ENTRIES);
         }
+    }
+
+    #[test]
+    fn playback_commands_are_isolated_and_drained_in_call_order() {
+        let source = r#"
+            fn on_start() {
+                play_animation("walk");
+                set_audio_volume(0);
+                play_audio();
+            }
+            fn on_update(dt) {
+                stop_animation();
+                set_audio_volume(dt);
+                set_audio_volume(1);
+                stop_audio();
+            }
+        "#;
+        let mut script =
+            ScriptInstance::from_source("playback.rhai", source, Transform2d::default()).unwrap();
+        let mut other =
+            ScriptInstance::from_source("other.rhai", source, Transform2d::default()).unwrap();
+        assert!(script.drain_commands().is_empty());
+        script.on_start().unwrap();
+        script.on_update(0.5).unwrap();
+        assert!(other.drain_commands().is_empty());
+        assert_eq!(
+            script.drain_commands(),
+            [
+                ScriptCommand::PlayAnimation {
+                    clip: "walk".into(),
+                },
+                ScriptCommand::SetAudioVolume { volume: 0.0 },
+                ScriptCommand::PlayAudio,
+                ScriptCommand::StopAnimation,
+                ScriptCommand::SetAudioVolume { volume: 0.5 },
+                ScriptCommand::SetAudioVolume { volume: 1.0 },
+                ScriptCommand::StopAudio,
+            ]
+        );
+        assert!(script.drain_commands().is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_playback_arguments_without_queuing_commands() {
+        let source = r#"
+            fn on_collision(clip) { play_animation(clip); }
+            fn on_update(dt) { set_audio_volume(dt); }
+            fn on_start() { set_audio_volume(2); }
+        "#;
+        let mut script =
+            ScriptInstance::from_source("playback.rhai", source, Transform2d::default()).unwrap();
+        let error = script.on_collision("").unwrap_err();
+        assert_eq!(error.kind, ScriptErrorKind::Runtime);
+        assert!(
+            error.message.contains("invalid animation clip name"),
+            "{error}"
+        );
+        let clip = "é".repeat(MAX_STRING_BYTES / 2);
+        assert_eq!(
+            script.on_collision(&format!("{clip}x")).unwrap_err().kind,
+            ScriptErrorKind::Runtime
+        );
+        assert_eq!(
+            script.on_start().unwrap_err().kind,
+            ScriptErrorKind::Runtime
+        );
+        for volume in [-0.1, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = script.on_update(volume).unwrap_err();
+            assert_eq!(error.kind, ScriptErrorKind::Runtime);
+            assert!(error.message.contains("audio volume"), "{error}");
+        }
+        assert!(script.drain_commands().is_empty());
+        script.on_collision(&clip).unwrap();
+        assert_eq!(
+            script.drain_commands(),
+            [ScriptCommand::PlayAnimation { clip }]
+        );
+    }
+
+    #[test]
+    fn command_buffer_is_bounded_and_reusable_after_draining() {
+        let source = format!(
+            "fn on_start() {{ for i in 0..{MAX_COMMANDS} {{ play_audio(); }} }}
+             fn on_update(dt) {{ stop_audio(); }}"
+        );
+        let mut script =
+            ScriptInstance::from_source("playback.rhai", &source, Transform2d::default()).unwrap();
+        script.on_start().unwrap();
+        script.on_update(0.0).unwrap();
+        let mut expected = vec![ScriptCommand::PlayAudio; MAX_COMMANDS - 1];
+        expected.push(ScriptCommand::StopAudio);
+        assert_eq!(script.drain_commands(), expected);
+        script.on_update(0.0).unwrap();
+        assert_eq!(script.drain_commands(), [ScriptCommand::StopAudio]);
+    }
+
+    #[test]
+    fn overflowing_the_command_buffer_retains_latest_requests_in_order() {
+        let mut script = ScriptInstance::from_source(
+            "playback.rhai",
+            "fn on_update(dt) { set_audio_volume(dt); }",
+            Transform2d::default(),
+        )
+        .unwrap();
+        let volumes: Vec<_> = (0..320).map(|i| f64::from(i) / 512.0).collect();
+        for &volume in &volumes {
+            script.on_update(volume).unwrap();
+        }
+        let expected: Vec<_> = volumes[volumes.len() - MAX_COMMANDS..]
+            .iter()
+            .map(|&volume| ScriptCommand::SetAudioVolume { volume })
+            .collect();
+        assert_eq!(script.drain_commands(), expected);
+        assert!(script.drain_commands().is_empty());
     }
 }

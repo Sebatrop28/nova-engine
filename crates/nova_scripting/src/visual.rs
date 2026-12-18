@@ -40,6 +40,11 @@ pub enum NodeKind {
     Rotate,
     SetPosition,
     Log { message: String },
+    PlayAnimation { clip: String },
+    StopAnimation,
+    PlayAudio,
+    StopAudio,
+    SetAudioVolume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +100,12 @@ impl NodeKind {
                 const { &[port("in", Flow), port("x", Number), port("y", Number)] }
             }
             Self::Rotate => const { &[port("in", Flow), port("radians", Number)] },
-            Self::Log { .. } => const { &[port("in", Flow)] },
+            Self::SetAudioVolume => const { &[port("in", Flow), port("volume", Number)] },
+            Self::Log { .. }
+            | Self::PlayAnimation { .. }
+            | Self::StopAnimation
+            | Self::PlayAudio
+            | Self::StopAudio => const { &[port("in", Flow)] },
             _ => &[],
         }
     }
@@ -106,7 +116,12 @@ impl NodeKind {
             | Self::Translate
             | Self::Rotate
             | Self::SetPosition
-            | Self::Log { .. } => const { &[port("out", Flow)] },
+            | Self::Log { .. }
+            | Self::PlayAnimation { .. }
+            | Self::StopAnimation
+            | Self::PlayAudio
+            | Self::StopAudio
+            | Self::SetAudioVolume => const { &[port("out", Flow)] },
             Self::OnUpdate => const { &[port("out", Flow), port("dt", Number)] },
             Self::Branch => const { &[port("true", Flow), port("false", Flow)] },
             Self::Number(_) | Self::GetAxis { .. } | Self::Add | Self::Mul => {

@@ -3,7 +3,7 @@ use nova_scripting::{
         Comparison, Connection, GraphCompileError, GraphError, GraphRonError, NodeId, NodeKind,
         PortRef, PortType, VisualNode, VisualScriptGraph, VISUAL_SCRIPT_VERSION,
     },
-    InputSnapshot, LogLevel, ScriptInstance, Transform2d,
+    InputSnapshot, LogLevel, ScriptCommand, ScriptErrorKind, ScriptInstance, Transform2d,
 };
 use std::sync::Arc;
 
@@ -183,6 +183,89 @@ fn executes_ron_graph_through_sandbox_hooks() {
     let logs = script.drain_logs();
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].message, "moved");
+}
+
+#[test]
+fn compiles_and_executes_playback_nodes() {
+    use NodeKind::*;
+    let clip = "run \"fast\" \\ ` ${not_code}\n\0é";
+    let program = graph(
+        vec![
+            (1, OnStart),
+            (2, PlayAnimation { clip: clip.into() }),
+            (3, PlayAudio),
+            (4, OnUpdate),
+            (5, SetAudioVolume),
+            (6, StopAnimation),
+            (7, StopAudio),
+        ],
+        &[
+            (1, "out", 2, "in"),
+            (2, "out", 3, "in"),
+            (4, "out", 5, "in"),
+            (4, "dt", 5, "volume"),
+            (5, "out", 6, "in"),
+            (6, "out", 7, "in"),
+        ],
+    );
+    let parsed = VisualScriptGraph::from_ron(&program.to_ron().unwrap()).unwrap();
+    assert_eq!(parsed, program);
+    let source = parsed.compile_rhai().unwrap();
+    let mut script =
+        ScriptInstance::from_source("playback graph", &source, Transform2d::default()).unwrap();
+    assert!(script.drain_commands().is_empty());
+    script.on_start().unwrap();
+    assert_eq!(
+        script.drain_commands(),
+        [
+            ScriptCommand::PlayAnimation { clip: clip.into() },
+            ScriptCommand::PlayAudio,
+        ]
+    );
+    let error = script.on_update(1.5).unwrap_err();
+    assert_eq!(error.kind, ScriptErrorKind::Runtime);
+    assert!(error.message.contains("audio volume"), "{error}");
+    assert!(script.drain_commands().is_empty());
+    script.on_update(0.25).unwrap();
+    assert_eq!(
+        script.drain_commands(),
+        [
+            ScriptCommand::SetAudioVolume { volume: 0.25 },
+            ScriptCommand::StopAnimation,
+            ScriptCommand::StopAudio,
+        ]
+    );
+}
+
+#[test]
+fn compiler_rejects_oversized_playback_strings_and_missing_volume_input() {
+    use NodeKind::*;
+    let program = graph(
+        vec![
+            (1, OnStart),
+            (
+                2,
+                PlayAnimation {
+                    clip: "x".repeat(4097),
+                },
+            ),
+        ],
+        &[(1, "out", 2, "in")],
+    );
+    assert_eq!(
+        program.compile_rhai(),
+        Err(GraphCompileError::StringTooLarge { node: 2 })
+    );
+    let program = graph(
+        vec![(1, OnStart), (2, SetAudioVolume)],
+        &[(1, "out", 2, "in")],
+    );
+    assert_eq!(
+        program.compile_rhai(),
+        Err(GraphCompileError::Invalid(GraphError::MissingDataInput {
+            port: endpoint(2, "volume"),
+        }))
+    );
 }
 
 #[test]
