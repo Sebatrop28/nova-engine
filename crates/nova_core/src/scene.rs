@@ -253,6 +253,12 @@ impl TryFrom<SceneV1> for Scene {
             if parents.insert(entity.id, entity.parent).is_some() {
                 return Err(SceneError::DuplicateId(entity.id));
             }
+            if let Some(camera) = entity.camera {
+                let zoom = camera.zoom;
+                if !zoom.is_finite() || zoom <= 0.0 || !zoom.recip().is_finite() {
+                    return Err(SceneError::InvalidCameraZoom(entity.id, zoom));
+                }
+            }
         }
         let mut visited = HashSet::new();
         for entity in &file.entities {
@@ -287,6 +293,7 @@ pub enum SceneError {
     InvalidNextId(u64),
     InvalidId(EntityId),
     DuplicateId(EntityId),
+    InvalidCameraZoom(EntityId, f32),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -305,6 +312,10 @@ impl fmt::Display for SceneError {
             Self::InvalidNextId(id) => write!(f, "invalid next entity ID {id}"),
             Self::InvalidId(id) => write!(f, "invalid entity ID {id}"),
             Self::DuplicateId(id) => write!(f, "duplicate entity ID {id}"),
+            Self::InvalidCameraZoom(id, zoom) => write!(
+                f,
+                "invalid camera zoom {zoom} for entity {id}: expected a positive, finite value with a finite reciprocal"
+            ),
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
@@ -403,6 +414,19 @@ mod tests {
             Scene::from_ron(source),
             Err(SceneError::UnsupportedVersion(900))
         ));
+    }
+
+    #[test]
+    fn rejects_camera_zoom_that_cannot_produce_a_valid_projection() {
+        let mut scene = Scene::new("Zoom");
+        let id = scene.spawn("Camera", None).unwrap();
+        for zoom in [0.0, -1.0, f32::INFINITY, f32::NAN, f32::from_bits(1)] {
+            *scene.camera_mut(id).unwrap() = Some(Camera2D { zoom });
+            assert!(matches!(
+                Scene::from_ron(&scene.to_ron().unwrap()),
+                Err(SceneError::InvalidCameraZoom(entity, _)) if entity == id
+            ));
+        }
     }
 
     #[test]
