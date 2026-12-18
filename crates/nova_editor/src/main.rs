@@ -112,7 +112,7 @@ fn editor_ui(
                 if ui.button("Visual Script").clicked() {
                     if let Some(tab) = layout.dock.find_tab(&Panel::VisualScript) {
                         layout.dock.set_active_tab(tab);
-                        layout.dock.set_focused_node_and_surface((tab.0, tab.1));
+                        layout.focus_visual_script();
                     }
                     ui.close();
                 }
@@ -157,6 +157,9 @@ fn editor_ui(
             },
         );
 
+    if editor.visual_script.take_drag_focus_request() {
+        layout.focus_visual_script();
+    }
     editor.file_dialog(ctx, &mut document, &mut exit);
     if editor.dialog.is_none() && editor.visual_script.file_dialog(ctx) {
         exit.write(AppExit::Success);

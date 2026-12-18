@@ -21,6 +21,7 @@ pub(crate) struct VisualScriptEditor {
     parameters: Option<(usize, NodeKind)>,
     output: Option<(PortRef, PortType)>,
     drag: Option<(NodeId, [f32; 2])>,
+    drag_focus_requested: bool,
     pan: Vec2,
     feedback: Option<String>,
     dialog: Option<GraphDialog>,
@@ -146,6 +147,10 @@ impl VisualScriptEditor {
 
     pub(crate) fn has_dialog(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub(crate) fn take_drag_focus_request(&mut self) -> bool {
+        std::mem::take(&mut self.drag_focus_requested)
     }
 
     pub(crate) fn edit_menu(&mut self, ui: &mut Ui) {
@@ -308,6 +313,9 @@ impl VisualScriptEditor {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, Color32::from_rgb(25, 29, 37));
+        if response.drag_started_by(egui::PointerButton::Middle) {
+            self.drag_focus_requested = true;
+        }
         if response.dragged_by(egui::PointerButton::Middle) {
             self.pan += response.drag_delta();
         }
@@ -447,9 +455,9 @@ impl VisualScriptEditor {
             let header = Rect::from_min_size(bounds.min, vec2(bounds.width(), HEADER_HEIGHT));
             let id = ui.id().with(("graph_node", node.id, index));
             let header_response = ui.interact(header, id, Sense::click_and_drag());
-            if header_response.clicked()
-                || header_response.drag_started_by(egui::PointerButton::Primary)
-            {
+            let drag_started = header_response.drag_started_by(egui::PointerButton::Primary);
+            self.drag_focus_requested |= drag_started;
+            if header_response.clicked() || drag_started {
                 self.selection = Some(index);
                 self.feedback = None;
             }
@@ -755,5 +763,48 @@ fn comparison_label(comparison: Comparison) -> &'static str {
         Comparison::LessOrEqual => "<=",
         Comparison::Greater => ">",
         Comparison::GreaterOrEqual => ">=",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_a_node_requests_dock_focus_without_a_click() {
+        let mut editor = VisualScriptEditor::default();
+        editor
+            .document
+            .add(NodeKind::OnStart, [24.0, 24.0])
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut start = Pos2::ZERO;
+        for frame in 0..4 {
+            let events = match frame {
+                0 => Vec::new(),
+                1 => vec![egui::Event::PointerMoved(start)],
+                2 => vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![egui::Event::PointerMoved(start + vec2(36.0, 24.0))],
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        start = ui.next_widget_position() + vec2(50.0, 35.0);
+                        editor.canvas(ui, None);
+                    });
+                },
+            );
+            assert_eq!(editor.take_drag_focus_request(), frame == 3);
+        }
     }
 }

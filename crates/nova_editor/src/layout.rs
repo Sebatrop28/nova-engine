@@ -76,6 +76,12 @@ impl EditorLayout {
             })
     }
 
+    pub(crate) fn focus_visual_script(&mut self) {
+        if let Some((surface, node, _)) = self.dock.find_tab(&Panel::VisualScript) {
+            self.dock.set_focused_node_and_surface((surface, node));
+        }
+    }
+
     fn save(&self, path: &Path) -> io::Result<()> {
         let text =
             ron::ser::to_string(&SavedLayout::V1(self.dock.clone())).map_err(io::Error::other)?;
