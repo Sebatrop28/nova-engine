@@ -8,7 +8,9 @@ use rhai::{
     Array, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, NativeCallContext,
     OptimizationLevel, Position, Scope, AST, FLOAT, INT,
 };
-use std::{cell::RefCell, fmt, fs::File, io::Read, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell, collections::HashMap, fmt, fs::File, io::Read, path::Path, rc::Rc, sync::Arc,
+};
 
 pub mod visual;
 
@@ -17,6 +19,8 @@ const MAX_OPERATIONS: u64 = 10_000;
 const MAX_LOG_ENTRIES: usize = 256;
 const MAX_STRING_BYTES: usize = 4096;
 const MAX_VARIABLES: usize = 128;
+const MAX_STATE_KEYS: usize = 32;
+const MAX_STATE_KEY_BYTES: usize = 64;
 
 /// Read-only action queries for one update tick, supplied by the host.
 pub trait InputSnapshot: Send + Sync {
@@ -134,6 +138,7 @@ struct HostState {
     transform: Transform2d,
     health: Option<HealthState>,
     logs: Vec<LogEntry>,
+    numbers: HashMap<String, FLOAT>,
 }
 
 /// An isolated script scope bound to one entity's local transform.
@@ -214,6 +219,7 @@ impl ScriptInstance {
             transform,
             health,
             logs: Vec::new(),
+            numbers: HashMap::new(),
         }));
         let mut engine = sandbox_engine();
         bind_host(&mut engine, &host);
@@ -417,6 +423,28 @@ fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
             ctx.tag()
                 .and_then(Dynamic::read_lock::<FrameInput>)
                 .map_or(0.0, |input| input.axis(negative, positive))
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn("get_state", move |key: &str| -> FLOAT {
+        state.borrow().numbers.get(key).copied().unwrap_or(0.0)
+    });
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "set_state",
+        move |key: &str, value: FLOAT| -> Result<(), Box<EvalAltResult>> {
+            if key.is_empty() || key.len() > MAX_STATE_KEY_BYTES || !value.is_finite() {
+                return Err("invalid numeric state key or value".into());
+            }
+            let mut host = state.borrow_mut();
+            if let Some(slot) = host.numbers.get_mut(key) {
+                *slot = value;
+            } else if host.numbers.len() < MAX_STATE_KEYS {
+                host.numbers.insert(key.into(), value);
+            } else {
+                return Err("numeric state key limit exceeded".into());
+            }
+            Ok(())
         },
     );
     let state = Rc::clone(host);

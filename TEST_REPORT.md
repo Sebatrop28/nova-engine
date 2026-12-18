@@ -1,5 +1,21 @@
 # NOVA test report
 
+## Star Collector vertical slice
+
+Run `cargo test --locked -p nova_export --test export star_collector_plays_headlessly_and_exports_to_all_targets`
+(also part of workspace CI). The test checks an idle run, a winning run
+through all three star triggers and laser cooldown, and a loss when the
+player stops in a hazard. Winning requires touching the exit trigger that
+the visual script puts in the hangar. The same replay runs in a relocated
+Desktop export, and the Android and WebAssembly export commands verify
+project generation and packaged asset and script contents.
+
+The Linux workspace run completed with 183 tests passed and no failures,
+including the new export integration and Rhai numeric-state tests.
+
+This check does not build an APK or execute the Wasm in a browser. Headless
+runtime checks do not validate graphics or audible output.
+
 Baseline workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. Hosted CI runs on Linux and Windows; consult the pull request
 checks for the result on each platform.

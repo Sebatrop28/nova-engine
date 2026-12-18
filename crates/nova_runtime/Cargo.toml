@@ -9,6 +9,9 @@ nova_assets.workspace = true
 nova_core.workspace = true
 nova_scripting.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ron.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["web", "webgl2"] }
 wasm-bindgen = "=0.2.130"

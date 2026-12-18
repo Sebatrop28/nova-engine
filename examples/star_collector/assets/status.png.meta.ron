@@ -1,0 +1,2 @@
+(schema_version: 1, id: "star-status", kind: Texture2d,
+ metadata: Texture2d(width: 720, height: 48, bit_depth: 8, color_type: 6),)

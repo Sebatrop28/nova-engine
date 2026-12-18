@@ -36,7 +36,7 @@ pub fn sample_keyboard(
         .advance(map.0.pressed_actions(|key| keyboard.pressed(key_code(key))));
 }
 
-fn key_code(key: InputKey) -> KeyCode {
+pub(crate) fn key_code(key: InputKey) -> KeyCode {
     macro_rules! map_keys {
         ($($key:ident),+ $(,)?) => {
             match key {

@@ -1,0 +1,2 @@
+(schema_version: 1, id: "star-radio", kind: Audio,
+ metadata: Audio(format: Wav, byte_len: 128044),)

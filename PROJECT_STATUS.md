@@ -61,6 +61,11 @@
 
 ## Export (P5)
 
+- [Star Collector](docs/GETTING_STARTED.md#star-collector-demo) brings
+  animation, physics, combat, pickups, audio, input, and both script
+  formats together in one playable project. The headless integration test
+  plays it from source and from a relocated Desktop export, and checks
+  Android and WebAssembly project generation.
 - The exporter bundles and headlessly verifies the native Linux or Windows
   runtime. The Android target validates the project and generates a standalone
   Gradle/`cargo-ndk` project. APK assembly and device startup remain unverified.

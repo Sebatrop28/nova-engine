@@ -23,4 +23,5 @@ contact hooks, triggers, health, and damage cooldowns. The
 [animated scene](assets/scenes/animated.ron) demonstrates sprite clip
 playback, the [playable scene](assets/scenes/playable.ron) demonstrates
 player input, and the [audio scene](assets/scenes/audio.ron) demonstrates
-autoplay of an imported WAV. An example combining the systems is still open.
+autoplay of an imported WAV. [Star Collector](docs/GETTING_STARTED.md#star-collector-demo)
+combines these systems with both script formats in a playable, exportable project.

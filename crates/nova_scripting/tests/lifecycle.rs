@@ -4,6 +4,31 @@ use nova_scripting::{
 use std::{path::Path, sync::Arc};
 
 #[test]
+fn numeric_state_persists_per_instance_and_enforces_its_key_budget() {
+    let source = r#"
+        fn on_start() { set_state("cargo", 2.0); }
+        fn on_update(dt) { set_position(get_state("cargo"), get_state("unknown")); }
+        fn on_trigger(other) {
+            for i in 0..32 { set_state(to_string(i), 1.0); }
+        }
+    "#;
+    let make =
+        || ScriptInstance::from_source("state.rhai", source, Transform2d::default()).unwrap();
+    let mut first = make();
+    let mut second = make();
+    first.on_start().unwrap();
+    first.on_update(0.0).unwrap();
+    second.on_update(0.0).unwrap();
+    assert_eq!(first.transform().position, [2.0, 0.0]);
+    assert_eq!(second.transform().position, [0.0, 0.0]);
+    assert!(first
+        .on_trigger("any")
+        .unwrap_err()
+        .to_string()
+        .contains("numeric state key limit exceeded"));
+}
+
+#[test]
 fn file_lifecycle_updates_transform_and_keeps_scope_between_ticks() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/move.rhai");
     let mut script = ScriptInstance::from_file(

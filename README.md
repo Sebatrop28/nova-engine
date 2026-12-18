@@ -36,6 +36,21 @@ cargo run --locked -p nova_runtime -- --assets assets assets/scenes/textured.ron
 cargo run --locked -p nova_runtime -- assets/scenes/playable.ron
 ```
 
+## Play Star Collector
+
+[Star Collector](examples/star_collector/) is a complete mini-game with an
+animated courier ship, three collectible stars, laser hazards, and an exit
+beacon. Launch it from the repository root:
+
+```sh
+cargo run --locked -p nova_runtime -- --assets examples/star_collector/assets examples/star_collector/scenes/hangar.ron
+```
+
+Use **A/D** or **←/→** to steer and **Space** to boost to the elevated star.
+Collect all three, then reach the green beacon before losing your three hull
+points. Close and relaunch to retry. The same project exports to Desktop,
+Android, and WebAssembly: see [Star Collector play and export instructions](docs/GETTING_STARTED.md#star-collector-demo).
+
 ## User Guides
 
 - [Getting Started](docs/GETTING_STARTED.md) — prerequisites, building and running `nova_editor` and `nova_runtime`, and an editor panel walkthrough.
