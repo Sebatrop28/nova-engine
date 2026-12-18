@@ -1,0 +1,7 @@
+(
+    version: 1,
+    name: "Orbital Relay Export",
+    entry_scene: "scenes/Relay Area/entry scene.ron",
+    asset_root: "data/game media",
+    input_map: Some((bindings: {"relay_action": [KeyJ]})),
+)

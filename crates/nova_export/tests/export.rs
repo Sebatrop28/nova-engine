@@ -11,6 +11,7 @@ use tempfile::{tempdir, TempDir};
 
 const EXPORTER: &str = env!("CARGO_BIN_EXE_nova_export");
 const PROJECT: &str = include_str!("fixtures/project.ron");
+const PROJECT_SETTINGS: &str = include_str!("fixtures/project-settings.ron");
 const ENTRY: &str = "scenes/Relay Area/entry scene.ron";
 const TEXTURED: &str = include_str!("../../../assets/scenes/textured.ron");
 const TEXTURE: &str = "assets/textures/orbital-relay.png";
@@ -552,6 +553,170 @@ fn exports_visual_scripted_scene_to_desktop_android_and_wasm() {
 }
 
 #[test]
+fn exports_custom_asset_root_and_input_map_to_all_targets() {
+    let sample = Sample::new();
+    sample.write("project.ron", PROJECT_SETTINGS);
+    fs::create_dir(sample.project.join("data")).unwrap();
+    fs::rename(
+        sample.project.join("assets"),
+        sample.project.join("data/game media"),
+    )
+    .unwrap();
+    sample.write("assets/not-selected.txt", "not part of the export");
+    let mut scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = scene.entities()[0].id();
+    *scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "scripts/relay.rhai".into(),
+    });
+    sample.write(ENTRY, scene.to_ron().unwrap());
+    sample.write(
+        "scenes/Relay Area/scripts/relay.rhai",
+        r#"fn on_update(dt) {
+            if is_action_just_pressed("relay_action") {
+                log_info("exported input map received");
+            }
+        }"#,
+    );
+
+    let desktop = sample.dir.path().join("desktop");
+    let android = sample.dir.path().join("android");
+    let wasm = sample.dir.path().join("wasm");
+    let config = ron::from_str(ANDROID).unwrap();
+    let nested_output = sample.project.join("data/game media/output");
+    let error = export_wasm(&sample.manifest, &nested_output).unwrap_err();
+    assert!(
+        error.to_string().contains("cannot be inside project"),
+        "{error}"
+    );
+    assert!(!nested_output.exists());
+    let desktop_manifest = export(&sample.manifest, &runtime_binary(), &desktop).unwrap();
+    assert_eq!(desktop_manifest.assets_dir, "assets");
+    assert_eq!(
+        export_android(&sample.manifest, &config, &android)
+            .unwrap()
+            .assets_dir,
+        "assets"
+    );
+    assert_eq!(
+        export_wasm(&sample.manifest, &wasm).unwrap().assets_dir,
+        "assets"
+    );
+    fs::remove_dir_all(&sample.project).unwrap();
+
+    for bundle in [&desktop, &android.join("src/main/assets"), &wasm] {
+        assert_eq!(fs::read(bundle.join(TEXTURE)).unwrap(), PNG);
+        assert_eq!(fs::read_to_string(bundle.join(SIDECAR)).unwrap(), METADATA);
+        assert!(!bundle.join("assets/not-selected.txt").exists());
+        assert!(!bundle.join("data").exists());
+        let manifest =
+            nova_core::Project::from_ron(&fs::read_to_string(bundle.join("project.ron")).unwrap())
+                .unwrap();
+        assert_eq!(manifest.asset_root, Some("assets".into()));
+        assert_eq!(manifest.entry_scene, Some(ENTRY.into()));
+        assert_eq!(
+            manifest.input_map.unwrap().bindings["relay_action"],
+            vec![nova_core::InputKey::KeyJ]
+        );
+    }
+
+    let moved = sample.dir.path().join("relocated desktop");
+    fs::rename(&desktop, &moved).unwrap();
+    fs::write(moved.join("replay.ron"), "{0: [KeyJ]}").unwrap();
+    let result = launch_headless_with_args(
+        &moved,
+        &desktop_manifest.launcher,
+        &["--ticks", "2", "--input-replay", "replay.ron"],
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("exported input map received")
+            || String::from_utf8_lossy(&result.stdout).contains("exported input map received"),
+        "{result:?}"
+    );
+    assert_success(result);
+
+    let packaged = fs::read_to_string(android.join("crates/nova_runtime/src/packaged.rs")).unwrap();
+    assert!(packaged.contains(r#""project.ron""#), "{packaged}");
+    assert!(packaged.contains(TEXTURE), "{packaged}");
+    let activity = fs::read_to_string(android.join("crates/nova_runtime/src/android.rs")).unwrap();
+    assert!(activity.contains("project: Some(root)"), "{activity}");
+    let web_src = wasm.join("build/crates/nova_runtime/src");
+    let content = fs::read_to_string(web_src.join("web_content.rs")).unwrap();
+    assert!(
+        content.contains(r#"include_str!("../../../../project.ron")"#),
+        "{content}"
+    );
+    assert!(
+        content.contains(r#""textures/orbital-relay.png""#),
+        "{content}"
+    );
+    let web = fs::read_to_string(web_src.join("web.rs")).unwrap();
+    assert!(
+        web.contains("GameInputMap(project.input_map.unwrap_or_default())"),
+        "{web}"
+    );
+}
+
+#[test]
+fn rejects_invalid_manifest_settings_before_packaging() {
+    let sample = Sample::new();
+    let config = ron::from_str(ANDROID).unwrap();
+    let rejects = |manifest: &str, expected: &str| {
+        sample.write("project.ron", manifest);
+        sample.expect_validation_error(expected);
+        for error in [
+            export_android(&sample.manifest, &config, &sample.bundle).unwrap_err(),
+            export_wasm(&sample.manifest, &sample.bundle).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        assert!(!sample.bundle.exists());
+    };
+    for root in [
+        "",
+        ".",
+        "../outside",
+        "assets/../scenes",
+        "/assets",
+        "C:/assets",
+        r"data\assets",
+    ] {
+        rejects(
+            &PROJECT_SETTINGS.replace("data/game media", &root.replace('\\', "\\\\")),
+            "invalid asset_root",
+        );
+    }
+    rejects(PROJECT_SETTINGS, "asset_root");
+    rejects(
+        &PROJECT_SETTINGS.replace("data/game media", TEXTURE),
+        "expected a directory",
+    );
+    rejects(
+        &PROJECT_SETTINGS
+            .replace("data/game media", "assets")
+            .replace("KeyJ", "InvalidKey"),
+        "InvalidKey",
+    );
+    #[cfg(unix)]
+    {
+        let outside = sample.dir.path().join("outside");
+        fs::create_dir_all(outside.join("game media")).unwrap();
+        std::os::unix::fs::symlink(outside, sample.project.join("data")).unwrap();
+        rejects(PROJECT_SETTINGS, "not a symlink or file");
+        rejects(
+            &PROJECT_SETTINGS.replace("data/game media", "data"),
+            "not a symlink or file",
+        );
+        fs::remove_dir_all(sample.project.join("assets")).unwrap();
+        std::os::unix::fs::symlink(
+            sample.dir.path().join("outside"),
+            sample.project.join("assets"),
+        )
+        .unwrap();
+        rejects(PROJECT, "not a symlink or file");
+    }
+}
+
+#[test]
 fn star_collector_plays_headlessly_and_exports_to_all_targets() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/star_collector");
     let manifest = project.join("project.ron");
@@ -772,26 +937,35 @@ fn runtime_binary() -> PathBuf {
 }
 
 fn launch_headless(bundle: &Path, launcher: &str) -> Output {
+    launch_headless_with_args(bundle, launcher, &[])
+}
+
+fn launch_headless_with_args(bundle: &Path, launcher: &str, args: &[&str]) -> Output {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
         let mut command = Command::new("cmd");
-        command.args(["/D", "/S", "/C"]).raw_arg(format!(
-            "\"\"{}\\{launcher}\" --headless\"",
-            bundle.file_name().unwrap().to_str().unwrap()
-        ));
+        let bundle = bundle.file_name().unwrap().to_str().unwrap();
+        let mut invocation = format!("\"\"{bundle}\\{launcher}\" --headless");
+        for arg in args {
+            invocation.push(' ');
+            invocation.push_str(arg);
+        }
+        invocation.push('"');
+        command.args(["/D", "/S", "/C"]).raw_arg(invocation);
         command
     };
     #[cfg(not(windows))]
     let mut command = {
         let mut command = Command::new(bundle.join(launcher));
-        command.arg("--headless");
+        command.arg("--headless").args(args);
         command
     };
     command
         .current_dir(bundle.parent().unwrap())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
+        .env("RUST_LOG", "info")
         .output()
         .unwrap()
 }

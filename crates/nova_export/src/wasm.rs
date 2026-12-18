@@ -1,6 +1,6 @@
 use crate::{
-    at, bundle_path, encode_manifest, runtime, write_bundle, write_file, ExportError,
-    ValidatedProject, ASSETS, EXPORT_MANIFEST, VERSION,
+    at, encode_manifest, runtime, write_bundle, write_file, ExportError, ValidatedProject, ASSETS,
+    EXPORT_MANIFEST, VERSION,
 };
 use nova_assets::AssetKind;
 use nova_core::Scene;
@@ -25,21 +25,22 @@ pub fn export_wasm(
     output: &Path,
 ) -> Result<WasmExportManifest, ExportError> {
     let project = ValidatedProject::load(project_manifest, Some("web"))?;
-    let output = bundle_path(output, &project.root)?;
+    let output = project.bundle_path(output)?;
     let content = web_content(&project)?;
+    let web = web_runtime()?;
     let build_script = include_str!("../templates/wasm/build.sh").replace("\r\n", "\n");
     let manifest = WasmExportManifest {
         version: VERSION,
-        name: project.manifest.name,
+        name: project.manifest.name.clone(),
         platform: "wasm".into(),
         target: "wasm32-unknown-unknown".into(),
-        entry_scene: project.manifest.entry_scene,
+        entry_scene: project.manifest.entry_scene.clone(),
         assets_dir: ASSETS.into(),
         launcher: "index.html".into(),
     };
     let encoded = encode_manifest(&manifest)?;
     write_bundle(&output, || {
-        project.files.copy_to(&project.root, &output)?;
+        project.write_content(&output)?;
         let build = output.join("build");
         runtime::snapshot(&build)?;
         for (relative, contents) in [
@@ -52,10 +53,7 @@ pub fn export_wasm(
                 "build/crates/nova_runtime/src/main.rs",
                 runtime::MAIN_SOURCE,
             ),
-            (
-                "build/crates/nova_runtime/src/web.rs",
-                include_str!("../../nova_runtime/src/web.rs"),
-            ),
+            ("build/crates/nova_runtime/src/web.rs", &web),
             ("build/crates/nova_runtime/src/web_content.rs", &content),
             ("index.html", include_str!("../templates/wasm/index.html")),
             (
@@ -71,6 +69,24 @@ pub fn export_wasm(
         Ok(())
     })?;
     Ok(manifest)
+}
+
+fn web_runtime() -> Result<String, ExportError> {
+    let source = include_str!("../../nova_runtime/src/web.rs");
+    let hook = "    runtime_app(scene, content::SCENE_DIR.into())";
+    if source.matches(hook).count() != 1 {
+        return Err(ExportError(
+            "web input map hook no longer matches nova_runtime".into(),
+        ));
+    }
+    Ok(source.replacen(
+        hook,
+        r#"    let project = nova_core::Project::from_ron(content::PROJECT)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    runtime_app(scene, content::SCENE_DIR.into())
+        .insert_resource(super::input::GameInputMap(project.input_map.unwrap_or_default()))"#,
+        1,
+    ))
 }
 
 fn web_content(project: &ValidatedProject) -> Result<String, ExportError> {
@@ -111,5 +127,7 @@ fn web_content(project: &ValidatedProject) -> Result<String, ExportError> {
         .unwrap();
     }
     source.push_str("];\n");
+    source
+        .push_str("pub(super) const PROJECT: &str = include_str!(\"../../../../project.ron\");\n");
     Ok(source)
 }
