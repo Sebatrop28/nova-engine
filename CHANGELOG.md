@@ -6,6 +6,11 @@
   standalone Gradle/`cargo-ndk` project from validated NOVA content and
   Android application settings, without needing Android tooling at export time.
 
+- Add optional scene `AudioSource` components and windowed playback from
+  imported WAV, Ogg Vorbis, MP3, and FLAC assets. The runtime validates audio
+  IDs even headlessly, but never opens an audio device in headless mode.
+  Try the chime in `assets/scenes/audio.ron`.
+
 - Open and save RON scenes in the editor, with the orbital relay sample
   loaded on launch.
 - Edit entity hierarchy and 2D components with undo/redo, preview sprites and

@@ -70,6 +70,7 @@ pub(super) fn write(
         "crates/nova_scripting/Cargo.toml",
         "crates/nova_scripting/src/lib.rs",
         "crates/nova_runtime/src/animation.rs",
+        "crates/nova_runtime/src/audio.rs",
         "crates/nova_runtime/src/input.rs",
         "crates/nova_runtime/src/physics.rs",
         "crates/nova_runtime/src/scripting.rs",

@@ -5,7 +5,7 @@ mod android;
 
 pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 
-use nova_assets::{AssetKind, AssetRegistry};
+use nova_assets::{AssetId, AssetKind, AssetRegistry};
 use nova_core::Scene;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -267,30 +267,34 @@ fn validate_scene(
                 at(&script, fs::read_to_string(&script))?;
             }
         }
+        if let Some(audio) = &entity.audio_source {
+            let context = format!(
+                "scene {}, audio source on entity {}",
+                path.display(),
+                entity.id()
+            );
+            validate_imported_asset(
+                registry,
+                assets,
+                packaged,
+                &audio.asset_id,
+                AssetKind::Audio,
+                &context,
+            )?;
+        }
         let Some(sprite) = &entity.sprite else {
             continue;
         };
         let context = format!("scene {}, sprite on entity {}", path.display(), entity.id());
         if let Some(id) = &sprite.asset_id {
-            let record = registry.get(id).ok_or_else(|| {
-                ExportError(format!(
-                    "{context}: missing asset ID {id} in {}",
-                    assets.display()
-                ))
-            })?;
-            if record.kind != AssetKind::Texture2d {
-                return Err(ExportError(format!(
-                    "{context}: asset ID {id} is not a texture"
-                )));
-            }
-            if let Some(paths) = packaged {
-                let mut sidecar = assets.join(&record.relative_path).into_os_string();
-                sidecar.push(".meta.ron");
-                paths.require_exact_path(
-                    Path::new(&sidecar),
-                    &format!("{context}, sidecar for asset ID {id}"),
-                )?;
-            }
+            validate_imported_asset(
+                registry,
+                assets,
+                packaged,
+                id,
+                AssetKind::Texture2d,
+                &context,
+            )?;
         } else if let Some(relative) = &sprite.asset_path {
             let texture = Path::new(relative);
             if relative.ends_with(std::path::is_separator)
@@ -309,6 +313,40 @@ fn validate_scene(
                 paths.require_exact_path(&texture, &context)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_imported_asset(
+    registry: &AssetRegistry,
+    assets: &Path,
+    packaged: Option<&PackagedPaths<'_>>,
+    id: &AssetId,
+    expected: AssetKind,
+    context: &str,
+) -> Result<(), ExportError> {
+    let record = registry.get(id).ok_or_else(|| {
+        ExportError(format!(
+            "{context}: missing asset ID {id} in {}",
+            assets.display()
+        ))
+    })?;
+    if record.kind != expected {
+        let kind = match expected {
+            AssetKind::Texture2d => "a texture",
+            AssetKind::Audio => "an audio asset",
+        };
+        return Err(ExportError(format!(
+            "{context}: asset ID {id} is not {kind}"
+        )));
+    }
+    if let Some(paths) = packaged {
+        let mut sidecar = assets.join(&record.relative_path).into_os_string();
+        sidecar.push(".meta.ron");
+        paths.require_exact_path(
+            Path::new(&sidecar),
+            &format!("{context}, sidecar for asset ID {id}"),
+        )?;
     }
     Ok(())
 }

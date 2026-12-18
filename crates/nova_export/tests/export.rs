@@ -17,6 +17,7 @@ const PNG: &[u8] = include_bytes!("../../../assets/textures/orbital-relay.png");
 const SIDECAR: &str = "assets/textures/orbital-relay.png.meta.ron";
 const METADATA: &str = include_str!("../../../assets/textures/orbital-relay.png.meta.ron");
 const ANDROID: &str = include_str!("fixtures/android.ron");
+const AUDIO_SCENE: &str = include_str!("../../../assets/scenes/audio.ron");
 
 struct Sample {
     dir: TempDir,
@@ -73,6 +74,15 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     let sample = Sample::new();
     let config = sample.project.join("android.ron");
     fs::write(&config, ANDROID).unwrap();
+    sample.write("scenes/audio.ron", AUDIO_SCENE);
+    sample.write(
+        "assets/audio/chime.wav",
+        include_bytes!("../../../assets/audio/chime.wav"),
+    );
+    sample.write(
+        "assets/audio/chime.wav.meta.ron",
+        include_str!("../../../assets/audio/chime.wav.meta.ron"),
+    );
     assert_success(
         Command::new(EXPORTER)
             .args(["--target", "android"])
@@ -90,6 +100,9 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     let expected: Vec<_> = [
         ENTRY,
         "scenes/second.ron",
+        "scenes/audio.ron",
+        "assets/audio/chime.wav",
+        "assets/audio/chime.wav.meta.ron",
         TEXTURE,
         SIDECAR,
         "scenes/Relay Area/scripts/relay.rhai",
@@ -147,6 +160,7 @@ fn cli_generates_a_relocatable_android_project_without_a_toolchain() {
     assert!(read("Cargo.toml").contains("android-native-activity"));
     assert!(read("crates/nova_runtime/Cargo.toml").contains("crate-type = [\"cdylib\"]"));
     assert!(read("crates/nova_runtime/src/android.rs").contains("#[bevy_main]"));
+    assert!(read("crates/nova_runtime/src/audio.rs").contains("struct AudioAssets"));
     let content = read("crates/nova_runtime/src/packaged.rs");
     assert!(content.contains(&format!("const ENTRY_SCENE: &str = {ENTRY:?};")));
     assert!(content.contains("scenes/Relay Area/scripts/relay.rhai"));
@@ -170,6 +184,17 @@ fn android_rejects_bad_project_content_and_config_without_creating_output() {
     fs::remove_file(sample.project.join(TEXTURE)).unwrap();
     expect_error(&config, "missing asset ID orbital-relay-patch");
     sample.write(TEXTURE, PNG);
+    sample.write("scenes/audio.ron", AUDIO_SCENE);
+    expect_error(&config, "missing asset ID nova-chime");
+    sample.write(
+        "scenes/audio.ron",
+        AUDIO_SCENE.replace("nova-chime", "orbital-relay-patch"),
+    );
+    expect_error(
+        &config,
+        "asset ID orbital-relay-patch is not an audio asset",
+    );
+    fs::remove_file(sample.project.join("scenes/audio.ron")).unwrap();
     let mut entry = nova_core::Scene::from_ron(TEXTURED).unwrap();
     let sprite = entry.entities()[0].id();
     *entry.script_mut(sprite).unwrap() = Some(nova_core::Script {

@@ -23,6 +23,9 @@
   rate; the Physics Lab scene demonstrates them. The animated scene
   demonstrates fixed-step sprite-sheet clips with looping and one-shot
   playback. The runtime does not yet load projects.
+- The [audio sample](assets/scenes/audio.ron) demonstrates windowed chime
+  playback by imported asset ID. Audio sources support volume, looping, and
+  autoplay; headless runs validate asset IDs without opening an audio device.
 - The editor loads the orbital relay sample on launch and supports New,
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,

@@ -43,9 +43,12 @@ nova_scripting -> Rhai
   scripts.
 
 The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
-through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
-Wayland support are deliberately not enabled. CI builds and tests the workspace
-on Linux and Windows, with an editor window smoke test on Linux.
+through `bevy_egui`. Bevy defaults are disabled; the runtime enables Bevy
+audio and its WAV, Ogg Vorbis, MP3, and FLAC decoders. Gamepad and native
+Wayland support are not enabled. On Linux, building audio requires
+`libasound2-dev` and `pkg-config`, but running without an output device does
+not prevent startup. CI builds and tests the workspace on Linux and Windows,
+with an editor window smoke test on Linux.
 
 Dock layout is a user preference, not project data. The editor reads a
 versioned RON layout at startup and writes it on normal exit. On Linux the
@@ -155,6 +158,16 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   If no ID is set, a legacy `asset_path` is resolved relative to the scene
   file's directory and may not be absolute or escape that directory.
   If neither reference is set, the sprite is a solid rectangle.
+- `AudioSource` is optional; old scenes need no changes. It specifies an
+  imported audio `asset_id`, a finite linear `volume` in `0.0..=1.0`
+  (default `1.0`), `looping` (default `false`), and `autoplay` (default
+  `true`). At startup, the runtime resolves all audio IDs under the same
+  imported asset root as sprites and rejects missing or non-audio IDs even
+  when autoplay is disabled. Windowed scenes play autoplay sources through
+  Bevy, once or in a loop, without positional attenuation. If no output
+  device is available, playback is skipped. Try the
+  [Audio sample](assets/scenes/audio.ron) with
+  `cargo run --locked -p nova_runtime -- --assets assets assets/scenes/audio.ron`.
 - `cargo run --locked -p nova_runtime -- [--assets DIR] [--input-map FILE] [scene.ron]` renders
   a scene. The imported asset root defaults to the supplied scene's directory
   or `assets` for the built-in sample. The override does not change the root
@@ -168,7 +181,7 @@ Relative asset paths follow the scene after Save As; assets are not copied.
   the runtime adds a default 2D camera. There is no authored draw order yet.
 - `--headless` works with either a path or the built-in sample. It resolves
   asset IDs, instantiates the scene and runs one update without a renderer,
-  PNG decoding, or a window.
+  asset decoding, audio output, or a window.
 
 ## Input actions
 
@@ -238,10 +251,11 @@ host. Place a versioned `project.ron` next to the project's content directories:
 - This file manifest points to external scenes; it is not the older
   `nova_core::Project` serialization that embeds scene data. Scene loading
   and ID resolution use `nova_core::Scene` and `nova_assets::AssetRegistry`.
-  Missing IDs, IDs that point to non-textures, and missing scene-relative
-  sprite or script files are export errors. Script paths are validated by
-  the scene loader and resolved relative to the owning scene, not to the
-  top-level `scripts/` directory.
+  Missing sprite or audio IDs, IDs that point to the wrong asset kind, and
+  missing scene-relative sprite or script files are export errors. The
+  bundle preserves textures, audio files, and their sidecars.
+  Script paths are validated by the scene loader and resolved relative
+  to the owning scene, not to the top-level `scripts/` directory.
 
 Build the runtime for the same host OS and architecture, then supply its
 path to the exporter. For example, copy `assets/scenes/textured.ron` to
@@ -292,9 +306,9 @@ cargo run --locked -p nova_export -- --target android my-game/project.ron my-gam
 The Android application ID requires at least two ASCII segments that start
 with letters and otherwise use letters, digits, or underscores. The version
 code must be in 1–2,100,000,000, names must be non-blank, and
-`24 <= min_sdk <= target_sdk` so the runtime can use Vulkan. Referenced scripts must be readable UTF-8,
-legacy texture paths must use forward slashes, and paths must match file
-name case. Export does not run scripts.
+`24 <= min_sdk <= target_sdk` so the runtime can use Vulkan. Referenced
+scripts must be readable UTF-8, legacy texture paths must use forward
+slashes, and paths must match file name case. Export does not run scripts.
 The equivalent Rust API is `nova_export::export_android` with an
 `AndroidExportConfig`.
 
