@@ -23,20 +23,32 @@ struct Draft {
 
 impl Draft {
     fn new(entity: &SceneEntity) -> Self {
-        let sprite = entity.sprite.as_ref();
+        let (asset_id, asset_path) = Self::sprite_reference_text(entity);
         Self {
             original: entity.clone(),
             entity: entity.clone(),
-            asset_id: sprite
-                .and_then(|sprite| sprite.asset_id.as_ref())
-                .map_or("", AssetId::as_str)
-                .into(),
-            asset_path: sprite
-                .and_then(|sprite| sprite.asset_path.as_deref())
-                .unwrap_or_default()
-                .into(),
+            asset_id: asset_id.into(),
+            asset_path: asset_path.into(),
             new_clip: String::new(),
         }
+    }
+
+    fn sprite_reference_text(entity: &SceneEntity) -> (&str, &str) {
+        let Some(sprite) = &entity.sprite else {
+            return ("", "");
+        };
+        (
+            sprite.asset_id.as_ref().map_or("", AssetId::as_str),
+            sprite.asset_path.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn has_pending_edits(&self) -> bool {
+        let (asset_id, asset_path) = Self::sprite_reference_text(&self.original);
+        self.entity != self.original
+            || self.asset_id != asset_id
+            || self.asset_path != asset_path
+            || !self.new_clip.is_empty()
     }
 
     fn with_sprite_references(&self) -> Result<SceneEntity, String> {
@@ -70,11 +82,7 @@ impl Draft {
 impl Inspector {
     pub(crate) fn has_pending_edits(&self, doc: &Document) -> bool {
         self.0.as_ref().is_some_and(|draft| {
-            doc.selected() == Some(&draft.original)
-                && (!draft.new_clip.is_empty()
-                    || !draft
-                        .with_sprite_references()
-                        .is_ok_and(|edited| edited == draft.original))
+            doc.selected() == Some(&draft.original) && draft.has_pending_edits()
         })
     }
 
@@ -210,14 +218,17 @@ impl Inspector {
         let changed = !edited
             .as_ref()
             .is_ok_and(|edited| *edited == draft.original);
-        let can_revert = changed || !draft.new_clip.is_empty();
+        let has_pending_edits = draft.has_pending_edits();
         if let Err(error) = &edited {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         let mut result = Ok(());
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(changed && edited.is_ok(), egui::Button::new("Apply"))
+                .add_enabled(
+                    has_pending_edits && changed && edited.is_ok(),
+                    egui::Button::new("Apply"),
+                )
                 .clicked()
             {
                 result =
@@ -226,7 +237,7 @@ impl Inspector {
                     self.0 = None;
                 }
             } else if ui
-                .add_enabled(can_revert, egui::Button::new("Revert"))
+                .add_enabled(has_pending_edits, egui::Button::new("Revert"))
                 .clicked()
             {
                 self.0 = None;
@@ -424,6 +435,28 @@ mod tests {
         draft.new_clip = "Unfinished clip".into();
         inspector.0 = Some(draft);
         assert!(inspector.has_pending_edits(&doc));
+    }
+
+    #[test]
+    fn untouched_legacy_sprite_paths_do_not_block_asset_assignment() {
+        for path in [" padded.png ", "../outside.png"] {
+            let mut scene = nova_core::Scene::new("Test");
+            let id = scene.spawn("Sprite", None).unwrap();
+            *scene.sprite_mut(id).unwrap() = Some(Sprite {
+                asset_path: Some(path.into()),
+                asset_id: None,
+                color: [1.0; 4],
+                size: [32.0; 2],
+            });
+            let mut doc = Document::new(scene, None);
+            doc.selection = Some(id);
+            let mut inspector = Inspector(Some(Draft::new(doc.selected().unwrap())));
+            assert!(!inspector.has_pending_edits(&doc), "{path:?}");
+            inspector.0.as_mut().unwrap().asset_path = "edited.png".into();
+            assert!(inspector.has_pending_edits(&doc));
+            inspector.0 = Some(Draft::new(doc.selected().unwrap()));
+            assert!(!inspector.has_pending_edits(&doc));
+        }
     }
 
     #[test]
