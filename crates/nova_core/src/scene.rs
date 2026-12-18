@@ -207,6 +207,7 @@ impl Scene {
 
     pub fn from_ron(source: &str) -> Result<Self, SceneError> {
         #[derive(Deserialize)]
+        #[serde(rename = "Scene")]
         struct VersionHeader {
             version: u32,
         }
@@ -221,13 +222,13 @@ impl Scene {
     }
 
     pub fn to_ron(&self) -> Result<String, SceneError> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default().struct_names(false))
             .map_err(SceneError::Encode)
     }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename = "Scene", deny_unknown_fields)]
 struct SceneV1 {
     version: u32,
     name: String,
@@ -464,5 +465,20 @@ mod tests {
             .entities()
             .iter()
             .any(|entity| entity.sprite.is_some() && entity.parent().is_some()));
+    }
+
+    #[test]
+    fn loads_named_ron_and_keeps_unnamed_output() {
+        let scene = Scene::load(SAMPLE).unwrap();
+        let named = ron::ser::to_string_pretty(
+            &scene,
+            ron::ser::PrettyConfig::default().struct_names(true),
+        )
+        .unwrap();
+        assert!(named.starts_with("Scene("));
+        assert_eq!(Scene::from_ron(&named).unwrap(), scene);
+        let unnamed = scene.to_ron().unwrap();
+        assert!(unnamed.starts_with('('));
+        assert_eq!(Scene::from_ron(&unnamed).unwrap(), scene);
     }
 }

@@ -35,12 +35,14 @@ in bootstrap CI.
 
 - Standalone scenes use RON with an explicit `version` (currently `1`).
   Use `Scene::load` and `Scene::save` for files, or `from_ron` and `to_ron`
-  for strings. The loader reads the version before decoding the schema
-  and rejects unsupported versions. An incompatible revision needs a new
-  version, a dispatch arm that converts older payloads to the current
-  model, and migration fixtures. The earlier unversioned, position-only
-  **project** data still loads via `Project::from_ron`; that conversion
-  assigns IDs in entity order and preserves positions as local translations.
+  for strings. Loading accepts both `Scene(...)` and unnamed `(...)`;
+  saving emits the unnamed form. The loader reads the version before
+  decoding the schema and rejects unsupported versions. An incompatible
+  revision needs a new version, a dispatch arm that converts older
+  payloads to the current model, and migration fixtures. The earlier
+  unversioned, position-only **project** data still loads via
+  `Project::from_ron`; that conversion assigns IDs in entity order and
+  preserves positions as local translations.
 - IDs are stable within each scene. The next ID is saved even if the
   highest-ID entity was deleted. Each entity stores at most one parent
   ID; children are derived from those links. Loading rejects duplicate IDs,
@@ -52,8 +54,7 @@ in bootstrap CI.
   the runtime, PNG paths are relative to that scene file's directory.
   The runtime rejects absolute paths or relative paths that escape that
   directory before creating a window. Without an image the sprite is a
-  solid rectangle. This does not
-  implement importing or an asset registry.
+  solid rectangle. This does not implement importing or an asset registry.
 - `cargo run --locked -p nova_runtime -- [scene.ron]` renders a scene.
   With no path, the runtime uses the embedded
   [Orbital Relay sample](assets/scenes/sample.ron). It maps stable IDs to

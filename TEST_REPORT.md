@@ -9,7 +9,7 @@ pull request checks for its result.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 13 passed, 0 failed: 8 core, 3 runtime, 2 scripting. Coverage includes scene file round-trip and ID persistence, hierarchy validation, version rejection, legacy project migration, and runtime scene-to-ECS transforms. |
+| `cargo test --workspace --locked` | 16 passed, 0 failed: 10 core, 4 runtime, 2 scripting. Coverage includes scene round-trip and ID persistence, named RON loading, hierarchy and camera validation, version rejection, legacy project migration, sprite path rejection, and runtime scene-to-ECS transforms. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 after loading the built-in sample and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
