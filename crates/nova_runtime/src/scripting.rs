@@ -217,13 +217,19 @@ pub fn resolve_script_path(root: &Path, relative: &str) -> Result<PathBuf, Strin
         ));
     }
     let mut path = root.to_path_buf();
-    let mut components = relative.split('/');
+    let mut components = relative.split('/').peekable();
     while let Some(component) = components.next() {
+        let is_last = components.peek().is_none();
         path.push(component);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_symlink() => {
                 return Err(format!(
                     "script path {relative:?} cannot traverse a symbolic link"
+                ));
+            }
+            Ok(metadata) if is_last && !metadata.is_file() => {
+                return Err(format!(
+                    "script path {relative:?} must refer to a regular file"
                 ));
             }
             Ok(_) => {}

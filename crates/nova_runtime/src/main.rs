@@ -839,4 +839,18 @@ mod tests {
             "child satellite should follow orbiter with offset"
         );
     }
+
+    #[test]
+    fn non_regular_script_path_is_rejected_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-runtime-script-nonfile-{}",
+            nova_assets::AssetId::generate()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("not_a_file.rhai")).unwrap();
+
+        let err = scripting::resolve_script_path(&dir, "not_a_file.rhai").unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(err.contains("regular file"), "err={err}");
+    }
 }
