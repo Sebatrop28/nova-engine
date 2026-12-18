@@ -15,16 +15,20 @@ pub(crate) enum Panel {
     Console,
     AssetBrowser,
     VisualScript,
+    Tilemap,
+    RpgDatabase,
 }
 
 impl Panel {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
         Self::Console,
         Self::AssetBrowser,
         Self::VisualScript,
+        Self::Tilemap,
+        Self::RpgDatabase,
     ];
 }
 
@@ -65,9 +69,9 @@ impl EditorLayout {
         self.dock = default_dock();
     }
 
-    pub(crate) fn visual_script_focused(&self) -> bool {
+    pub(crate) fn panel_focused(&self, panel: Panel) -> bool {
         self.dock
-            .find_tab(&Panel::VisualScript)
+            .find_tab(&panel)
             .is_some_and(|(surface, node, tab)| {
                 self.dock.focused_leaf() == Some((surface, node))
                     && self.dock[surface][node]
@@ -76,14 +80,22 @@ impl EditorLayout {
             })
     }
 
-    pub(crate) fn focus_visual_script(&mut self) {
-        if let Some((surface, node, _)) = self.dock.find_tab(&Panel::VisualScript) {
+    pub(crate) fn visual_script_focused(&self) -> bool {
+        self.panel_focused(Panel::VisualScript)
+    }
+
+    pub(crate) fn focus_panel(&mut self, panel: Panel) {
+        if let Some((surface, node, _)) = self.dock.find_tab(&panel) {
             self.dock.set_focused_node_and_surface((surface, node));
         }
     }
 
-    pub(crate) fn show_visual_script(&mut self) {
-        let Some((surface, node, tab)) = self.dock.find_tab(&Panel::VisualScript) else {
+    pub(crate) fn focus_visual_script(&mut self) {
+        self.focus_panel(Panel::VisualScript);
+    }
+
+    pub(crate) fn show_panel(&mut self, panel: Panel) {
+        let Some((surface, node, tab)) = self.dock.find_tab(&panel) else {
             return;
         };
         let tree = &mut self.dock[surface];
@@ -119,10 +131,14 @@ impl EditorLayout {
                 parent = index.parent();
             }
         }
-        if let Some(tab) = self.dock.find_tab(&Panel::VisualScript) {
+        if let Some(tab) = self.dock.find_tab(&panel) {
             self.dock.set_active_tab(tab);
-            self.focus_visual_script();
+            self.focus_panel(panel);
         }
+    }
+
+    pub(crate) fn show_visual_script(&mut self) {
+        self.show_panel(Panel::VisualScript);
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
@@ -158,7 +174,12 @@ fn layout_path() -> Option<PathBuf> {
 }
 
 fn default_dock() -> DockState<Panel> {
-    let mut dock = DockState::new(vec![Panel::Viewport, Panel::VisualScript]);
+    let mut dock = DockState::new(vec![
+        Panel::Viewport,
+        Panel::Tilemap,
+        Panel::RpgDatabase,
+        Panel::VisualScript,
+    ]);
     let tree = dock.main_surface_mut();
     let [viewport, hierarchy] = tree.split_left(NodeIndex::root(), 0.22, vec![Panel::Hierarchy]);
     let [viewport, _] = tree.split_right(viewport, 0.62, vec![Panel::Inspector]);
@@ -185,12 +206,14 @@ fn decode(text: &str) -> io::Result<DockState<Panel>> {
         dock.main_surface_mut()
             .push_to_first_leaf(Panel::AssetBrowser);
     }
-    if !tabs.contains(&Panel::VisualScript) {
-        let (surface, node, _) = dock.find_tab(&Panel::Viewport).expect("viewport checked");
-        let leaf = dock[surface][node].get_leaf_mut().expect("viewport leaf");
-        let active = leaf.active;
-        leaf.append_tab(Panel::VisualScript);
-        leaf.set_active_tab(active);
+    for panel in [Panel::VisualScript, Panel::Tilemap, Panel::RpgDatabase] {
+        if !tabs.contains(&panel) {
+            let (surface, node, _) = dock.find_tab(&Panel::Viewport).expect("viewport checked");
+            let leaf = dock[surface][node].get_leaf_mut().expect("viewport leaf");
+            let active = leaf.active;
+            leaf.append_tab(panel);
+            leaf.set_active_tab(active);
+        }
     }
     Ok(dock)
 }
@@ -301,6 +324,8 @@ mod tests {
             migrated[surface][node].get_leaf().unwrap().active,
             old[surface][node].get_leaf().unwrap().active
         );
+        assert!(migrated.find_tab(&Panel::Tilemap).is_some());
+        assert!(migrated.find_tab(&Panel::RpgDatabase).is_some());
     }
 
     #[test]

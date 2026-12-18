@@ -182,13 +182,30 @@ impl VisualScriptEditor {
         std::mem::take(&mut self.drag_focus_requested)
     }
 
+    pub(crate) fn trigger_save(&mut self, scene_dir: &Path) {
+        if let Some(path) = self.document.path.clone() {
+            self.feedback = self.document.save(&path).err();
+        } else {
+            let default_path = scene_dir.join("untitled.vscript.ron").display().to_string();
+            self.open_dialog(GraphDialog::Save(default_path));
+        }
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        self.document.history.can_undo()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        self.document.history.can_redo()
+    }
+
     pub(crate) fn edit_menu(&mut self, ui: &mut Ui, locale: Locale) {
         if let Some(redo) = history_menu(ui, &self.document.history, locale) {
             self.navigate(redo);
         }
     }
 
-    fn navigate(&mut self, redo: bool) {
+    pub(crate) fn navigate(&mut self, redo: bool) {
         let changed = if redo {
             self.document.history.redo(&mut self.document.state)
         } else {

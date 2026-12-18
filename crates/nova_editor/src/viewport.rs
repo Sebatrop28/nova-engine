@@ -25,6 +25,7 @@ pub(crate) struct Viewport {
     loaded_registry: bool,
     textures: HashMap<PathBuf, Option<TextureHandle>>,
     snap_to_grid: bool,
+    show_grid: bool,
     drag: Option<MoveDrag>,
 }
 
@@ -73,12 +74,29 @@ impl Default for Viewport {
             loaded_registry: false,
             textures: HashMap::new(),
             snap_to_grid: false,
+            show_grid: true,
             drag: None,
         }
     }
 }
 
 impl Viewport {
+    pub(crate) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub(crate) fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * 1.25).clamp(0.10, 16.0);
+    }
+
+    pub(crate) fn zoom_out(&mut self) {
+        self.zoom = (self.zoom / 1.25).clamp(0.10, 16.0);
+    }
+
+    pub(crate) fn set_show_grid(&mut self, show: bool) {
+        self.show_grid = show;
+    }
+
     pub(crate) fn view_controls(&mut self, ui: &mut Ui, locale: Locale) {
         let t = |key| tr(locale, key);
         if ui.button(t(TextKey::ResetView)).clicked() {
@@ -88,7 +106,7 @@ impl Viewport {
         ui.weak(t(TextKey::ViewportHelp));
     }
 
-    fn reset_view(&mut self) {
+    pub(crate) fn reset_view(&mut self) {
         self.pan = egui::Vec2::ZERO;
         self.zoom = 1.0;
         self.drag = None;
@@ -131,7 +149,9 @@ impl Viewport {
             grid *= 2.0;
         }
         painter.rect_filled(rect, 0.0, Color32::from_rgb(17, 22, 32));
-        paint_grid(&painter, rect, origin, grid);
+        if self.show_grid {
+            paint_grid(&painter, rect, origin, grid);
+        }
 
         let mut transforms = world_transforms(doc.scene(), None);
         let cancelled = has_inspector_edits

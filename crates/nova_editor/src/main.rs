@@ -1,11 +1,15 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod asset_browser;
 mod console;
+mod database;
 mod document;
 mod export;
 mod hierarchy;
 mod inspector;
 mod layout;
 mod project;
+mod tilemap;
 mod viewport;
 mod visual_script;
 mod visual_script_document;
@@ -28,12 +32,14 @@ use nova_editor::i18n::{tr, EditorPreferences, Locale, TextKey};
 
 use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
+use database::DatabaseEditor;
 use document::{Document, Playback};
 use export::{ExportResult, Target};
 use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
 use project::{ProjectManager, ProjectSection};
+use tilemap::{TileBrushTool, TileLayerKind, TilemapEditor};
 use viewport::Viewport;
 use visual_script::VisualScriptEditor;
 
@@ -123,15 +129,30 @@ fn editor_ui(
             ui.menu_button(t(TextKey::MenuEdit), |ui| {
                 if layout.visual_script_focused() {
                     editor.visual_script.edit_menu(ui, locale);
+                } else if layout.panel_focused(Panel::Tilemap) {
+                    if let Some(redo) = history_menu(ui, &editor.tilemap.history, locale) {
+                        editor.tilemap.navigate(redo);
+                    }
                 } else if let Some(redo) = history_menu(ui, &document.history, locale) {
                     document.navigate(redo);
                 }
             });
             ui.menu_button(t(TextKey::MenuView), |ui| {
-                if ui.button(t(TextKey::VisualScript)).clicked() {
-                    layout.show_visual_script();
+                if ui.button(t(TextKey::TilemapEditor)).clicked() {
+                    layout.show_panel(Panel::Tilemap);
+                    editor.mode = EditorMode::Map;
                     ui.close();
                 }
+                if ui.button(t(TextKey::RpgDatabase)).clicked() {
+                    layout.show_panel(Panel::RpgDatabase);
+                    ui.close();
+                }
+                if ui.button(t(TextKey::VisualScript)).clicked() {
+                    layout.show_visual_script();
+                    editor.mode = EditorMode::Event;
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button(t(TextKey::ResetLayout)).clicked() {
                     layout.reset();
                     ui.close();
@@ -161,6 +182,17 @@ fn editor_ui(
             projects.sync_document(&document);
             projects.status(ui, preferences.locale());
         });
+    });
+
+    egui::TopBottomPanel::top("rpg_toolbar").show(ctx, |ui| {
+        editor.toolbar(
+            ui,
+            &mut document,
+            &mut projects,
+            &mut layout,
+            &logs,
+            preferences.locale(),
+        );
     });
 
     if let Some(error) = editor.error.clone() {
@@ -193,7 +225,8 @@ fn editor_ui(
     }
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
-        if let Some(replacement) = projects.modal(ctx, document.dirty(), preferences.locale()) {
+        let unsaved = editor.has_unsaved_changes(&document);
+        if let Some(replacement) = projects.modal(ctx, unsaved, preferences.locale()) {
             editor.replace(&mut document, replacement);
         }
         if !projects.is_open() && editor.visual_script.file_dialog(ctx, preferences.locale()) {
@@ -209,6 +242,12 @@ fn editor_ui(
     {
         if layout.visual_script_focused() {
             editor.visual_script.shortcuts(ctx);
+        } else if layout.panel_focused(Panel::Tilemap) {
+            let (history, draft) = editor.tilemap.history_target();
+            if handle_shortcuts(ctx, history, draft) {
+                editor.tilemap.sync_dimension_inputs();
+                ctx.request_repaint();
+            }
         } else {
             let (history, scene) = document.history_target();
             if handle_shortcuts(ctx, history, scene) {
@@ -272,6 +311,8 @@ impl TabViewer for Panels<'_> {
                 Panel::Console => TextKey::Console,
                 Panel::AssetBrowser => TextKey::AssetBrowser,
                 Panel::VisualScript => TextKey::VisualScript,
+                Panel::Tilemap => TextKey::TilemapEditor,
+                Panel::RpgDatabase => TextKey::RpgDatabase,
             },
         )
         .into()
@@ -311,6 +352,20 @@ impl TabViewer for Panels<'_> {
                     .show(ui, &self.document.scene_dir(), self.locale);
                 Ok(())
             }
+            Panel::Tilemap => {
+                let root = self
+                    .document
+                    .project_root()
+                    .unwrap_or_else(|| self.document.scene_dir());
+                self.editor.tilemap.show(ui, &root, self.locale)
+            }
+            Panel::RpgDatabase => {
+                let root = self
+                    .document
+                    .project_root()
+                    .unwrap_or_else(|| self.document.scene_dir());
+                self.editor.database.show(ui, &root, self.locale)
+            }
         };
         if let Err(error) = result {
             self.editor.report(error);
@@ -332,18 +387,62 @@ impl TabViewer for Panels<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum EditorMode {
+    Map,
+    #[default]
+    Entity,
+    Event,
+}
+
+impl EditorMode {
+    const ALL: [Self; 3] = [Self::Map, Self::Entity, Self::Event];
+
+    fn label_key(self) -> TextKey {
+        match self {
+            Self::Map => TextKey::ModeMap,
+            Self::Entity => TextKey::ModeEntity,
+            Self::Event => TextKey::ModeEvent,
+        }
+    }
+}
+
 struct Editor {
     assets: AssetBrowser,
     console: Console,
+    database: DatabaseEditor,
     hierarchy: Hierarchy,
     inspector: Inspector,
+    tilemap: TilemapEditor,
     viewport: Viewport,
     visual_script: VisualScriptEditor,
+    mode: EditorMode,
+    show_grid: bool,
     playback: Option<Playback>,
     export: Option<(TextKey, Receiver<ExportResult>)>,
     dialog: Option<FileDialog>,
     error: Option<String>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            assets: AssetBrowser::default(),
+            console: Console::default(),
+            database: DatabaseEditor::default(),
+            hierarchy: Hierarchy::default(),
+            inspector: Inspector::default(),
+            tilemap: TilemapEditor::default(),
+            viewport: Viewport::default(),
+            visual_script: VisualScriptEditor::default(),
+            mode: EditorMode::default(),
+            show_grid: true,
+            playback: None,
+            export: None,
+            dialog: None,
+            error: None,
+        }
+    }
 }
 
 enum FileDialog {
@@ -368,17 +467,282 @@ impl Editor {
 
     fn replace(&mut self, document: &mut Document, replacement: Document) {
         *document = replacement;
+        let root = document
+            .project_root()
+            .unwrap_or_else(|| document.scene_dir());
+        self.tilemap.sync_project_root(&root);
+        self.database.sync_project_root(&root);
         self.hierarchy = Hierarchy::default();
         self.inspector = Inspector::default();
         self.viewport = Viewport::default();
+        self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
         self.error = None;
+    }
+
+    fn save_active(&mut self, document: &mut Document, layout: &EditorLayout) {
+        let root = document
+            .project_root()
+            .unwrap_or_else(|| document.scene_dir());
+        if layout.visual_script_focused() {
+            self.visual_script.trigger_save(&document.scene_dir());
+            return;
+        }
+        if layout.panel_focused(Panel::RpgDatabase) {
+            match self.database.save_in_root(&root) {
+                Ok(path) => {
+                    self.error = None;
+                    info!("Saved {}", path.display());
+                }
+                Err(error) => self.report(error),
+            }
+            return;
+        }
+        if layout.panel_focused(Panel::Tilemap) {
+            match self.tilemap.save_in_root(&root) {
+                Ok(path) => {
+                    self.error = None;
+                    info!("Saved {}", path.display());
+                }
+                Err(error) => self.report(error),
+            }
+            return;
+        }
+        if let Some(path) = document.path.clone() {
+            self.save(document, &path);
+        } else {
+            self.dialog = Some(FileDialog::Save {
+                path: "untitled.ron".into(),
+                quit: false,
+            });
+        }
+    }
+
+    fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        projects: &mut ProjectManager,
+        layout: &mut EditorLayout,
+        logs: &LogBuffer,
+        locale: Locale,
+    ) {
+        let t = |key| tr(locale, key);
+        let tilemap_focused = layout.panel_focused(Panel::Tilemap);
+        let visual_script_focused = layout.visual_script_focused();
+
+        ui.horizontal_wrapped(|ui| {
+            // Project & File actions
+            if ui.button(t(TextKey::ToolbarNewProject)).clicked() {
+                projects.show(ProjectSection::New);
+            }
+            if ui.button(t(TextKey::ToolbarOpenProject)).clicked() {
+                projects.show(ProjectSection::Open);
+            }
+            if ui.button(t(TextKey::Save)).clicked() {
+                self.save_active(document, layout);
+            }
+
+            ui.separator();
+
+            // Undo / Redo
+            let (can_undo, can_redo) = if visual_script_focused {
+                (self.visual_script.can_undo(), self.visual_script.can_redo())
+            } else if tilemap_focused {
+                (
+                    self.tilemap.history.can_undo(),
+                    self.tilemap.history.can_redo(),
+                )
+            } else {
+                (document.history.can_undo(), document.history.can_redo())
+            };
+            if ui
+                .add_enabled(can_undo, Button::new(t(TextKey::Undo)))
+                .clicked()
+            {
+                if visual_script_focused {
+                    self.visual_script.navigate(false);
+                } else if tilemap_focused {
+                    self.tilemap.navigate(false);
+                } else {
+                    document.navigate(false);
+                }
+            }
+            if ui
+                .add_enabled(can_redo, Button::new(t(TextKey::Redo)))
+                .clicked()
+            {
+                if visual_script_focused {
+                    self.visual_script.navigate(true);
+                } else if tilemap_focused {
+                    self.tilemap.navigate(true);
+                } else {
+                    document.navigate(true);
+                }
+            }
+
+            ui.separator();
+
+            // Play / Stop / Export
+            if ui
+                .add_enabled(
+                    self.playback.is_none() && self.export.is_none(),
+                    Button::new(t(TextKey::Play)),
+                )
+                .on_disabled_hover_text(t(TextKey::WaitForExport))
+                .clicked()
+            {
+                match Playback::launch(document, logs, ui.ctx()) {
+                    Ok(playback) => {
+                        self.playback = Some(playback);
+                        self.error = None;
+                        info!("Playing scene: {}", document.scene().name);
+                    }
+                    Err(error) => self.report(error),
+                }
+            }
+            if ui
+                .add_enabled(self.playback.is_some(), Button::new(t(TextKey::Stop)))
+                .clicked()
+            {
+                self.playback = None;
+                info!("Stopped scene playback");
+            }
+            ui.menu_button(t(TextKey::Export), |ui| {
+                for (mut target, directory) in [
+                    (Target::Desktop, "desktop-bundle"),
+                    (Target::Android(String::new()), "android-project"),
+                    (Target::Wasm, "wasm-bundle"),
+                ] {
+                    if ui
+                        .add_enabled(self.export.is_none(), Button::new(t(target.label_key())))
+                        .on_disabled_hover_text(t(TextKey::ExportBusy))
+                        .clicked()
+                    {
+                        let root = document
+                            .project_root()
+                            .unwrap_or_else(|| document.scene_dir());
+                        if let Target::Android(config) = &mut target {
+                            *config = root.join("android-config.ron").display().to_string();
+                        }
+                        self.dialog = Some(FileDialog::Export {
+                            output: root.join(directory).display().to_string(),
+                            target,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+
+            ui.separator();
+
+            // Mode switcher: Map / Entity / Event
+            ui.weak(t(TextKey::ToolbarMode));
+            for mode in EditorMode::ALL {
+                if ui
+                    .selectable_label(self.mode == mode, t(mode.label_key()))
+                    .clicked()
+                {
+                    self.mode = mode;
+                    match mode {
+                        EditorMode::Map => layout.show_panel(Panel::Tilemap),
+                        EditorMode::Entity => layout.show_panel(Panel::Viewport),
+                        EditorMode::Event => layout.show_visual_script(),
+                    }
+                }
+            }
+
+            ui.separator();
+
+            // Layer selector: Ground / Decoration / Collision / Overhead
+            ui.weak(t(TextKey::ToolbarLayer));
+            for layer in TileLayerKind::ALL {
+                if ui
+                    .selectable_label(self.tilemap.active_layer == layer, t(layer.label_key()))
+                    .clicked()
+                {
+                    self.tilemap.active_layer = layer;
+                    self.mode = EditorMode::Map;
+                    layout.show_panel(Panel::Tilemap);
+                }
+            }
+
+            ui.separator();
+
+            // Brush tools: Pencil / Rectangle / Flood Fill / Eraser
+            ui.weak(t(TextKey::ToolbarBrush));
+            for tool in TileBrushTool::ALL {
+                if ui
+                    .selectable_label(self.tilemap.active_tool == tool, t(tool.label_key()))
+                    .clicked()
+                {
+                    self.tilemap.active_tool = tool;
+                    self.mode = EditorMode::Map;
+                    layout.show_panel(Panel::Tilemap);
+                }
+            }
+
+            ui.separator();
+
+            // Grid toggle
+            if ui
+                .selectable_label(self.show_grid, t(TextKey::ToggleGrid))
+                .clicked()
+            {
+                self.show_grid = !self.show_grid;
+                self.viewport.set_show_grid(self.show_grid);
+                self.tilemap.show_grid = self.show_grid;
+            }
+
+            ui.separator();
+
+            // Zoom controls
+            if ui
+                .small_button("-")
+                .on_hover_text(t(TextKey::ZoomOut))
+                .clicked()
+            {
+                if tilemap_focused {
+                    self.tilemap.zoom_out();
+                } else {
+                    self.viewport.zoom_out();
+                }
+            }
+            let active_zoom = if tilemap_focused {
+                self.tilemap.zoom
+            } else {
+                self.viewport.zoom()
+            };
+            ui.label(format!("{:.0}%", active_zoom * 100.0));
+            if ui
+                .small_button("+")
+                .on_hover_text(t(TextKey::ZoomIn))
+                .clicked()
+            {
+                if tilemap_focused {
+                    self.tilemap.zoom_in();
+                } else {
+                    self.viewport.zoom_in();
+                }
+            }
+            if ui
+                .small_button("1:1")
+                .on_hover_text(t(TextKey::ZoomReset))
+                .clicked()
+            {
+                if tilemap_focused {
+                    self.tilemap.reset_zoom();
+                } else {
+                    self.viewport.reset_view();
+                }
+            }
+        });
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui, document: &mut Document, locale: Locale) {
         let t = |key| tr(locale, key);
         if ui.button(t(TextKey::New)).clicked() {
-            if document.dirty() {
+            if self.has_unsaved_changes(document) {
                 self.dialog = Some(FileDialog::New);
             } else {
                 self.replace(document, Document::new(Scene::new("Untitled"), None));
@@ -452,8 +816,55 @@ impl Editor {
         }
     }
 
+    fn has_unsaved_changes(&self, document: &Document) -> bool {
+        document.dirty() || self.tilemap.dirty() || self.database.dirty()
+    }
+
+    fn save_project_data(&mut self, document: &Document) -> bool {
+        let root = document
+            .project_root()
+            .unwrap_or_else(|| document.scene_dir());
+        let scene_path = document.path.as_deref();
+        if self.tilemap.dirty() {
+            let target = root.join("tilemap.ron");
+            if scene_path == Some(target.as_path()) {
+                self.report(format!(
+                    "Cannot save tilemap: {} is the active scene file",
+                    target.display()
+                ));
+                return false;
+            }
+            match self.tilemap.save_in_root(&root) {
+                Ok(path) => info!("Saved {}", path.display()),
+                Err(error) => {
+                    self.report(error);
+                    return false;
+                }
+            }
+        }
+        if self.database.dirty() {
+            let target = root.join(database::DATABASE_FILENAME);
+            if scene_path == Some(target.as_path()) {
+                self.report(format!(
+                    "Cannot save RPG database: {} is the active scene file",
+                    target.display()
+                ));
+                return false;
+            }
+            match self.database.save_in_root(&root) {
+                Ok(path) => info!("Saved {}", path.display()),
+                Err(error) => {
+                    self.report(error);
+                    return false;
+                }
+            }
+        }
+        self.error = None;
+        true
+    }
+
     fn request_quit(&mut self, document: &Document) -> bool {
-        if !document.dirty() {
+        if !self.has_unsaved_changes(document) {
             return true;
         }
         if !matches!(
@@ -472,16 +883,25 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
+                if document.dirty() && document.path.is_none() {
+                    self.dialog = Some(FileDialog::Save {
+                        path: "untitled.ron".into(),
+                        quit: true,
+                    });
+                    return false;
+                }
+                if !self.save_project_data(document) {
+                    self.dialog = Some(FileDialog::Quit);
+                    return false;
+                }
+                if !document.dirty() {
+                    return true;
+                }
                 if let Some(path) = document.path.clone() {
                     if self.save(document, &path) {
                         return true;
                     }
                     self.dialog = Some(FileDialog::Quit);
-                } else {
-                    self.dialog = Some(FileDialog::Save {
-                        path: "untitled.ron".into(),
-                        quit: true,
-                    });
                 }
                 false
             }
@@ -578,7 +998,7 @@ impl Editor {
             }
             return;
         }
-        let dirty = document.dirty();
+        let dirty = self.has_unsaved_changes(document);
         let mut submit = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("scene_file_dialog")).show(ctx, |ui| {
@@ -639,8 +1059,14 @@ impl Editor {
                 }
                 FileDialog::Save { path, quit } => {
                     if self.save(document, Path::new(path.trim())) {
-                        if *quit && self.visual_script.confirm_quit() {
-                            exit.write(AppExit::Success);
+                        if *quit {
+                            if !self.save_project_data(document) {
+                                self.dialog = Some(FileDialog::Quit);
+                                return;
+                            }
+                            if self.visual_script.confirm_quit() {
+                                exit.write(AppExit::Success);
+                            }
                         }
                         return;
                     }
@@ -766,6 +1192,31 @@ mod tests {
         assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
         assert!(!document.dirty());
         assert_eq!(&Scene::load(&path).unwrap(), document.scene());
+    }
+
+    #[test]
+    fn dirty_tilemap_or_database_blocks_quit_and_saves_on_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let scene_path = dir.path().join("scene.ron");
+        let mut document = Document::new(Scene::new("Test"), None);
+        document.save(&scene_path).unwrap();
+        let mut editor = Editor::default();
+        editor.tilemap.sync_project_root(dir.path());
+        editor.database.sync_project_root(dir.path());
+
+        editor
+            .tilemap
+            .draft
+            .set(TileLayerKind::Ground, 0, 0, Some(2));
+        editor.database.db.add_actor();
+        assert!(!editor.request_quit(&document));
+        assert!(matches!(editor.dialog, Some(FileDialog::Quit)));
+
+        assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
+        assert!(!editor.tilemap.dirty());
+        assert!(!editor.database.dirty());
+        assert!(dir.path().join("tilemap.ron").exists());
+        assert!(dir.path().join("database.ron").exists());
     }
 
     impl Command<Project> for AppendToName {
