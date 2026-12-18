@@ -335,7 +335,13 @@ impl Playback {
         let search_path = env::var_os("PATH");
         let runtime = resolve_sibling_binary(&editor, "nova_runtime", search_path.as_deref())?;
         let source = document.play_source()?;
-        let child = Process::new(&runtime)
+        let mut command = Process::new(&runtime);
+        if let Some(root) = document.project_root() {
+            command.arg("--project").arg(root);
+        } else {
+            command.current_dir(document.scene_dir());
+        }
+        let child = command
             .arg("--assets")
             .arg(document.asset_root())
             .arg(source.path())
