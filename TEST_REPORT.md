@@ -9,14 +9,16 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 22 passed, 0 failed, including 17 `nova_assets` tests for PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. |
-| `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 without a display. |
+| `cargo test --workspace --locked` | 33 passed, 0 failed: 17 assets, 10 core, 4 runtime, 2 scripting. Asset tests cover PNG/audio headers, sidecar validation and atomic-write cleanup, stable IDs across re-import and moves, duplicate IDs, and path rejection. Scene and runtime tests cover round-trip and ID persistence, named RON loading, hierarchy and camera validation, version rejection, legacy project migration, sprite path rejection, and scene-to-ECS transforms. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY cargo run --locked -p nova_runtime -- --headless` | Exit 0 after loading the built-in sample and updating without a display. |
+| `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 
 ## Automated smoke checks
 
 - **Linux and Windows:** Launch the built runtime with `--headless` and
-  display environment variables removed, and require a clean exit.
+  display environment variables removed. Require a clean exit after the
+  runtime loads the built-in sample scene and updates once.
 - **Linux:** Launch the built editor under Xvfb and Openbox, wait for its
   window to appear, send a window close request, and require a clean exit.
   This checks the application lifecycle, not the visual layout or File menu.
@@ -35,7 +37,17 @@ for the runtime-only check.
 Both Linux smoke launches exited with code 0 locally; the editor used Mesa
 llvmpipe.
 
-## Manual Linux editor smoke check
+## Manual Linux runtime smoke check
+
+Launched `target/debug/nova_runtime assets/scenes/sample.ron` on X11
+using Mesa llvmpipe through Vulkan. Visually verified that the satellite's
+two solar panels and antenna were rendered as a single tilted assembly
+while independent stars remained at their authored positions. The window
+closed with exit 0.
+
+![Orbital Relay sample rendered by NOVA Runtime](docs/evidence/linux-runtime.png)
+
+## Manual Linux editor smoke check (bootstrap)
 
 Launched the editor on X11 using Mesa llvmpipe through Vulkan. Visually
 verified the window title, menu bar, hierarchy, inspector, console, and
@@ -43,6 +55,6 @@ viewport; File → Quit closed the window and exited with code 0.
 
 ![NOVA Editor running on Linux](docs/evidence/linux-editor.png)
 
-The runtime desktop window and the editor on other operating systems are not
-covered. The editor does not yet implement asset import, scene editing,
-gameplay, or exports.
+Desktop launches outside Linux and textured sprite rendering are not covered.
+The editor does not yet implement asset import, scene editing, gameplay, or
+exports.
