@@ -1,8 +1,5 @@
-use std::path::Path;
-
-use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
-use nova_assets::AssetId;
+use nova_assets::{is_legacy_texture_path, AssetId};
 use nova_core::{
     AudioSource, Camera2D, Collider, Damage, Health, RigidBody, SceneEntity, Script, Sprite,
     SpriteAnimation, SpriteClip, SpriteFrames,
@@ -99,8 +96,8 @@ impl Draft {
                 .as_deref()
                 .filter(|_| sprite.asset_id.is_none())
             {
-                if AssetPath::from_path(Path::new(path)).is_unapproved() {
-                    return Err(format!("Legacy sprite path {path:?} must be relative to and stay inside the scene directory."));
+                if !is_legacy_texture_path(path) {
+                    return Err(format!("Legacy sprite path {path:?} must be relative to the scene directory and cannot contain parent traversal (..)."));
                 }
             }
         }
@@ -738,6 +735,9 @@ mod tests {
         assert!(draft.edited_entity().is_ok());
         draft.asset_path = "../atlas.png".into();
         assert!(draft.edited_entity().is_err());
+        draft.asset_path = "sprites/../atlas.png".into();
+        let error = draft.edited_entity().unwrap_err();
+        assert!(error.contains("Legacy sprite path") && error.contains("parent traversal"));
         draft.asset_path = std::path::absolute("atlas.png")
             .unwrap()
             .display()
