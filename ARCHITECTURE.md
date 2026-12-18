@@ -8,6 +8,7 @@ nova_editor    -> nova_core, Bevy, bevy_egui, egui, egui_dock, Serde, RON,
                   tracing, tracing-subscriber
 nova_runtime   -> nova_core, Bevy
 nova_core      -> Serde, RON
+nova_assets    -> Serde, RON
 nova_scripting -> Rhai
 ```
 
@@ -28,6 +29,12 @@ nova_scripting -> Rhai
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. The schema is provisional; do not introduce incompatible
   persisted formats without versioning and a documented migration strategy.
+- **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
+  audio from a project's assets directory. Import checks headers and extracts
+  metadata; it does not decode image or audio payloads. Keep each versioned
+  `<filename>.meta.ron` sidecar beside its asset when renaming or moving it
+  to preserve its ID. Registry paths are relative to the assets directory
+  and use `/` separators. No editor or runtime integration is required.
 - **Scripting:** owns Rhai integration. The current crate evaluates integer
   expressions with an operation budget; it has no NOVA host bindings and
   neither binary runs scripts. The budget is not a general-purpose security
