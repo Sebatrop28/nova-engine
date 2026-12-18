@@ -49,6 +49,8 @@ targets. This is an alpha, not a stable release.
   Trigger flags, Health, and Damage are authorable in the Inspector with undo/redo.
 - The [audio sample](assets/scenes/audio.ron) configures a windowed chime
   by imported asset ID. Audio sources support volume, looping, and autoplay.
+  Rhai and Visual Scripts can switch or stop an entity's animation and
+  start, stop, or adjust the volume of its audio.
   Headless runs validate asset IDs without opening an audio device; the QA
   audit does not verify audible playback or hardware GPU rendering.
 - The editor loads the orbital relay sample on launch and supports New,

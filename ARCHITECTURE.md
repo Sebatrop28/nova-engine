@@ -174,6 +174,15 @@ and directly attached visual graphs, which the runtime compiles to Rhai.
   Any load, visual graph parse/compile, start, update, contact-hook, or
   non-finite transform error is logged cleanly and disables only the failing
   script without panicking or halting other entities.
+- After startup, contact processing, and each update, the runtime drains each
+  script's bounded playback queue in call order. Commands affect only the
+  script's entity. `play_animation(clip)` starts a known clip at its first
+  frame; `stop_animation()` freezes the current frame. `play_audio()` starts
+  the authored source from the beginning; `stop_audio()` stops it, and
+  `set_audio_volume(volume)` updates its linear volume for current and future
+  playback. Rhai rejects non-finite volumes and values outside `0.0..=1.0`.
+  Missing components and unknown clips are ignored. Audio command state is
+  maintained even when no audio output is available.
 - Run `cargo run --locked -p nova_runtime -- assets/scenes/scripted.ron` to
   see the [Scripted Orbit sample](assets/scenes/scripted.ron) driven by
   [scripted.rhai](assets/scenes/scripted.rhai), or

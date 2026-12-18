@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run animation and audio playback commands from Rhai and Visual Scripts in
+  the standalone runtime on native and WebAssembly targets.
 - Publish standalone Windows and Linux x86-64 archives containing the editor,
   runtime, exporter, samples, and SHA-256 checksums on GitHub Releases.
 

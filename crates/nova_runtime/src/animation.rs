@@ -9,6 +9,7 @@ pub(crate) struct SpritePlayback {
     animation: SpriteAnimation,
     active_clip: String,
     phase: u128,
+    playing: bool,
 }
 
 impl SpritePlayback {
@@ -17,20 +18,29 @@ impl SpritePlayback {
             animation: animation.clone(),
             active_clip: String::new(),
             phase: 0,
+            playing: false,
         };
         playback.play(&animation.initial_clip).then_some(playback)
     }
 
-    fn play(&mut self, name: &str) -> bool {
+    pub(crate) fn play(&mut self, name: &str) -> bool {
         if !self.animation.clips.contains_key(name) {
             return false;
         }
         name.clone_into(&mut self.active_clip);
         self.phase = 0;
+        self.playing = true;
         true
     }
 
+    pub(crate) fn stop(&mut self) {
+        self.playing = false;
+    }
+
     fn advance(&mut self, dt: Duration) {
+        if !self.playing {
+            return;
+        }
         let clip = &self.animation.clips[&self.active_clip];
         let span = clip.frames.len() as u128 * FRAME_UNITS;
         if span == 0 {
