@@ -498,6 +498,10 @@ impl DatabaseEditor {
                     self.clamp_selection();
                 }
                 Err(error) => {
+                    let starter = RpgDatabase::starter();
+                    self.saved = starter.clone();
+                    self.db = starter;
+                    self.clamp_selection();
                     self.load_error = Some(format!("Could not load {}: {error}", path.display()));
                 }
             }
@@ -526,6 +530,10 @@ impl DatabaseEditor {
     fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
         let path = root.join(DATABASE_FILENAME);
         if !path.exists() {
+            let starter = RpgDatabase::starter();
+            self.saved = starter.clone();
+            self.db = starter;
+            self.clamp_selection();
             self.load_error = None;
             return Ok(());
         }
@@ -1332,5 +1340,13 @@ mod tests {
         assert!(editor.load_error.is_some());
         assert!(editor.save_in_root(dir.path()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "not valid ron {{{");
+
+        // Moving the corrupt file aside and reloading starts clean without leaking prior project records
+        editor.db.actors[0].name = "StaleProjectHero".into();
+        fs::remove_file(&path).unwrap();
+        editor.reload_from_root(dir.path()).unwrap();
+        assert!(editor.load_error.is_none());
+        assert_ne!(editor.db.actors[0].name, "StaleProjectHero");
+        assert!(editor.save_in_root(dir.path()).is_ok());
     }
 }
