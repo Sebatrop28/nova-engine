@@ -87,7 +87,15 @@ impl Inspector {
             vector(ui, "Size", &mut sprite.size, 1.0);
             ui.horizontal(|ui| {
                 ui.label("Tint");
-                ui.color_edit_button_rgba_unmultiplied(&mut sprite.color);
+                let mut srgba = sprite
+                    .color
+                    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);
+                if ui
+                    .color_edit_button_srgba_unmultiplied(&mut srgba)
+                    .changed()
+                {
+                    sprite.color = srgba.map(|value| f32::from(value) / 255.0);
+                }
             });
             text_field(ui, "Asset ID", &mut draft.asset_id);
             text_field(ui, "Legacy path", &mut draft.asset_path);
