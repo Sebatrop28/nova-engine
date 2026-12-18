@@ -9,9 +9,10 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, exporter, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 82 passed, 0 failed: 18 assets, 18 core, 12 editor, 7 export, 12 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
+| `cargo test --workspace --locked` | 92 passed, 0 failed: 18 assets, 21 core, 12 editor, 8 export, 18 runtime, 15 scripting. Coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, v1 scene and project migration with legacy texture paths preserved, editor docking/console/undo tests, sprite animation layouts/playback, script validation and execution, and headless export. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. See the sections below for coverage by feature. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/scripted.ron` | Exit 0 after loading `assets/scenes/scripted.ron`, running `scripted.rhai` `on_start` and `on_update`, and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 | `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
@@ -20,12 +21,14 @@ checks for the result on each platform.
 
 `cargo test --locked -p nova_export` validates manifest versions and portable
 entry paths, early failures for missing or malformed project files, missing
-and invalid asset IDs, missing legacy textures in secondary scenes, and
+and invalid asset IDs, missing legacy textures in secondary scenes, missing
+scene-relative scripts (including for entities without sprites), and
 cleanup when the copied runtime cannot verify the bundle. It also checks
 that an existing output directory is not overwritten.
 
 The desktop integration test uses the checked-in Orbital Relay textured
-scene, imported PNG and sidecar, a second scene, and script files. It invokes
+scene, imported PNG and sidecar, a second scene, and a script attached to the
+entry scene's sprite. It invokes
 the CLI, checks the export manifest and copied files, removes the source
 project, relocates the bundle, and runs its platform launcher with
 `--headless` and display variables unset. Removing the bundled texture
@@ -56,6 +59,14 @@ script diagnostics and resource limits for initialization and hooks,
 including operation-budget exhaustion and blocked imports, filesystem calls,
 and blocking sleeps. It also checks that oversized persistent arrays and
 string data cannot survive indexed writes or a failed array push.
+
+In `nova_core` and `nova_runtime`, six additional tests cover `Script`
+component RON round-trips, v1/v2 backward compatibility without `script`,
+relative `.rhai` path validation, `on_start`/`on_update(dt)` 2D transform
+mutations (position, rotation, scale), clean non-panicking error reporting
+across load/syntax/start/update failures without interrupting healthy
+entities, and headless execution of `assets/scenes/scripted.ron` +
+`assets/scenes/scripted.rhai`.
 
 ## Automated smoke checks
 

@@ -2579,6 +2579,7 @@ dependencies = [
  "bevy",
  "nova_assets",
  "nova_core",
+ "nova_scripting",
 ]
 
 [[package]]

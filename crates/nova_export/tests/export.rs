@@ -124,6 +124,13 @@ fn removes_bundle_when_copied_runtime_fails_verification() {
 #[test]
 fn cli_exports_a_relocatable_desktop_bundle_that_runs_headlessly() {
     let sample = Sample::new();
+    let mut entry_scene = nova_core::Scene::from_ron(TEXTURED).unwrap();
+    let sprite = entry_scene.entities()[0].id();
+    *entry_scene.script_mut(sprite).unwrap() = Some(nova_core::Script {
+        path: "scripts/relay.rhai".into(),
+    });
+    let entry_source = entry_scene.to_ron().unwrap();
+    sample.write(ENTRY, &entry_source);
     assert_success(
         Command::new(EXPORTER)
             .arg(&sample.manifest)
@@ -151,7 +158,7 @@ fn cli_exports_a_relocatable_desktop_bundle_that_runs_headlessly() {
     );
     assert_eq!(
         fs::read_to_string(sample.bundle.join(ENTRY)).unwrap(),
-        TEXTURED
+        entry_source
     );
     for relative in [
         "scenes/second.ron",

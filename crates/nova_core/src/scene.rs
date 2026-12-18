@@ -156,6 +156,30 @@ pub enum Collider {
     Circle { radius: f32 },
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Script {
+    pub path: String,
+}
+
+impl Script {
+    pub fn is_valid_path(path: &str) -> bool {
+        if path.is_empty()
+            || path.contains(['\\', ':', '\0'])
+            || path
+                .split('/')
+                .any(|component| matches!(component, "" | "." | ".."))
+        {
+            return false;
+        }
+        let file_name = Path::new(path.rsplit('/').next().unwrap_or(""));
+        file_name.file_stem().is_some_and(|stem| !stem.is_empty())
+            && file_name
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rhai"))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SceneEntity {
     id: EntityId,
@@ -168,6 +192,8 @@ pub struct SceneEntity {
     pub rigid_body: Option<RigidBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collider: Option<Collider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprite_animation: Option<SpriteAnimation>,
 }
@@ -251,6 +277,10 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.collider)
     }
 
+    pub fn script_mut(&mut self, id: EntityId) -> Option<&mut Option<Script>> {
+        Some(&mut self.entity_mut(id)?.script)
+    }
+
     pub fn spawn(
         &mut self,
         name: impl Into<String>,
@@ -274,6 +304,7 @@ impl Scene {
             camera: None,
             rigid_body: None,
             collider: None,
+            script: None,
             sprite_animation: None,
         });
         Ok(id)
@@ -394,6 +425,14 @@ impl TryFrom<SceneFile> for Scene {
                     return Err(SceneError::InvalidColliderSize(entity.id));
                 }
             }
+            if let Some(script) = &entity.script {
+                if !Script::is_valid_path(&script.path) {
+                    return Err(SceneError::InvalidScriptPath(
+                        entity.id,
+                        script.path.clone(),
+                    ));
+                }
+            }
             if let Some(animation) = &entity.sprite_animation {
                 animation
                     .validate()
@@ -436,6 +475,7 @@ pub enum SceneError {
     InvalidCameraZoom(EntityId, f32),
     InvalidBodyVelocity(EntityId),
     InvalidColliderSize(EntityId),
+    InvalidScriptPath(EntityId, String),
     InvalidSpriteAnimation(EntityId, &'static str),
     UnknownEntity(EntityId),
     Cycle(EntityId),
@@ -465,6 +505,10 @@ impl fmt::Display for SceneError {
             Self::InvalidColliderSize(id) => {
                 write!(f, "invalid collider size for entity {id}: expected positive, finite dimensions")
             }
+            Self::InvalidScriptPath(id, path) => write!(
+                f,
+                "invalid script path {path:?} for entity {id}: expected a relative .rhai path inside the scene directory"
+            ),
             Self::InvalidSpriteAnimation(id, reason) => {
                 write!(f, "invalid sprite animation for entity {id}: {reason}")
             }
@@ -798,5 +842,62 @@ mod tests {
             Scene::from_ron(&scene.to_ron().unwrap()),
             Err(SceneError::InvalidBodyVelocity(entity)) if entity == id
         ));
+    }
+
+    #[test]
+    fn v2_scene_round_trips_script_component() {
+        let mut scene = Scene::new("Scripted");
+        let ship = scene.spawn("Ship", None).unwrap();
+        *scene.script_mut(ship).unwrap() = Some(Script {
+            path: "scripts/orbit.rhai".into(),
+        });
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("version: 2"));
+        assert!(source.contains("scripts/orbit.rhai"));
+        let decoded = Scene::from_ron(&source).unwrap();
+        assert_eq!(decoded, scene);
+    }
+
+    #[test]
+    fn existing_v1_and_v2_scenes_load_without_script_component() {
+        let v1 = Scene::load(SAMPLE).unwrap();
+        assert!(v1.entities().iter().all(|entity| entity.script.is_none()));
+
+        let v2_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/scenes/physics.ron"
+        );
+        let v2 = Scene::load(v2_path).unwrap();
+        assert!(v2.entities().iter().all(|entity| entity.script.is_none()));
+    }
+
+    #[test]
+    fn rejects_invalid_script_paths() {
+        let mut scene = Scene::new("Invalid script");
+        let id = scene.spawn("Ship", None).unwrap();
+        for invalid in [
+            "",
+            ".rhai",
+            "ship.txt",
+            "../ship.rhai",
+            "scripts/../ship.rhai",
+            "/ship.rhai",
+            "scripts\\ship.rhai",
+            "C:ship.rhai",
+            "scripts//ship.rhai",
+            "./ship.rhai",
+        ] {
+            *scene.script_mut(id).unwrap() = Some(Script {
+                path: invalid.into(),
+            });
+            assert!(
+                matches!(
+                    Scene::from_ron(&scene.to_ron().unwrap()),
+                    Err(SceneError::InvalidScriptPath(entity, ref path)) if entity == id && path == invalid
+                ),
+                "expected invalid script path error for {invalid:?}"
+            );
+        }
     }
 }

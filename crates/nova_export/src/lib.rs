@@ -180,7 +180,12 @@ fn is_scene(path: &Path) -> bool {
 
 fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
+    let directory = path.parent().expect("scene has a parent");
     for entity in scene.entities() {
+        if let Some(script) = &entity.script {
+            let context = format!("scene {}, script on entity {}", path.display(), entity.id());
+            require_file(&directory.join(&script.path), &context)?;
+        }
         let Some(sprite) = &entity.sprite else {
             continue;
         };
@@ -203,8 +208,7 @@ fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Resul
                     "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
                 )));
             }
-            let texture = path.parent().expect("scene has a parent").join(relative);
-            require_file(&texture, &context)?;
+            require_file(&directory.join(relative), &context)?;
         }
     }
     Ok(())
@@ -358,6 +362,34 @@ fn at<T>(path: &Path, result: Result<T, impl fmt::Display>) -> Result<T, ExportE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_script_file_relative_to_a_scene_without_sprites() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("scene.ron");
+        let mut scene = Scene::new("Script only");
+        let entity = scene.spawn("Actor", None).unwrap();
+        let script = "scripts/actor.rhai";
+        *scene.script_mut(entity).unwrap() = Some(nova_core::Script {
+            path: script.into(),
+        });
+        scene.save(&path).unwrap();
+        let assets = temp.path().join("assets");
+        let registry = AssetRegistry::default();
+
+        let error = validate_scene(&path, &assets, &registry)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("scene.ron") && error.contains("script on entity"),
+            "{error}"
+        );
+        assert!(error.contains("actor.rhai"), "{error}");
+
+        fs::create_dir(temp.path().join("scripts")).unwrap();
+        fs::write(temp.path().join(script), "fn on_start() {}").unwrap();
+        validate_scene(&path, &assets, &registry).unwrap();
+    }
 
     #[test]
     fn validates_project_manifest_version_name_and_entry_path() {
