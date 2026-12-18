@@ -1,7 +1,7 @@
 mod asset_browser;
 mod console;
-mod desktop_export;
 mod document;
+mod export;
 mod hierarchy;
 mod inspector;
 mod layout;
@@ -24,8 +24,8 @@ use nova_editor::command::CommandStack;
 
 use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
-use desktop_export::ExportResult;
 use document::{Document, Playback};
+use export::{ExportResult, Target};
 use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
@@ -252,7 +252,7 @@ struct Editor {
     inspector: Inspector,
     viewport: Viewport,
     playback: Option<Playback>,
-    export: Option<Receiver<ExportResult>>,
+    export: Option<(&'static str, Receiver<ExportResult>)>,
     dialog: Option<FileDialog>,
     error: Option<String>,
 }
@@ -260,8 +260,14 @@ struct Editor {
 enum FileDialog {
     New,
     Open(String),
-    Save { path: String, quit: bool },
-    Export(String),
+    Save {
+        path: String,
+        quit: bool,
+    },
+    Export {
+        output: String,
+        android_config: Option<String>,
+    },
     Quit,
 }
 
@@ -322,21 +328,25 @@ impl Editor {
             ui.close();
         }
         ui.separator();
-        let label = if self.export.is_some() {
-            "Exporting Desktop Bundle…"
-        } else {
-            "Export Desktop Bundle"
-        };
-        if ui
-            .add_enabled(self.export.is_none(), Button::new(label))
-            .clicked()
-        {
-            let output = document
-                .project_root()
-                .unwrap_or_else(|| document.scene_dir())
-                .join("desktop-bundle");
-            self.dialog = Some(FileDialog::Export(output.display().to_string()));
-            ui.close();
+        for (label, directory, android) in [
+            (Target::DESKTOP_LABEL, "desktop-bundle", false),
+            (Target::ANDROID_LABEL, "android-project", true),
+        ] {
+            if ui
+                .add_enabled(self.export.is_none(), Button::new(label))
+                .on_disabled_hover_text("Another export is running.")
+                .clicked()
+            {
+                let root = document
+                    .project_root()
+                    .unwrap_or_else(|| document.scene_dir());
+                self.dialog = Some(FileDialog::Export {
+                    output: root.join(directory).display().to_string(),
+                    android_config: android
+                        .then(|| root.join("android-config.ron").display().to_string()),
+                });
+                ui.close();
+            }
         }
     }
 
@@ -400,36 +410,63 @@ impl Editor {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
-        if let FileDialog::Export(mut path) = dialog {
+        if let FileDialog::Export {
+            mut output,
+            mut android_config,
+        } = dialog
+        {
+            let title = if android_config.is_some() {
+                Target::ANDROID_LABEL
+            } else {
+                Target::DESKTOP_LABEL
+            };
             let mut submit = false;
             let mut cancel = false;
-            let response = egui::Modal::new(egui::Id::new("desktop_export")).show(ctx, |ui| {
-                ui.heading("Export Desktop Bundle");
-                ui.label("Export the saved scene to a new directory on this host.");
-                ui.text_edit_singleline(&mut path);
+            let response = egui::Modal::new(egui::Id::new("export")).show(ctx, |ui| {
+                ui.heading(title);
+                if let Some(config) = &mut android_config {
+                    ui.label("Android config (.ron)");
+                    ui.text_edit_singleline(config);
+                }
+                ui.label("New output directory");
+                ui.text_edit_singleline(&mut output);
                 ui.horizontal(|ui| {
                     submit = ui
-                        .add_enabled(!path.trim().is_empty(), Button::new("Export"))
+                        .add_enabled(
+                            !output.trim().is_empty()
+                                && android_config
+                                    .as_ref()
+                                    .is_none_or(|config| !config.trim().is_empty()),
+                            Button::new("Export"),
+                        )
                         .clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });
             if submit {
-                let output = PathBuf::from(path.trim());
+                let target = android_config.map_or(Target::Desktop, |config| {
+                    Target::Android(PathBuf::from(config.trim()))
+                });
+                let label = target.label();
+                let output = PathBuf::from(output.trim());
                 let play_snapshot = self.playback.as_ref().and_then(Playback::snapshot_path);
-                match desktop_export::start(
+                match export::start(
                     document,
+                    target,
                     output.clone(),
                     play_snapshot.map(Path::to_path_buf),
                 ) {
                     Ok(worker) => {
-                        info!("Exporting desktop bundle to {}", output.display());
-                        self.export = Some(worker);
+                        info!("{label}: starting export to {}", output.display());
+                        self.export = Some((label, worker));
                     }
-                    Err(error) => self.report(format!("Desktop export: {error}")),
+                    Err(error) => self.report(format!("{label}: {error}")),
                 }
             } else if !cancel && !response.should_close() {
-                self.dialog = Some(FileDialog::Export(path));
+                self.dialog = Some(FileDialog::Export {
+                    output,
+                    android_config,
+                });
             }
             return;
         }
@@ -470,7 +507,7 @@ impl Editor {
                 FileDialog::New => ("New Scene", None, false),
                 FileDialog::Open(path) => ("Open Scene", Some(path), false),
                 FileDialog::Save { path, .. } => ("Save Scene", Some(path), true),
-                FileDialog::Quit | FileDialog::Export(_) => unreachable!(),
+                FileDialog::Quit | FileDialog::Export { .. } => unreachable!(),
             };
             ui.heading(title);
             let mut valid = true;
@@ -532,7 +569,7 @@ impl Editor {
                         return;
                     }
                 }
-                FileDialog::Quit | FileDialog::Export(_) => unreachable!(),
+                FileDialog::Quit | FileDialog::Export { .. } => unreachable!(),
             }
         }
         self.dialog = Some(dialog);
@@ -547,7 +584,7 @@ impl Editor {
                 }
             } else if ui
                 .add_enabled(self.export.is_none(), Button::new("▶ Play"))
-                .on_disabled_hover_text("Wait for the desktop export to finish.")
+                .on_disabled_hover_text("Wait for the export to finish.")
                 .clicked()
             {
                 match Playback::launch(document) {
@@ -562,9 +599,13 @@ impl Editor {
             if ui.button("Reset View").clicked() {
                 self.viewport.reset_view();
             }
-            ui.weak("Click to select · Middle/right drag to pan · Scroll to zoom");
+            ui.checkbox(&mut self.viewport.snap_to_grid, "Snap to grid");
+            ui.weak("Click to select · Drag selection to move · Middle/right drag to pan · Scroll to zoom");
         });
-        self.viewport.show(ui, document);
+        let pending_edits = self.inspector.has_pending_edits(document);
+        if let Err(error) = self.viewport.show(ui, document, pending_edits) {
+            self.report(error);
+        }
     }
 
     fn poll_playback(&mut self, ctx: &egui::Context) {
@@ -591,7 +632,7 @@ impl Editor {
     }
 
     fn poll_export(&mut self, ctx: &egui::Context) {
-        let Some(worker) = &self.export else {
+        let Some((label, worker)) = &self.export else {
             return;
         };
         match worker.try_recv() {
@@ -600,9 +641,9 @@ impl Editor {
                 return;
             }
             Ok(Ok(message)) => info!("{message}"),
-            Ok(Err(error)) => self.report(format!("Desktop export: {error}")),
+            Ok(Err(error)) => self.report(format!("{label}: {error}")),
             Err(TryRecvError::Disconnected) => {
-                self.report("Desktop export worker ended unexpectedly.".into())
+                self.report(format!("{label}: worker ended unexpectedly."))
             }
         }
         self.export = None;

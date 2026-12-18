@@ -14,6 +14,47 @@ use crate::document::Document;
 
 pub(crate) type ExportResult = Result<String, String>;
 
+pub(crate) enum Target {
+    Desktop,
+    Android(PathBuf),
+}
+
+impl Target {
+    pub(crate) const DESKTOP_LABEL: &str = "Export Desktop Bundle";
+    pub(crate) const ANDROID_LABEL: &str = "Export Android Project";
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Desktop => Self::DESKTOP_LABEL,
+            Self::Android(_) => Self::ANDROID_LABEL,
+        }
+    }
+
+    fn command(&self, exporter: &Path, manifest: &Path, output: &Path) -> Command {
+        let mut command = Command::new(exporter);
+        match self {
+            Self::Desktop => {
+                let runtime =
+                    exporter.with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
+                command.args([manifest, &runtime, output]);
+            }
+            Self::Android(config) => {
+                command
+                    .args(["--target", "android"])
+                    .args([manifest, config, output]);
+            }
+        }
+        command
+    }
+
+    fn required_tools(&self) -> &'static str {
+        match self {
+            Self::Desktop => "nova_export and nova_runtime",
+            Self::Android(_) => "nova_export",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectManifest {
@@ -24,6 +65,7 @@ struct ProjectManifest {
 
 pub(crate) fn start(
     document: &Document,
+    target: Target,
     output: PathBuf,
     play_snapshot: Option<PathBuf>,
 ) -> Result<Receiver<ExportResult>, String> {
@@ -35,9 +77,15 @@ pub(crate) fn start(
     let scene = document.scene().clone();
     let (send, receive) = mpsc::channel();
     thread::Builder::new()
-        .name("nova-desktop-export".into())
+        .name("nova-export".into())
         .spawn(move || {
-            let _ = send.send(run(&scene_path, &scene, &output, play_snapshot.as_deref()));
+            let _ = send.send(run(
+                &scene_path,
+                &scene,
+                &output,
+                play_snapshot.as_deref(),
+                &target,
+            ));
         })
         .map_err(|error| format!("Could not start the export worker: {error}"))?;
     Ok(receive)
@@ -48,6 +96,7 @@ fn run(
     scene: &Scene,
     output: &Path,
     play_snapshot: Option<&Path>,
+    target: &Target,
 ) -> ExportResult {
     let scene_on_disk = Scene::load(scene_path).map_err(|error| error.to_string())?;
     if scene_on_disk != *scene {
@@ -97,15 +146,15 @@ fn run(
     let manifest_path = override_manifest.as_deref().unwrap_or(&manifest_path);
     let editor = env::current_exe().map_err(|error| error.to_string())?;
     let exporter = editor.with_file_name(format!("nova_export{}", env::consts::EXE_SUFFIX));
-    let runtime = editor.with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
-    let result = Command::new(&exporter)
-        .args([manifest_path, &runtime, output])
+    let result = target
+        .command(&exporter, manifest_path, output)
         .output()
         .map_err(|error| {
             format!(
-            "Could not run {}: {error}. Build nova_export and nova_runtime alongside nova_editor.",
-            exporter.display()
-        )
+                "Could not run {}: {error}. Build {} alongside nova_editor.",
+                exporter.display(),
+                target.required_tools()
+            )
         })?;
     let stdout = String::from_utf8_lossy(&result.stdout);
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -149,11 +198,25 @@ mod tests {
     #[test]
     fn export_rejects_unsaved_and_dirty_documents() {
         let mut doc = Document::new(Scene::new("Test"), None);
-        assert!(start(&doc, "bundle".into(), None).is_err());
+        assert!(start(&doc, Target::Desktop, "bundle".into(), None).is_err());
+        assert!(start(
+            &doc,
+            Target::Android("android.ron".into()),
+            "bundle".into(),
+            None
+        )
+        .is_err());
         let dir = tempfile::tempdir().unwrap();
         doc.save(&dir.path().join("scene.ron")).unwrap();
         doc.create(None).unwrap();
-        assert!(start(&doc, "bundle".into(), None).is_err());
+        assert!(start(&doc, Target::Desktop, "bundle".into(), None).is_err());
+        assert!(start(
+            &doc,
+            Target::Android("android.ron".into()),
+            "bundle".into(),
+            None
+        )
+        .is_err());
     }
 
     #[test]
@@ -169,9 +232,11 @@ mod tests {
         let snapshot = scenes.join(".nova-play-test.ron");
         scene.save(&snapshot).unwrap();
         let output = root.join("bundle");
-        assert!(run(&entry, &scene, &output, Some(&snapshot))
-            .unwrap_err()
-            .starts_with("Stop Play"));
+        assert!(
+            run(&entry, &scene, &output, Some(&snapshot), &Target::Desktop)
+                .unwrap_err()
+                .starts_with("Stop Play")
+        );
         assert!(!output.exists());
     }
 
@@ -183,5 +248,24 @@ mod tests {
             "scenes/levels/one.ron"
         );
         assert!(scene_entry(root, &root.join("assets").join("one.ron")).is_err());
+    }
+
+    #[test]
+    fn android_invokes_the_exporter_with_the_config_instead_of_a_runtime() {
+        let command = Target::Android("game config.ron".into()).command(
+            Path::new("nova_export"),
+            Path::new("project.ron"),
+            Path::new("android project"),
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--target",
+                "android",
+                "project.ron",
+                "game config.ron",
+                "android project"
+            ]
+        );
     }
 }

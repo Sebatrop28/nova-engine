@@ -29,11 +29,14 @@
 - The editor loads the orbital relay sample on launch and supports New,
   Open, Save, and Save As for RON scenes. Hierarchy and Inspector operations
   are undoable. The interactive viewport previews sprites and shapes,
-  shares entity selection, and launches the standalone runtime on Play.
+  shares entity selection, supports drag-to-move with optional grid snapping
+  and one Undo/Redo step per drag, and launches the standalone runtime on Play.
 - The Asset Browser imports and refreshes project PNGs and audio, displays
-  stable IDs, and can assign an imported PNG to a selected Sprite with undo.
-- File → Export Desktop Bundle runs the native exporter in the background
-  for a saved scene in a `project.ron` layout and reports to the Console.
+  stable IDs, and can assign imported assets to the selected Sprite or
+  AudioSource with undo. The Inspector can add, edit, or remove AudioSource.
+- File → Export Desktop Bundle and File → Export Android Project run the
+  exporter in the background for a saved scene in a `project.ron` layout
+  and report to the Console.
   A dedicated project-opening UI remains open.
 
 ## Scripting foundation (P3)

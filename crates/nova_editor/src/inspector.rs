@@ -4,8 +4,8 @@ use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
 use nova_core::{
-    Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation, SpriteClip,
-    SpriteFrames,
+    AudioSource, Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation,
+    SpriteClip, SpriteFrames,
 };
 
 use crate::document::Document;
@@ -19,6 +19,26 @@ struct Draft {
     asset_id: String,
     asset_path: String,
     new_clip: String,
+    audio: Option<AudioDraft>,
+}
+
+#[derive(PartialEq)]
+struct AudioDraft {
+    clip: String,
+    volume: f32,
+    looping: bool,
+    autoplay: bool,
+}
+
+impl From<&AudioSource> for AudioDraft {
+    fn from(source: &AudioSource) -> Self {
+        Self {
+            clip: source.asset_id.as_str().into(),
+            volume: source.volume,
+            looping: source.looping,
+            autoplay: source.autoplay,
+        }
+    }
 }
 
 impl Draft {
@@ -30,6 +50,7 @@ impl Draft {
             asset_id: asset_id.into(),
             asset_path: asset_path.into(),
             new_clip: String::new(),
+            audio: entity.audio_source.as_ref().map(AudioDraft::from),
         }
     }
 
@@ -49,17 +70,27 @@ impl Draft {
             || self.asset_id != asset_id
             || self.asset_path != asset_path
             || !self.new_clip.is_empty()
+            || self.audio != self.original.audio_source.as_ref().map(AudioDraft::from)
     }
 
-    fn with_sprite_references(&self) -> Result<SceneEntity, String> {
+    fn edited_entity(&self) -> Result<SceneEntity, String> {
         let mut entity = self.entity.clone();
         if let Some(sprite) = &mut entity.sprite {
-            sprite.asset_id = (!self.asset_id.trim().is_empty())
-                .then(|| AssetId::new(self.asset_id.trim()))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            sprite.asset_path =
-                (!self.asset_path.trim().is_empty()).then(|| self.asset_path.trim().to_owned());
+            let (original_id, original_path) = Self::sprite_reference_text(&self.original);
+            let original_sprite = self.original.sprite.as_ref();
+            sprite.asset_id = if self.asset_id == original_id {
+                original_sprite.and_then(|original| original.asset_id.clone())
+            } else {
+                (!self.asset_id.trim().is_empty())
+                    .then(|| AssetId::new(self.asset_id.trim()))
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+            };
+            sprite.asset_path = if self.asset_path == original_path {
+                original_sprite.and_then(|original| original.asset_path.clone())
+            } else {
+                (!self.asset_path.trim().is_empty()).then(|| self.asset_path.trim().to_owned())
+            };
             if let Some(path) = sprite
                 .asset_path
                 .as_deref()
@@ -75,6 +106,20 @@ impl Draft {
                 return Err("Script path must be a scene-relative .rhai file (use /).".into());
             }
         }
+        entity.audio_source = self
+            .audio
+            .as_ref()
+            .map(|audio| {
+                let asset_id = AssetId::new(audio.clip.as_str())
+                    .map_err(|error| format!("AudioSource clip: {error}"))?;
+                Ok::<_, String>(AudioSource {
+                    asset_id,
+                    volume: audio.volume,
+                    looping: audio.looping,
+                    autoplay: audio.autoplay,
+                })
+            })
+            .transpose()?;
         Ok(entity)
     }
 }
@@ -214,7 +259,27 @@ impl Inspector {
             }
         }
 
-        let edited = draft.with_sprite_references();
+        optional(ui, "AudioSource", &mut draft.audio, || AudioDraft {
+            clip: String::new(),
+            volume: 1.0,
+            looping: false,
+            autoplay: true,
+        });
+        if let Some(audio) = &mut draft.audio {
+            text_field(ui, "Clip Asset ID", &mut audio.clip);
+            ui.horizontal(|ui| {
+                ui.label("Volume");
+                ui.add(
+                    DragValue::new(&mut audio.volume)
+                        .speed(0.01)
+                        .range(0.0..=1.0),
+                );
+            });
+            ui.checkbox(&mut audio.looping, "Looping");
+            ui.checkbox(&mut audio.autoplay, "Autoplay");
+        }
+
+        let edited = draft.edited_entity();
         let changed = !edited
             .as_ref()
             .is_ok_and(|edited| *edited == draft.original);
@@ -438,6 +503,54 @@ mod tests {
     }
 
     #[test]
+    fn audio_clip_text_is_pending_even_when_it_is_invalid() {
+        let scene =
+            nova_core::Scene::from_ron(include_str!("../../../assets/scenes/audio.ron")).unwrap();
+        let id = scene.entities()[0].id();
+        let mut doc = Document::new(scene, None);
+        doc.selection = Some(id);
+        let mut inspector = Inspector(Some(Draft::new(doc.selected().unwrap())));
+        assert!(!inspector.has_pending_edits(&doc));
+        inspector
+            .0
+            .as_mut()
+            .unwrap()
+            .audio
+            .as_mut()
+            .unwrap()
+            .clip
+            .clear();
+        assert!(inspector.has_pending_edits(&doc));
+        assert!(inspector.0.as_ref().unwrap().edited_entity().is_err());
+    }
+
+    #[test]
+    fn an_audio_edit_preserves_untouched_sprite_asset_id_and_path() {
+        let mut scene =
+            nova_core::Scene::from_ron(include_str!("../../../assets/scenes/audio.ron")).unwrap();
+        let id = scene.entities()[0].id();
+        let sprite = Sprite {
+            asset_id: Some(AssetId::new(" sprite-id ").unwrap()),
+            asset_path: Some(" sprite.png ".into()),
+            color: [1.0; 4],
+            size: [32.0; 2],
+        };
+        *scene.sprite_mut(id).unwrap() = Some(sprite.clone());
+        let mut draft = Draft::new(scene.entity(id).unwrap());
+        draft.audio.as_mut().unwrap().looping = true;
+        let mut doc = Document::new(scene, None);
+        doc.edit(draft.edited_entity().unwrap()).unwrap();
+        let entity = doc.scene().entity(id).unwrap();
+        assert!(entity.audio_source.as_ref().unwrap().looping);
+        assert_eq!(entity.sprite.as_ref(), Some(&sprite));
+
+        draft.asset_path = " replacement.png ".into();
+        let edited = draft.edited_entity().unwrap().sprite.unwrap();
+        assert_eq!(edited.asset_id, sprite.asset_id);
+        assert_eq!(edited.asset_path.as_deref(), Some("replacement.png"));
+    }
+
+    #[test]
     fn untouched_legacy_sprite_paths_do_not_block_asset_assignment() {
         for path in [" padded.png ", "../outside.png"] {
             let mut scene = nova_core::Scene::new("Test");
@@ -504,15 +617,15 @@ mod tests {
             size: [32.0; 2],
         });
         draft.asset_path = "sprites/atlas.png".into();
-        assert!(draft.with_sprite_references().is_ok());
+        assert!(draft.edited_entity().is_ok());
         draft.asset_path = "../atlas.png".into();
-        assert!(draft.with_sprite_references().is_err());
+        assert!(draft.edited_entity().is_err());
         draft.asset_path = std::path::absolute("atlas.png")
             .unwrap()
             .display()
             .to_string();
-        assert!(draft.with_sprite_references().is_err());
+        assert!(draft.edited_entity().is_err());
         draft.asset_id = "atlas".into();
-        assert!(draft.with_sprite_references().is_ok());
+        assert!(draft.edited_entity().is_ok());
     }
 }

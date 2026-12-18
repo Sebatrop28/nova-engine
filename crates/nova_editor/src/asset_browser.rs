@@ -61,31 +61,38 @@ impl AssetBrowser {
             ui.weak("No imported PNG or audio assets.");
         }
         let has_sprite = doc.selected().is_some_and(|entity| entity.sprite.is_some());
-        let disabled_reason = if has_sprite {
-            "Apply or revert the Inspector edits first."
-        } else {
-            "Select an entity with a Sprite."
-        };
+        let has_audio = doc
+            .selected()
+            .is_some_and(|entity| entity.audio_source.is_some());
         let mut records: Vec<_> = self.registry.records().collect();
         records.sort_unstable_by_key(|record| &record.relative_path);
         for record in records {
             ui.separator();
             ui.strong(&record.relative_path);
-            match record.kind {
-                AssetKind::Texture2d => {
-                    if ui
-                        .add_enabled(
-                            has_sprite && !has_inspector_edits,
-                            Button::new("Assign to Sprite"),
-                        )
-                        .on_disabled_hover_text(disabled_reason)
-                        .clicked()
-                    {
-                        doc.assign_sprite_asset(record.id.clone())?;
-                    }
-                }
-                AssetKind::Audio => {
-                    ui.label("Audio");
+            let (has_component, label, missing) = match record.kind {
+                AssetKind::Texture2d => (
+                    has_sprite,
+                    "Assign to Sprite",
+                    "Select an entity with a Sprite.",
+                ),
+                AssetKind::Audio => (
+                    has_audio,
+                    "Assign to AudioSource",
+                    "Select an entity with an AudioSource.",
+                ),
+            };
+            if ui
+                .add_enabled(has_component && !has_inspector_edits, Button::new(label))
+                .on_disabled_hover_text(if has_component {
+                    "Apply or revert the Inspector edits first."
+                } else {
+                    missing
+                })
+                .clicked()
+            {
+                match record.kind {
+                    AssetKind::Texture2d => doc.assign_sprite_asset(record.id.clone())?,
+                    AssetKind::Audio => doc.assign_audio_asset(record.id.clone())?,
                 }
             }
             ui.monospace(record.id.as_str());

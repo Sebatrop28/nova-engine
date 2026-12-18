@@ -65,26 +65,35 @@ document; Open and Save As accept a relative or absolute `.ron` path. Opening
 or creating a scene resets history and selection. Save atomically replaces the
 current file and keeps history. Each document tracks its last saved state.
 
-Hierarchy actions, Inspector → Apply, and Asset Browser → Assign to Sprite use
+Hierarchy actions, Inspector → Apply, viewport moves, and Asset Browser assignments use
 the same bounded scene command stack. Commands swap validated snapshots rather
 than rebuilding entities:
 undoing deletion restores a whole subtree with its original IDs, order,
 and components. The viewport uses scene-local transforms composed through
 the parent tree and shares selection with the other docks. It shows sprite
 PNGs or colored quads, collider outlines, and markers for other entities.
-Pan and zoom are editor state, not authored camera properties.
+Drag the selected entity's move handle or visible shape to translate it.
+The viewport converts pointer motion to parent-local coordinates and previews
+the entity and its children without mutating the scene. Release commits one undo
+entry; Escape cancels the preview. Snap to grid aligns the entity's world-space
+origin to 32-unit steps. Pan, zoom, and snapping are editor state.
 
 The Inspector edits scene-relative Rhai script paths, sprite animation grid
 dimensions, named clips, frame indices, FPS, looping, and the initial clip.
 Explicit frame rectangles authored in scene files are preserved. Adding,
 editing, or removing either component is committed with Apply; the scene
 loader still validates and serializes the same existing component formats.
+AudioSource uses the same Apply/Revert workflow for the clip's imported Asset
+ID, volume, looping, and autoplay.
 
 The Asset Browser lists imported PNGs and audio files with their registry IDs.
 Import Assets scans the asset root and writes sidecars using `nova_assets`;
 Refresh reads the existing sidecars without importing untracked files. Both
 invalidate cached viewport textures. Assign to Sprite changes the selected
 Sprite's active asset ID, retaining any legacy path for undo or later use.
+Assign to AudioSource changes only the selected source's clip ID. Both
+assignments and viewport moves are blocked while the current selection has
+unapplied Inspector edits.
 
 Play runs the adjacent `nova_runtime` executable on the saved file when
 there are no unsaved changes and the file still matches the open scene.
@@ -363,6 +372,12 @@ scene/asset validation without needing a prebuilt runtime. Its separate
 ```sh
 cargo run --locked -p nova_export -- --target android my-game/project.ron my-game/android-config.ron my-game-android
 ```
+
+With a saved project scene open, choose **File → Export Android Project**,
+then enter the Android config path and a new output directory. The editor
+uses the same background worker and temporary entry-scene override as desktop
+export and logs results to the Console. It generates the Gradle project only;
+it does not build an APK.
 
 The Android application ID requires at least two ASCII segments that start
 with letters and otherwise use letters, digits, or underscores. The version
