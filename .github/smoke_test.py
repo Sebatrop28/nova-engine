@@ -38,7 +38,14 @@ def wmctrl(*args):
 
 
 def editor_window(pid):
-    for row in wmctrl("-lp").splitlines():
+    try:
+        windows = wmctrl("-lp")
+    except subprocess.CalledProcessError as error:
+        if "Cannot get client list properties" in error.stderr:
+            return None
+        raise RuntimeError(f"Could not list editor windows: {error.stderr.strip()}") from error
+
+    for row in windows.splitlines():
         columns = row.split(maxsplit=4)
         if len(columns) == 5 and columns[2] == str(pid) and columns[4] == "NOVA Editor":
             return columns[0]
