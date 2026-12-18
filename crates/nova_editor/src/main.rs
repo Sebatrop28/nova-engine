@@ -742,7 +742,7 @@ impl Editor {
     fn file_menu(&mut self, ui: &mut egui::Ui, document: &mut Document, locale: Locale) {
         let t = |key| tr(locale, key);
         if ui.button(t(TextKey::New)).clicked() {
-            if document.dirty() {
+            if self.has_unsaved_changes(document) {
                 self.dialog = Some(FileDialog::New);
             } else {
                 self.replace(document, Document::new(Scene::new("Untitled"), None));
@@ -998,7 +998,7 @@ impl Editor {
             }
             return;
         }
-        let dirty = document.dirty();
+        let dirty = self.has_unsaved_changes(document);
         let mut submit = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("scene_file_dialog")).show(ctx, |ui| {
