@@ -109,6 +109,19 @@ struct TileGrid<'a> {
 struct TileHit {
     time: f64,
     normal: DVec2,
+    position: DVec2,
+}
+
+fn round_out(coordinate: f64, outward: f64) -> f64 {
+    let nearest = coordinate as f32;
+    let rounded = f64::from(nearest);
+    if outward > 0.0 && rounded < coordinate {
+        f64::from(nearest.next_up())
+    } else if outward < 0.0 && rounded > coordinate {
+        f64::from(nearest.next_down())
+    } else {
+        rounded
+    }
 }
 
 impl<'a> TileGrid<'a> {
@@ -173,7 +186,8 @@ impl<'a> TileGrid<'a> {
                         continue;
                     }
                     let mut end = start;
-                    end[axis] = center[axis] + sign * (self.size[axis] * 0.5 + extent);
+                    end[axis] =
+                        round_out(center[axis] + sign * (self.size[axis] * 0.5 + extent), sign);
                     let distance = (end[axis] - start[axis]).abs();
                     if best.is_some_and(|(length, _)| distance >= length)
                         || self
@@ -206,7 +220,7 @@ impl<'a> TileGrid<'a> {
             let hit = self.first_hit(position, motion);
             let end = position + motion * hit.map_or(1.0, |hit| hit.time);
             segment(position, end);
-            position = end;
+            position = hit.map_or(end, |hit| hit.position);
             let Some(hit) = hit else { break };
             motion *= 1.0 - hit.time;
             motion -= hit.normal * motion.dot(hit.normal).min(0.0);
@@ -217,9 +231,13 @@ impl<'a> TileGrid<'a> {
 
     fn first_hit(&self, start: DVec2, motion: DVec2) -> Option<TileHit> {
         let mut first: Option<TileHit> = None;
-        let mut record = |time: f64, normal: DVec2| {
-            if (0.0..1.0).contains(&time) && first.is_none_or(|hit| time < hit.time - 1e-12) {
-                first = Some(TileHit { time, normal });
+        let mut record = |time: f64, normal: DVec2, position: DVec2| {
+            if (0.0..=1.0).contains(&time) && first.is_none_or(|hit| time < hit.time - 1e-12) {
+                first = Some(TileHit {
+                    time,
+                    normal,
+                    position,
+                });
             }
         };
         for (x, y, center) in self.tiles(start, start + motion) {
@@ -255,7 +273,9 @@ impl<'a> TileGrid<'a> {
                         || (self.radius.is_some() && offset.abs() <= limit)
                         || (offset.abs() <= limit + 1e-12 && offset * motion[cross] < -1e-12)
                     {
-                        record(time, normal);
+                        let mut contact = start + motion * time;
+                        contact[axis] = round_out(edge + sign * self.half[axis], sign);
+                        record(time, normal, contact);
                     }
                 }
                 let Some(radius) = self.radius else { continue };
@@ -282,11 +302,17 @@ impl<'a> TileGrid<'a> {
                     {
                         continue;
                     }
-                    if axis == 1 && sign > 0.0 && motion.y < 0.0 {
-                        record(time, at.normalize());
+                    let normal = if axis == 1 && sign > 0.0 && motion.y < 0.0 {
+                        at.normalize()
                     } else if (axis == 0 || solid) && approach > 0.0 {
-                        record(time, normal);
-                    }
+                        normal
+                    } else {
+                        continue;
+                    };
+                    let contact = start + motion * time;
+                    let contact =
+                        DVec2::new(round_out(contact.x, at.x), round_out(contact.y, at.y));
+                    record(time, normal, contact);
                 }
             }
         }
@@ -555,6 +581,40 @@ mod tests {
         let mut clear_paths = 0;
         let mut recoveries = 0;
         for case in 0..1200 {
+            if case % 12 == 0 {
+                let row = 1 + random() % 8;
+                let face = -(row as f32) * 16.0;
+                let x = 2.0 + (random() % 120) as f32 / 10.0;
+                let radius = if case % 24 == 0 { 0.7 } else { 1.0 };
+                let collider = if random() % 2 == 0 {
+                    Collider::Circle { radius }
+                } else {
+                    Collider::Box {
+                        size: [2.0, 2.0 * radius],
+                    }
+                };
+                let platform = directional_tile_at(
+                    row,
+                    TilePassability {
+                        north: false,
+                        ..TilePassability::default()
+                    },
+                );
+                let start = Vec2::new(x, face + if radius == 1.0 { 1.0 } else { 2.0 });
+                let mut body = walking_body(collider, Vec2::new(x, face));
+                let contact = f64::from(face) + f64::from(radius);
+                resolve_tiles(&mut body, &platform, start);
+                let landed = body.position.y;
+                assert!(
+                    f64::from(landed) >= contact,
+                    "case {case}: rounded into platform"
+                );
+                step_with_tilemap(std::slice::from_mut(&mut body), Some(&platform));
+                assert_eq!(
+                    body.position.y, landed,
+                    "case {case}: fell through platform"
+                );
+            }
             let mut map = Tilemap::new([8, 8], 5, 4);
             let mut set = Tileset::nova_palette(map.tile_size);
             set.flags.insert(
@@ -949,9 +1009,44 @@ mod tests {
         assert!(body.velocity.y < 0.0);
     }
 
+    #[test]
+    fn landing_rounds_outside_a_one_way_platform() {
+        let collider = Collider::Box { size: [2.0, 1.4] };
+        let mut body = walking_body(collider, Vec2::new(8.0, -16.0));
+        // The same one-way top, translated to a row whose contact point
+        // cannot be represented exactly in f32.
+        let map = directional_tile_at(
+            1,
+            TilePassability {
+                north: false,
+                ..TilePassability::default()
+            },
+        );
+        resolve_tiles(&mut body, &map, Vec2::new(8.0, -14.0));
+        let landed = body.position;
+        step_with_tilemap(std::slice::from_mut(&mut body), Some(&map));
+        assert_eq!(body.position.y, landed.y);
+        assert!(f64::from(landed.y) >= -16.0 + f64::from(0.7_f32));
+    }
+
+    #[test]
+    fn circle_walks_over_solid_seam_after_fractional_landing() {
+        let map = solid_floor(16, 1);
+        let mut body = walking_body(Collider::Circle { radius: 0.7 }, Vec2::new(15.0, -16.0));
+        resolve_tiles(&mut body, &map, Vec2::new(15.0, -14.0));
+        let landed = body.position;
+        body.position.x = 17.0;
+        resolve_tiles(&mut body, &map, landed);
+        assert_eq!(body.position.x, 17.0);
+    }
+
     fn directional_tile(passability: TilePassability) -> Tilemap {
+        directional_tile_at(0, passability)
+    }
+
+    fn directional_tile_at(row: u32, passability: TilePassability) -> Tilemap {
         use nova_core::{TileCell, TileFlags, Tileset};
-        let mut map = Tilemap::new([16, 16], 1, 1);
+        let mut map = Tilemap::new([16, 16], 1, row + 1);
         let mut tileset = Tileset::nova_palette(map.tile_size);
         tileset.flags.insert(
             1,
@@ -964,7 +1059,7 @@ mod tests {
         map.set(
             2,
             0,
-            0,
+            row,
             TileCell {
                 tileset_id: 0,
                 tile_id: 1,
