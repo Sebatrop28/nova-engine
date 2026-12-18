@@ -120,47 +120,85 @@ pub(super) fn resolve_tiles(body: &mut Body, map: &Tilemap, previous: Vec2) {
                 resolve(&mut wall, body);
                 continue;
             }
-            for (direction, normal, distance) in [
-                (
-                    TileDirection::North,
-                    Vec2::Y,
-                    previous.y - center.y - tile.y * 0.5,
-                ),
-                (
-                    TileDirection::South,
-                    Vec2::NEG_Y,
-                    center.y - previous.y - tile.y * 0.5,
-                ),
-                (
-                    TileDirection::West,
-                    Vec2::NEG_X,
-                    center.x - previous.x - tile.x * 0.5,
-                ),
-                (
-                    TileDirection::East,
-                    Vec2::X,
-                    previous.x - center.x - tile.x * 0.5,
-                ),
+            for (direction, normal) in [
+                (TileDirection::North, Vec2::Y),
+                (TileDirection::South, Vec2::NEG_Y),
+                (TileDirection::West, Vec2::NEG_X),
+                (TileDirection::East, Vec2::X),
             ] {
-                let extent = half.dot(normal.abs());
+                if map.is_passable(x, y, direction) {
+                    continue;
+                }
+                let tangent = Vec2::ONE - normal.abs();
+                let edge = center + normal * (tile * 0.5).dot(normal.abs());
+                let edge_half = (tile * 0.5).dot(tangent);
                 let delta = body.position - previous;
-                let movement = -delta.dot(normal);
-                if movement > 0.0
-                    && distance >= extent
-                    && distance - movement < extent
-                    && !map.is_passable(x, y, direction)
-                {
-                    let crossing = previous + delta * ((distance - extent) / movement);
-                    let tangent = Vec2::ONE - normal.abs();
-                    if (crossing - center).abs().dot(tangent) >= (half + tile * 0.5).dot(tangent) {
-                        continue;
+                let start = previous - edge;
+                let distance = start.dot(normal);
+                let approach = -delta.dot(normal);
+                let hit = match collider {
+                    Collider::Box { .. } => {
+                        face_crossing(distance, approach, half.dot(normal.abs()))
+                            .filter(|&time| {
+                                (start + delta * time).dot(tangent).abs()
+                                    < edge_half + half.dot(tangent)
+                            })
+                            .map(|time| (time, normal))
                     }
-                    body.position += normal * (extent - distance + movement);
+                    Collider::Circle { radius } => {
+                        circle_edge_crossing(start, delta, normal, tangent, edge_half, radius)
+                    }
+                };
+                if let Some((time, normal)) = hit {
+                    let remaining = delta * (1.0 - time);
+                    body.position -= normal * remaining.dot(normal).min(0.0);
                     body.velocity -= normal * body.velocity.dot(normal).min(0.0);
                 }
             }
         }
     }
+}
+
+fn face_crossing(distance: f32, approach: f32, extent: f32) -> Option<f32> {
+    (approach > 0.0 && distance >= extent && distance - approach < extent)
+        .then(|| (distance - extent) / approach)
+}
+
+fn circle_edge_crossing(
+    start: Vec2,
+    delta: Vec2,
+    normal: Vec2,
+    tangent: Vec2,
+    edge_half: f32,
+    radius: f32,
+) -> Option<(f32, Vec2)> {
+    let distance = start.dot(normal);
+    let speed_squared = delta.length_squared();
+    if distance < 0.0 || speed_squared == 0.0 || radius <= 0.0 {
+        return None;
+    }
+    let mut hit = face_crossing(distance, -delta.dot(normal), radius)
+        .filter(|&time| (start + delta * time).dot(tangent).abs() <= edge_half)
+        .map(|time| (time, normal));
+    for side in [-1.0, 1.0] {
+        let offset = start - tangent * (edge_half * side);
+        let closest_time = -offset.dot(delta) / speed_squared;
+        let closest = offset + delta * closest_time;
+        let chord_squared = radius * radius - closest.length_squared();
+        if chord_squared <= 0.0 {
+            continue;
+        }
+        let time = closest_time - (chord_squared / speed_squared).sqrt();
+        let contact = offset + delta * time;
+        if (0.0..1.0).contains(&time)
+            && contact.dot(normal) >= 0.0
+            && contact.dot(tangent) * side >= 0.0
+            && hit.is_none_or(|(earlier, _)| time < earlier)
+        {
+            hit = Some((time, contact.normalize()));
+        }
+    }
+    hit
 }
 
 fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
@@ -244,6 +282,7 @@ fn box_circle(delta: Vec2, half: Vec2, radius: f32) -> Option<(Vec2, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nova_core::TilePassability;
 
     #[test]
     fn contact_normals_cover_each_shape_pair_and_containment() {
@@ -348,6 +387,55 @@ mod tests {
         assert!(bodies
             .iter()
             .all(|body| body.position.y == -7.0 && body.velocity.y == 0.0));
+    }
+
+    #[test]
+    fn circle_falls_past_the_end_of_a_blocked_top_edge() {
+        let map = directional_tile(TilePassability {
+            north: false,
+            ..TilePassability::default()
+        });
+        let mut body = Body {
+            position: Vec2::new(-0.8, 0.8),
+            velocity: Vec2::NEG_Y,
+            dynamic: true,
+            collider: Some(Collider::Circle { radius: 1.0 }),
+            is_trigger: false,
+        };
+        resolve_tiles(&mut body, &map, Vec2::new(-0.8, 2.0));
+        assert_eq!(body.position, Vec2::new(-0.8, 0.8));
+        assert_eq!(body.velocity, Vec2::NEG_Y);
+
+        body.position.y = 0.5;
+        resolve_tiles(&mut body, &map, Vec2::new(-0.8, 0.8));
+        assert!((body.position - Vec2::new(-0.848, 0.536)).length() < 1e-5);
+        assert!(body.velocity.x < 0.0);
+        assert!(body.velocity.y < 0.0);
+    }
+
+    fn directional_tile(passability: TilePassability) -> Tilemap {
+        use nova_core::{TileCell, TileFlags, Tileset};
+        let mut map = Tilemap::new([16, 16], 1, 1);
+        let mut tileset = Tileset::nova_palette(map.tile_size);
+        tileset.flags.insert(
+            1,
+            TileFlags {
+                passability,
+                ..TileFlags::default()
+            },
+        );
+        map.tilesets.push(tileset);
+        map.set(
+            2,
+            0,
+            0,
+            TileCell {
+                tileset_id: 0,
+                tile_id: 1,
+            },
+        )
+        .unwrap();
+        map
     }
 
     #[test]
