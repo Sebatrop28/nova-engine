@@ -70,7 +70,39 @@ in bootstrap CI.
   spawned so Bevy propagates world transforms. The first authored camera
   is used (positive zoom factors above 1 magnify); if none is present
   the runtime adds a default 2D camera. There is no authored draw order,
-  gameplay, scripting, or editor viewport integration yet.
+  scripting, or editor viewport integration yet.
 - `--headless` works with either a path or the built-in sample. It loads
   and instantiates the scene and runs one update without a renderer,
   texture loading, or a window.
+
+## 2D physics
+
+NOVA uses a small in-house, translation-only solver rather than adding a
+pinned Bevy 0.17 physics dependency. The current scope is static geometry and
+simple moving bodies; it does not need a third-party engine's joints, rotation,
+or plugin integration. The solver operates on an ordered slice independently
+of ECS scheduling and uses Bevy's existing vector math. The runtime owns the
+simulation; the core scene format only stores the initial authored data.
+
+- V1 entities can have optional `rigid_body` and `collider` fields. Old
+  scenes omit them and still load as before. Use `Some(Static)` or
+  `Some(Dynamic(velocity: (vx, vy)))`; omitting velocity starts the body
+  at rest. A collider alone is static, while a dynamic body without a
+  collider falls freely and does not interact with other bodies.
+- Colliders are centered at the entity's world position. Use
+  `Some(Box(size: (width, height)))` for an axis-aligned box or
+  `Some(Circle(radius: r))` for a circle. Dimensions are positive world
+  units, independent of the visual transform's rotation and scale.
+  Positions are integrated in world space and mapped back to local
+  translations; a body's world motion is independent of its ancestors'
+  motion. Physics requires a finite world transform and an invertible
+  parent transform.
+- Bevy schedules physics at 120 Hz with downward gravity of 720 units/s².
+  Each step integrates velocity before position and then corrects overlap
+  and applies inelastic normal impulses. Dynamic bodies have equal mass.
+  Pair order is stable for the same scene, and changing frame cadence does
+  not change the result after the same number of ticks. There is no
+  cross-platform bitwise determinism guarantee or write-back to RON.
+- Run `cargo run --locked -p nova_runtime -- assets/scenes/physics.ron`
+  to see bodies fall onto platforms and land on each other in the
+  [Physics Lab](assets/scenes/physics.ron).

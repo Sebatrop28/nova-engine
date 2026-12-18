@@ -1,11 +1,14 @@
+mod physics;
+
 use bevy::{
     asset::{AssetPath, AssetPlugin},
+    math::Affine3A,
     prelude::*,
     transform::TransformPlugin,
 };
-use nova_core::{Scene, Transform2D};
+use nova_core::{RigidBody, Scene, Transform2D};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -84,6 +87,20 @@ fn validate_sprite_paths(scene: &Scene) -> Result<(), String> {
 #[derive(Resource)]
 struct GameScene(Scene);
 
+#[derive(Resource, Default)]
+struct GamePhysics {
+    bodies: Vec<physics::Body>,
+    bindings: Vec<BodyBinding>,
+}
+
+struct BodyBinding {
+    entity: Entity,
+    initial_local: Vec2,
+    initial_world: Vec2,
+    world_to_parent: Affine3A,
+    ancestor_body: Option<usize>,
+}
+
 fn main() -> AppExit {
     match run() {
         Ok(exit) => exit,
@@ -127,7 +144,10 @@ fn run() -> Result<AppExit, String> {
 fn runtime_app(scene: Scene) -> App {
     let mut app = App::new();
     app.insert_resource(GameScene(scene));
+    app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
+    app.init_resource::<GamePhysics>();
     app.add_systems(Startup, spawn_scene);
+    app.add_systems(FixedUpdate, step_physics);
     app
 }
 
@@ -141,6 +161,7 @@ fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
     asset_server: Option<Res<AssetServer>>,
+    mut physics: ResMut<GamePhysics>,
 ) {
     info!("Starting scene: {}", scene.0.name);
     let mut entities = HashMap::new();
@@ -186,6 +207,81 @@ fn spawn_scene(
     }
     if !has_camera {
         commands.spawn(Camera2d);
+    }
+    physics.attach(&scene.0, &entities);
+}
+
+impl GamePhysics {
+    fn attach(&mut self, scene: &Scene, entities: &HashMap<nova_core::EntityId, Entity>) {
+        if !scene
+            .entities()
+            .iter()
+            .any(|entity| entity.rigid_body.is_some() || entity.collider.is_some())
+        {
+            return;
+        }
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for entity in scene.entities() {
+            children.entry(entity.parent()).or_default().push(entity);
+        }
+        let mut queue: VecDeque<_> = children[&None]
+            .iter()
+            .map(|&entity| (entity, Affine3A::IDENTITY, None))
+            .collect();
+        while let Some((entity, parent_world, mut ancestor_body)) = queue.pop_front() {
+            let world = parent_world * local_transform(entity.transform).compute_affine();
+            if entity.rigid_body.is_some() || entity.collider.is_some() {
+                let world_to_parent = parent_world.inverse();
+                if world_to_parent.is_finite() && world.is_finite() {
+                    let velocity = match entity.rigid_body {
+                        Some(RigidBody::Dynamic { velocity }) => Some(Vec2::from_array(velocity)),
+                        _ => None,
+                    };
+                    let initial_world = Vec3::from(world.translation).truncate();
+                    self.bindings.push(BodyBinding {
+                        entity: entities[&entity.id()],
+                        initial_local: Vec2::from_array(entity.transform.translation),
+                        initial_world,
+                        world_to_parent,
+                        ancestor_body,
+                    });
+                    ancestor_body = Some(self.bodies.len());
+                    self.bodies.push(physics::Body {
+                        position: initial_world,
+                        velocity: velocity.unwrap_or_default(),
+                        dynamic: velocity.is_some(),
+                        collider: entity.collider,
+                    });
+                } else {
+                    warn!(
+                        "Ignoring physics for entity {}: invalid world or parent transform",
+                        entity.id()
+                    );
+                }
+            }
+            if let Some(children) = children.get(&Some(entity.id())) {
+                queue.extend(children.iter().map(|&child| (child, world, ancestor_body)));
+            }
+        }
+    }
+}
+
+fn step_physics(mut physics: ResMut<GamePhysics>, mut transforms: Query<&mut Transform>) {
+    physics::step(&mut physics.bodies);
+    for (body, binding) in physics.bodies.iter().zip(&physics.bindings) {
+        let ancestor_delta = binding.ancestor_body.map_or(Vec2::ZERO, |index| {
+            physics.bodies[index].position - physics.bindings[index].initial_world
+        });
+        let relative_delta = body.position - binding.initial_world - ancestor_delta;
+        let local = binding.initial_local
+            + binding
+                .world_to_parent
+                .transform_vector3(relative_delta.extend(0.0))
+                .truncate();
+        if let Ok(mut transform) = transforms.get_mut(binding.entity) {
+            transform.translation.x = local.x;
+            transform.translation.y = local.y;
+        }
     }
 }
 
@@ -297,5 +393,55 @@ mod tests {
         assert!(transform
             .translation()
             .abs_diff_eq(Vec3::new(10.0, 24.0, 0.0), 1e-5));
+    }
+
+    #[test]
+    fn fixed_steps_repeat_and_land_bodies_on_static_geometry() {
+        let mut scene = Scene::new("Deterministic physics");
+        let floor = scene.spawn("Floor", None).unwrap();
+        *scene.collider_mut(floor).unwrap() = Some(nova_core::Collider::Box { size: [80.0, 10.0] });
+        let parent = scene.spawn("Transformed parent", None).unwrap();
+        *scene.transform_mut(parent).unwrap() = Transform2D {
+            translation: [0.0, 60.0],
+            rotation: std::f32::consts::FRAC_PI_2,
+            scale: [2.0, 3.0],
+        };
+        let ball = scene.spawn("Ball", Some(parent)).unwrap();
+        *scene.rigid_body_mut(ball).unwrap() = Some(RigidBody::Dynamic { velocity: [0.0; 2] });
+        *scene.collider_mut(ball).unwrap() = Some(nova_core::Collider::Circle { radius: 5.0 });
+        let follow = scene.spawn("Follower", Some(ball)).unwrap();
+        scene.transform_mut(follow).unwrap().translation = [2.0, 0.0];
+
+        let simulate = |scene: Scene, frame_ticks: u32| {
+            let mut app = headless_app(scene);
+            let tick = app.world().resource::<Time<Fixed>>().timestep();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                tick * frame_ticks,
+            ));
+            app.update();
+            let initial_y = app.world().resource::<GamePhysics>().bodies[1].position.y;
+            assert_eq!(initial_y, 60.0);
+            for _ in 0..(240 / frame_ticks) {
+                app.update();
+            }
+            assert_eq!(app.world().resource::<Time<Fixed>>().elapsed(), tick * 240);
+            let state = app.world().resource::<GamePhysics>().bodies.clone();
+            let world = app.world_mut();
+            let positions = world
+                .query::<(&Name, &GlobalTransform)>()
+                .iter(world)
+                .map(|(name, transform)| (name.as_str().to_owned(), transform.translation()))
+                .collect::<HashMap<_, _>>();
+            assert!(positions["Ball"].abs_diff_eq(Vec3::new(0.0, 10.0, 0.0), 1e-4));
+            assert!(positions["Follower"].abs_diff_eq(Vec3::new(0.0, 14.0, 0.0), 1e-4));
+            (state, positions)
+        };
+
+        let first = simulate(scene.clone(), 1);
+        let second = simulate(scene, 4);
+        assert_eq!(first, second);
+        assert_eq!(first.0[0].position, Vec2::ZERO);
+        assert_eq!(first.0[1].position, Vec2::new(0.0, 10.0));
+        assert_eq!(first.0[1].velocity, Vec2::ZERO);
     }
 }

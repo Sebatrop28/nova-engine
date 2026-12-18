@@ -16,3 +16,6 @@ platforms are Linux, Windows, Android, and WebAssembly where feasible.
 
 See [Project Status](PROJECT_STATUS.md) for what exists and
 [Task Board](TASK_BOARD.md) for independently startable work.
+
+The [Physics Lab](assets/scenes/physics.ron) covers the P2 collision
+foundation; player input and sprite animation are still open.

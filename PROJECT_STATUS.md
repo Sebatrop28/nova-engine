@@ -13,7 +13,9 @@
   hierarchy editing, local 2D transforms, sprites, and cameras.
 - The standalone runtime renders the built-in orbital relay scene or a
   supplied scene file, and still runs a one-update headless smoke check.
-  It does not yet load projects or run gameplay or scripts.
+  It also simulates authored 2D rigid bodies and colliders at a fixed
+  rate; the Physics Lab scene demonstrates them. The runtime does not
+  yet load projects or run scripts.
 - The editor is not yet wired to scene files. Project-opening UI,
   importing, scene editing, and exports remain open.
 

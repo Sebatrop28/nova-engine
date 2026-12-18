@@ -11,3 +11,7 @@
 - Add v1 RON scene files with persistent entity IDs, hierarchy, 2D
   transforms, sprites, and cameras; preserve loading of bootstrap project data.
 - Render a standalone sample or a scene passed on the runtime command line.
+- Add optional 2D rigid bodies and box/circle colliders to V1 scenes.
+  Simulate them at a fixed rate in the standalone runtime and demonstrate
+  falling and colliding bodies in the Physics Lab sample.
+- Add Windows workspace checks alongside Linux CI.
