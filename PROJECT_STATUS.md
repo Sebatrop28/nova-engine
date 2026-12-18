@@ -2,8 +2,8 @@
 
 ## Bootstrap scope (P0)
 
-- Cargo workspace with distinct editor and runtime binaries, a shared project
-  model, and an isolated Rhai evaluation crate.
+- Cargo workspace with distinct editor and runtime binaries and a shared
+  project model.
 - The Linux editor provides a native window with File → Quit and dockable,
   resizable Hierarchy, Inspector, Scene Viewport, and Console tabs. Layout is
   restored on startup and can be reset from View → Reset Layout. Hierarchy,
@@ -25,6 +25,12 @@
   yet load projects or run scripts.
 - The editor is not yet wired to scene files. Project-opening UI,
   importing, scene editing, and exports remain open.
+
+## Scripting foundation (P3)
+
+- The standalone Rhai library loads and runs bounded script instances with
+  start and update hooks, local transform bindings, buffered logs, and typed
+  errors. Neither binary attaches scripts to scene entities yet.
 
 ## Work and health
 

@@ -34,10 +34,9 @@ nova_scripting -> Rhai
   to preserve its ID. Registry paths are relative to the assets directory
   and use `/` separators. The runtime indexes existing sidecars without
   importing new files or rewriting metadata.
-- **Scripting:** owns Rhai integration. The current crate evaluates integer
-  expressions with an operation budget; it has no NOVA host bindings and
-  neither binary runs scripts. The budget is not a general-purpose security
-  sandbox.
+- **Scripting:** owns the bounded Rhai host API in `nova_scripting`. The
+  crate has no editor, runtime, or core dependency; neither binary loads
+  scripts yet.
 
 The Linux editor uses Bevy's X11 windowing and renderer, with egui drawn
 through `bevy_egui`. Bevy defaults are disabled; audio, gamepad, and native
@@ -50,6 +49,42 @@ file is `$XDG_CONFIG_HOME/nova-editor/layout.ron`, or
 `~/.config/nova-editor/layout.ron` if no absolute XDG config path is set.
 Missing or unreadable layouts fall back to defaults; **View → Reset Layout**
 restores the defaults without changing project data.
+
+## Script host contract
+
+- Create one `ScriptInstance` per entity from a host-selected UTF-8
+  `.rhai` file or named source string, passing its parent-local 2D transform.
+  Top-level statements run once on load. The host calls `on_start()` at
+  startup and `on_update(dt)` each tick (`dt` is a float in seconds).
+  Missing hooks are no-ops. Each instance keeps its own scope across calls;
+  hooks can read initialized top-level constants with `global::NAME`.
+- Scripts read position and scale as two-element float arrays with
+  `get_position()` and `get_scale()`, and counterclockwise radians with
+  `get_rotation()`. They write with `set_position(x, y)`,
+  `set_scale(x, y)`, and `set_rotation(radians)`; use floats, e.g. `1.0`.
+  The host can replace the snapshot with `set_transform` and read it
+  back with `transform`. Effects already applied by a hook are not rolled
+  back if it subsequently errors.
+- `log_info(message)`, `log_warn(message)` and `log_error(message)` append
+  strings to an ordered, per-instance buffer. The host takes entries with
+  `drain_logs`; when it holds 256 entries, new entries are dropped until
+  it is drained. The engine does not expose standard output logging.
+- Only Rust host code opens files. Scripts have no host filesystem,
+  network, or process bindings, module resolution, dynamic `eval`,
+  or blocking `sleep`.
+  Source is capped at 64 KiB; top-level initialization and each hook
+  independently get 10,000 Rhai operations. Call depth and expression
+  depth are capped at 32; strings at 4,096 bytes, arrays at 256 entries,
+  and the numbers of variables and functions at 128 and 64, respectively.
+  Persistent scope is checked again after initialization and each hook.
+  If a hook leaves oversized state, that scope is discarded and later
+  calls to defined hooks return the size error without running the script.
+  The boundary check does not inspect transient values that Rhai discards.
+  Object maps and closure captures are disabled. These are in-process
+  interpreter limits, not OS isolation or a general CPU/memory quota.
+- `ScriptError` reports the script name, line and column when available,
+  and a diagnostic. The host can distinguish file/encoding, source size,
+  syntax, runtime, and operation-budget errors by `ScriptErrorKind`.
 
 ## Scene format and runtime
 
