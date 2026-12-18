@@ -18,4 +18,6 @@ See [Project Status](PROJECT_STATUS.md) for what exists and
 [Task Board](TASK_BOARD.md) for independently startable work.
 
 The [Physics Lab](assets/scenes/physics.ron) covers the P2 collision
-foundation; player input and sprite animation are still open.
+foundation, and the [animated scene](assets/scenes/animated.ron) demonstrates
+sprite clip playback. Player input and an example combining the systems
+are still open.

@@ -4,7 +4,7 @@ mod scene;
 
 pub use scene::{
     Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script, Sprite,
-    Transform2D, SCENE_VERSION,
+    SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

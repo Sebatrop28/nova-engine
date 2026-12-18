@@ -1,7 +1,7 @@
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt, fs, io,
     path::Path,
 };
@@ -48,6 +48,86 @@ pub struct Sprite {
     pub asset_path: Option<String>,
     pub color: [f32; 4],
     pub size: [f32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SpriteAnimation {
+    pub frames: SpriteFrames,
+    pub clips: BTreeMap<String, SpriteClip>,
+    pub initial_clip: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum SpriteFrames {
+    Grid {
+        frame_size: [u32; 2],
+        columns: u32,
+        rows: u32,
+    },
+    Rects(Vec<SpriteFrameRect>),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SpriteFrameRect {
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SpriteClip {
+    pub frames: Vec<u32>,
+    pub fps: u32,
+    pub looping: bool,
+}
+
+impl SpriteFrames {
+    /// Returns the source rectangle in pixels, measured from the image's top left.
+    pub fn rect(&self, index: u32) -> Option<SpriteFrameRect> {
+        match self {
+            Self::Grid {
+                frame_size: [width, height],
+                columns,
+                rows,
+            } => {
+                let row = index.checked_div(*columns)?;
+                (row < *rows).then_some(SpriteFrameRect {
+                    origin: [
+                        (index % columns).checked_mul(*width)?,
+                        row.checked_mul(*height)?,
+                    ],
+                    size: [*width, *height],
+                })
+            }
+            Self::Rects(rects) => rects.get(index as usize).copied(),
+        }
+        .filter(|rect| {
+            rect.origin
+                .into_iter()
+                .zip(rect.size)
+                .all(|(start, size)| size > 0 && start.checked_add(size).is_some())
+        })
+    }
+}
+
+impl SpriteAnimation {
+    fn validate(&self) -> Result<(), &'static str> {
+        if !self.clips.contains_key(&self.initial_clip) {
+            return Err("initial clip must name a defined clip");
+        }
+        for (name, clip) in &self.clips {
+            if name.is_empty() || clip.fps == 0 || clip.frames.is_empty() {
+                return Err("clips require a name, positive FPS, and at least one frame");
+            }
+            if clip
+                .frames
+                .iter()
+                .any(|&index| self.frames.rect(index).is_none())
+            {
+                return Err("clip references an invalid frame rectangle");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -114,6 +194,8 @@ pub struct SceneEntity {
     pub collider: Option<Collider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<Script>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite_animation: Option<SpriteAnimation>,
 }
 
 impl SceneEntity {
@@ -179,6 +261,10 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.sprite)
     }
 
+    pub fn sprite_animation_mut(&mut self, id: EntityId) -> Option<&mut Option<SpriteAnimation>> {
+        Some(&mut self.entity_mut(id)?.sprite_animation)
+    }
+
     pub fn camera_mut(&mut self, id: EntityId) -> Option<&mut Option<Camera2D>> {
         Some(&mut self.entity_mut(id)?.camera)
     }
@@ -219,6 +305,7 @@ impl Scene {
             rigid_body: None,
             collider: None,
             script: None,
+            sprite_animation: None,
         });
         Ok(id)
     }
@@ -346,6 +433,11 @@ impl TryFrom<SceneFile> for Scene {
                     ));
                 }
             }
+            if let Some(animation) = &entity.sprite_animation {
+                animation
+                    .validate()
+                    .map_err(|reason| SceneError::InvalidSpriteAnimation(entity.id, reason))?;
+            }
         }
         let mut visited = HashSet::new();
         for entity in &file.entities {
@@ -384,6 +476,7 @@ pub enum SceneError {
     InvalidBodyVelocity(EntityId),
     InvalidColliderSize(EntityId),
     InvalidScriptPath(EntityId, String),
+    InvalidSpriteAnimation(EntityId, &'static str),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -416,6 +509,9 @@ impl fmt::Display for SceneError {
                 f,
                 "invalid script path {path:?} for entity {id}: expected a relative .rhai path inside the scene directory"
             ),
+            Self::InvalidSpriteAnimation(id, reason) => {
+                write!(f, "invalid sprite animation for entity {id}: {reason}")
+            }
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
@@ -565,6 +661,63 @@ mod tests {
             .entities()
             .iter()
             .any(|entity| entity.sprite.is_some() && entity.parent().is_some()));
+    }
+
+    #[test]
+    fn scenes_without_animation_load_in_both_versions() {
+        for source in [
+            include_str!("../../../assets/scenes/sample.ron"),
+            include_str!("../../../assets/scenes/textured.ron"),
+            include_str!("../../../assets/scenes/physics.ron"),
+        ] {
+            let scene = Scene::from_ron(source).unwrap();
+            assert_eq!(scene.version(), SCENE_VERSION);
+            assert!(scene
+                .entities()
+                .iter()
+                .all(|entity| entity.sprite_animation.is_none()));
+            assert!(!scene.to_ron().unwrap().contains("sprite_animation"));
+        }
+    }
+
+    #[test]
+    fn sprite_animation_round_trips_with_grid_and_explicit_frames() {
+        let source = include_str!("../../../assets/scenes/animated.ron");
+        let mut scene = Scene::from_ron(source).unwrap();
+        let entity = &scene.entities()[0];
+        let id = entity.id();
+        let grid = entity.sprite_animation.as_ref().unwrap();
+        assert_eq!(grid.frames.rect(3).unwrap().origin, [64, 64]);
+        assert!(grid.frames.rect(4).is_none());
+        assert_eq!(Scene::from_ron(&scene.to_ron().unwrap()).unwrap(), scene);
+
+        let animation = scene.sprite_animation_mut(id).unwrap().as_mut().unwrap();
+        animation.frames = SpriteFrames::Rects(
+            (0..4)
+                .map(|index| SpriteFrameRect {
+                    origin: [index * 32, index * 16],
+                    size: [32, 16],
+                })
+                .collect(),
+        );
+        assert_eq!(Scene::from_ron(&scene.to_ron().unwrap()).unwrap(), scene);
+    }
+
+    #[test]
+    fn rejects_invalid_sprite_animation_in_scene_ron() {
+        let source = include_str!("../../../assets/scenes/animated.ron");
+        for (original, invalid) in [
+            ("initial_clip: \"pulse\"", "initial_clip: \"absent\""),
+            ("fps: 8", "fps: 0"),
+            ("frames: [0, 1, 2, 3]", "frames: []"),
+            ("frames: [0, 1, 2, 3]", "frames: [4]"),
+            ("frame_size: (64, 64)", "frame_size: (0, 64)"),
+        ] {
+            assert!(matches!(
+                Scene::from_ron(&source.replacen(original, invalid, 1)),
+                Err(SceneError::InvalidSpriteAnimation(_, _))
+            ));
+        }
     }
 
     #[test]
