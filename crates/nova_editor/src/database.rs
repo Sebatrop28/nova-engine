@@ -389,6 +389,45 @@ impl RpgDatabase {
         self.dialogues.len() - 1
     }
 
+    pub(crate) fn remove_class(&mut self, idx: usize) {
+        if idx >= self.classes.len() {
+            return;
+        }
+        let removed_id = self.classes.remove(idx).id;
+        let fallback_id = self.classes.first().map_or(0, |entry| entry.id);
+        for actor in &mut self.actors {
+            if actor.class_id == removed_id {
+                actor.class_id = fallback_id;
+            }
+        }
+    }
+
+    pub(crate) fn remove_switch(&mut self, idx: usize) {
+        if idx >= self.switches.len() {
+            return;
+        }
+        let removed_id = self.switches.remove(idx).id;
+        for quest in &mut self.quests {
+            if quest.required_switch == Some(removed_id) {
+                quest.required_switch = None;
+            }
+        }
+    }
+
+    pub(crate) fn remove_dialogue(&mut self, idx: usize) {
+        if idx >= self.dialogues.len() {
+            return;
+        }
+        let removed_id = self.dialogues.remove(idx).id;
+        for dialogue in &mut self.dialogues {
+            for choice in &mut dialogue.choices {
+                if choice.next_dialogue == Some(removed_id) {
+                    choice.next_dialogue = None;
+                }
+            }
+        }
+    }
+
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
         let pretty = ron::ser::PrettyConfig::new()
             .depth_limit(6)
@@ -713,7 +752,7 @@ impl DatabaseEditor {
                     }
                 });
             if let Some(idx) = remove_switch {
-                self.db.switches.remove(idx);
+                self.db.remove_switch(idx);
             }
 
             columns[1].horizontal(|ui| {
@@ -864,9 +903,7 @@ impl DatabaseEditor {
                 }
             }
             DatabaseSection::Classes => {
-                if idx < self.db.classes.len() {
-                    self.db.classes.remove(idx);
-                }
+                self.db.remove_class(idx);
             }
             DatabaseSection::Skills => {
                 if idx < self.db.skills.len() {
@@ -889,9 +926,7 @@ impl DatabaseEditor {
                 }
             }
             DatabaseSection::Dialogues => {
-                if idx < self.db.dialogues.len() {
-                    self.db.dialogues.remove(idx);
-                }
+                self.db.remove_dialogue(idx);
             }
             DatabaseSection::SwitchesAndVariables => {}
         }
@@ -1238,5 +1273,32 @@ mod tests {
         editor.sync_project_root(dir.path());
         assert_eq!(editor.db.enemies[0].name, "Goblin King");
         assert!(!editor.dirty());
+    }
+
+    #[test]
+    fn deleting_referenced_entries_clears_or_rebinds_links() {
+        let mut db = RpgDatabase::starter();
+        let second_class_idx = db.add_class();
+        let second_class_id = db.classes[second_class_idx].id;
+        db.actors[0].class_id = second_class_id;
+
+        let second_dialogue_idx = db.add_dialogue();
+        let second_dialogue_id = db.dialogues[second_dialogue_idx].id;
+        db.dialogues[0].choices.push(DialogueChoice {
+            text: "Follow up".to_owned(),
+            next_dialogue: Some(second_dialogue_id),
+        });
+
+        let switch_id = db.switches[0].id;
+        db.quests[0].required_switch = Some(switch_id);
+
+        db.remove_class(second_class_idx);
+        assert_eq!(db.actors[0].class_id, db.classes[0].id);
+
+        db.remove_switch(0);
+        assert_eq!(db.quests[0].required_switch, None);
+
+        db.remove_dialogue(second_dialogue_idx);
+        assert_eq!(db.dialogues[0].choices[0].next_dialogue, None);
     }
 }
