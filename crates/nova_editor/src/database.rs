@@ -297,9 +297,11 @@ impl RpgDatabase {
             speed_growth: 3,
             description: String::new(),
         });
-        for actor in &mut self.actors {
-            if actor.class_id == 0 {
-                actor.class_id = id;
+        if self.classes.len() == 1 {
+            for actor in &mut self.actors {
+                if actor.class_id == 0 {
+                    actor.class_id = id;
+                }
             }
         }
         self.classes.len() - 1
