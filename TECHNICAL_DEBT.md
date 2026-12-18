@@ -6,4 +6,5 @@
 | TD-02 | P1 | Scene RON is versioned and v1 migration is tested. Legacy sprite paths remain supported; converting them to asset IDs requires an import root and is not automatic. |
 | TD-03 | P3 | Rhai has only a basic operation budget. Define host capabilities, resource bounds, and a trust model before enabling project scripts. |
 | TD-04 | P5 | CI covers Linux and Windows workspace builds and tests, not Windows desktop execution or packaging. Native Wayland, Android, and WebAssembly are not validated. |
-| TD-05 | P1 | The editor restores which panels are floating, but not their position or size. `egui_dock` 0.18 does not populate `WindowState::rect()`; restoring floating window geometry requires tracking it separately. |
+| TD-05 | P2 | The 2D solver tests all pairs and handles only discrete, inelastic contacts. Fast bodies can tunnel, and stacks can retain small overlap. Revisit broad-phase filtering, continuous collision detection, and richer contact response if gameplay needs them. |
+| TD-06 | P1 | The editor restores which panels are floating, but not their position or size. `egui_dock` 0.18 does not populate `WindowState::rect()`; restoring floating window geometry requires tracking it separately. |

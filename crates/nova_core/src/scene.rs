@@ -61,6 +61,21 @@ impl Default for Camera2D {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum RigidBody {
+    Static,
+    Dynamic {
+        #[serde(default)]
+        velocity: [f32; 2],
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Collider {
+    Box { size: [f32; 2] },
+    Circle { radius: f32 },
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SceneEntity {
     id: EntityId,
@@ -69,6 +84,10 @@ pub struct SceneEntity {
     pub transform: Transform2D,
     pub sprite: Option<Sprite>,
     pub camera: Option<Camera2D>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigid_body: Option<RigidBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collider: Option<Collider>,
 }
 
 impl SceneEntity {
@@ -138,6 +157,14 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.camera)
     }
 
+    pub fn rigid_body_mut(&mut self, id: EntityId) -> Option<&mut Option<RigidBody>> {
+        Some(&mut self.entity_mut(id)?.rigid_body)
+    }
+
+    pub fn collider_mut(&mut self, id: EntityId) -> Option<&mut Option<Collider>> {
+        Some(&mut self.entity_mut(id)?.collider)
+    }
+
     pub fn spawn(
         &mut self,
         name: impl Into<String>,
@@ -159,6 +186,8 @@ impl Scene {
             transform: Transform2D::default(),
             sprite: None,
             camera: None,
+            rigid_body: None,
+            collider: None,
         });
         Ok(id)
     }
@@ -263,6 +292,21 @@ impl TryFrom<SceneFile> for Scene {
                     return Err(SceneError::InvalidCameraZoom(entity.id, zoom));
                 }
             }
+            if let Some(RigidBody::Dynamic { velocity }) = entity.rigid_body {
+                if !velocity.into_iter().all(f32::is_finite) {
+                    return Err(SceneError::InvalidBodyVelocity(entity.id));
+                }
+            }
+            if let Some(collider) = entity.collider {
+                let positive = |size: f32| size.is_finite() && size > 0.0;
+                let valid = match collider {
+                    Collider::Box { size } => size.into_iter().all(positive),
+                    Collider::Circle { radius } => positive(radius),
+                };
+                if !valid {
+                    return Err(SceneError::InvalidColliderSize(entity.id));
+                }
+            }
         }
         let mut visited = HashSet::new();
         for entity in &file.entities {
@@ -298,6 +342,8 @@ pub enum SceneError {
     InvalidId(EntityId),
     DuplicateId(EntityId),
     InvalidCameraZoom(EntityId, f32),
+    InvalidBodyVelocity(EntityId),
+    InvalidColliderSize(EntityId),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -320,6 +366,12 @@ impl fmt::Display for SceneError {
                 f,
                 "invalid camera zoom {zoom} for entity {id}: expected a positive, finite value with a finite reciprocal"
             ),
+            Self::InvalidBodyVelocity(id) => {
+                write!(f, "invalid rigid body velocity for entity {id}: expected finite components")
+            }
+            Self::InvalidColliderSize(id) => {
+                write!(f, "invalid collider size for entity {id}: expected positive, finite dimensions")
+            }
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
@@ -508,5 +560,90 @@ mod tests {
         let unnamed = scene.to_ron().unwrap();
         assert!(unnamed.starts_with('('));
         assert_eq!(Scene::from_ron(&unnamed).unwrap(), scene);
+    }
+
+    #[test]
+    fn v2_scene_round_trips_physics_components() {
+        let mut scene = Scene::new("Physics");
+        let floor = scene.spawn("Floor", None).unwrap();
+        *scene.rigid_body_mut(floor).unwrap() = Some(RigidBody::Static);
+        *scene.collider_mut(floor).unwrap() = Some(Collider::Box { size: [20.0, 2.0] });
+        let ball = scene.spawn("Ball", None).unwrap();
+        *scene.rigid_body_mut(ball).unwrap() = Some(RigidBody::Dynamic {
+            velocity: [3.0, -2.0],
+        });
+        *scene.collider_mut(ball).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        *scene.sprite_mut(ball).unwrap() = Some(Sprite {
+            asset_id: Some(AssetId::new("ball-texture").unwrap()),
+            asset_path: None,
+            color: [1.0; 4],
+            size: [8.0; 2],
+        });
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("version: 2"));
+        let decoded = Scene::from_ron(&source).unwrap();
+        assert_eq!(decoded, scene);
+    }
+
+    #[test]
+    fn migrates_v1_scene_and_project_with_physics_to_v2() {
+        let source = r#"(
+            version: 1, name: "Physics", next_entity_id: 2, entities: [(
+                id: 1, name: "Ball", parent: None,
+                transform: (translation: (2.0, 3.0), rotation: 0.0, scale: (1.0, 1.0)),
+                sprite: Some((asset_path: Some("ball.png"), color: (1.0, 1.0, 1.0, 1.0), size: (8.0, 8.0))),
+                camera: None,
+                rigid_body: Some(Dynamic(velocity: (3.0, -2.0))),
+                collider: Some(Circle(radius: 4.0)),
+            )],
+        )"#;
+        let scene = Scene::from_ron(source).unwrap();
+        let project =
+            crate::Project::from_ron(&format!(r#"(name: "Game", scenes: [{source}])"#)).unwrap();
+        assert_eq!(project.scenes.as_slice(), std::slice::from_ref(&scene));
+        assert_eq!(scene.version(), 2);
+        let ball = &scene.entities()[0];
+        assert_eq!(
+            ball.rigid_body,
+            Some(RigidBody::Dynamic {
+                velocity: [3.0, -2.0],
+            })
+        );
+        assert_eq!(ball.collider, Some(Collider::Circle { radius: 4.0 }));
+        let sprite = ball.sprite.as_ref().unwrap();
+        assert_eq!(sprite.asset_path.as_deref(), Some("ball.png"));
+        assert_eq!(sprite.asset_id, None);
+        let saved = scene.to_ron().unwrap();
+        assert!(saved.contains("version: 2"));
+        assert_eq!(Scene::from_ron(&saved).unwrap(), scene);
+    }
+
+    #[test]
+    fn existing_v1_scene_loads_without_physics_components() {
+        let scene = Scene::load(SAMPLE).unwrap();
+        assert!(scene
+            .entities()
+            .iter()
+            .all(|entity| entity.rigid_body.is_none() && entity.collider.is_none()));
+    }
+
+    #[test]
+    fn rejects_invalid_physics_components() {
+        let mut scene = Scene::new("Invalid physics");
+        let id = scene.spawn("Body", None).unwrap();
+        *scene.collider_mut(id).unwrap() = Some(Collider::Circle { radius: 0.0 });
+        assert!(matches!(
+            Scene::from_ron(&scene.to_ron().unwrap()),
+            Err(SceneError::InvalidColliderSize(entity)) if entity == id
+        ));
+        *scene.collider_mut(id).unwrap() = None;
+        *scene.rigid_body_mut(id).unwrap() = Some(RigidBody::Dynamic {
+            velocity: [f32::INFINITY, 0.0],
+        });
+        assert!(matches!(
+            Scene::from_ron(&scene.to_ron().unwrap()),
+            Err(SceneError::InvalidBodyVelocity(entity)) if entity == id
+        ));
     }
 }

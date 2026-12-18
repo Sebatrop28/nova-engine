@@ -88,3 +88,23 @@ to verify that both changes were restored. View → Reset Layout restored
 the default arrangement. The Edit menu showed Undo and Redo disabled with
 empty history; key dispatch with populated history was verified in tests.
 Screenshots were captured for the default, filtered, and restored layouts.
+
+## 2D physics
+
+Rechecked on Ubuntu 22.04.5 with Rust 1.100.0. The PR workflow runs the
+workspace checks on both Linux and Windows; graphical testing was Linux/X11
+only.
+
+| Local check | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 44 passed, 0 failed. Physics tests cover v2 round-trip with a sprite AssetId, v1 scene and project migration preserving physics and legacy sprite paths, v1 scenes without physics, invalid dimensions and velocity, box/circle contacts, shared dynamic impulses, and deterministic landing after 240 ticks at two frame cadences. |
+| `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless assets/scenes/physics.ron` | Exit 0; loaded and instantiated the physics sample without a display. |
+| `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+Ran `target/debug/nova_runtime assets/scenes/physics.ron` on X11 with
+Mesa llvmpipe (Vulkan). Captured the bodies in mid-fall and after settling:
+the outer blocks landed on separate platforms, and the center blocks
+stacked on the floor. The window closed with exit 0.
