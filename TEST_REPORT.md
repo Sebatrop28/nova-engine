@@ -9,7 +9,7 @@ checks for the result on each platform.
 | `cargo fmt --all -- --check` | Exit 0. |
 | `cargo build --workspace --locked` | Exit 0; built editor, runtime, and libraries. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
-| `cargo test --workspace --locked` | 35 passed, 0 failed: 17 assets, 11 core, 5 runtime, 2 scripting. New coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. |
+| `cargo test --workspace --locked` | 37 passed, 0 failed: 18 assets, 11 core, 6 runtime, 2 scripting. New coverage includes sprite AssetId round-trip and resolution after moving the imported PNG and sidecar, read-only indexing, and v1 scene and project migration with legacy texture paths preserved. Two Unix-only tests cover ignored unimported paths and headless loading from a non-UTF-8 directory. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless` | Exit 0 after loading the built-in v1 sample and updating without a display. |
 | `env -u DISPLAY -u WAYLAND_DISPLAY target/debug/nova_runtime --headless --assets assets assets/scenes/textured.ron` | Exit 0 after resolving the scene's imported PNG ID and updating without a display. |
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |

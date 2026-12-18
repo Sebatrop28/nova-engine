@@ -55,21 +55,15 @@ impl Args {
         Ok(scene)
     }
 
-    fn asset_directory(&self) -> Result<String, String> {
+    fn asset_directory(&self) -> Result<PathBuf, String> {
         let Some(path) = &self.scene else {
             return Ok("assets/scenes".into());
         };
         let path =
             std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
         path.parent()
-            .and_then(Path::to_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!(
-                    "scene asset directory must be valid UTF-8: {}",
-                    path.display()
-                )
-            })
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("scene has no parent directory: {}", path.display()))
     }
 }
 
@@ -142,7 +136,7 @@ impl SpriteTextures {
 }
 
 fn main() -> AppExit {
-    match run() {
+    match Args::parse(std::env::args_os().skip(1)).and_then(run) {
         Ok(exit) => exit,
         Err(error) => {
             eprintln!("nova_runtime: {error}");
@@ -151,13 +145,12 @@ fn main() -> AppExit {
     }
 }
 
-fn run() -> Result<AppExit, String> {
-    let args = Args::parse(std::env::args_os().skip(1))?;
+fn run(args: Args) -> Result<AppExit, String> {
     let scene = args.load_scene()?;
     let file_path = args.asset_directory()?;
     let root = args.assets.as_deref().unwrap_or_else(|| {
         if args.scene.is_some() {
-            Path::new(&file_path)
+            file_path.as_path()
         } else {
             Path::new("assets")
         }
@@ -170,6 +163,15 @@ fn run() -> Result<AppExit, String> {
     }
 
     let title = scene.name.clone();
+    let file_path = file_path
+        .to_str()
+        .ok_or_else(|| {
+            format!(
+                "scene asset directory must be valid UTF-8: {}",
+                file_path.display()
+            )
+        })?
+        .to_owned();
     let root = root
         .to_str()
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
@@ -298,6 +300,25 @@ mod tests {
             Args::default().load_scene().unwrap()
         );
         assert!(Args::parse(["one.ron".into(), "two.ron".into()]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn headless_runtime_loads_scene_in_non_utf8_directory() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut directory =
+            format!("nova-runtime-{}-", nova_assets::AssetId::generate()).into_bytes();
+        directory.push(0xff);
+        let directory = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&directory));
+        std::fs::create_dir(&directory).unwrap();
+        let scene = directory.join("scene.ron");
+        std::fs::write(&scene, SAMPLE_SCENE).unwrap();
+
+        let args = Args::parse(["--headless".into(), scene.into_os_string()]).unwrap();
+        let result = run(args);
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(matches!(result, Ok(AppExit::Success)), "{result:?}");
     }
 
     #[test]
