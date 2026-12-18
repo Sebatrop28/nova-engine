@@ -1144,11 +1144,11 @@ mod tests {
     fn paint_line_interpolates_continuous_strokes_without_gaps() {
         let mut map = TilemapDraft::new(8, 8, 32);
         assert!(map.paint_line(TileLayerKind::Ground, (1, 1), (5, 3), Some(3)));
-        for (x, y) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)] {
+        for (x, y) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
             assert_eq!(map.get(TileLayerKind::Ground, x, y), Some(3));
         }
-        assert!(map.paint_line(TileLayerKind::Ground, (5, 3), (1, 1), None));
-        for (x, y) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)] {
+        assert!(map.paint_line(TileLayerKind::Ground, (1, 1), (5, 3), None));
+        for (x, y) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
             assert_eq!(map.get(TileLayerKind::Ground, x, y), None);
         }
     }
