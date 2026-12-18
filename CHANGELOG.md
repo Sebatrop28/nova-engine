@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `nova_export --target android` and `export_android` for generating a
+  standalone Gradle/`cargo-ndk` project from validated NOVA content and
+  Android application settings, without needing Android tooling at export time.
+
 - Add the editor-free `nova_export` library and CLI for Linux and Windows
   desktop bundles. Validate the project, scenes, sprite assets, and script
   references, preserve sidecars, and verify the copied runtime headlessly.

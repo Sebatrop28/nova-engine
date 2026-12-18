@@ -247,6 +247,46 @@ moved as a unit. Neither Cargo nor the editor is needed on the destination
 machine; the runtime still needs the operating system's graphics stack for
 windowed play. Cross-compilation and installers are outside this pipeline.
 
+## Android export
+
+`nova_export --target android` uses the same versioned project manifest and
+scene/asset validation without needing a prebuilt runtime. Its separate
+`android-config.ron` leaves desktop manifests unchanged:
+
+```ron
+(
+    application_id: "dev.nova.orbital_relay",
+    app_name: "Orbital Relay",
+    version_code: 1,
+    version_name: "1.0",
+    min_sdk: 23,
+    target_sdk: 35,
+)
+```
+
+```sh
+cargo run --locked -p nova_export -- --target android my-game/project.ron my-game/android-config.ron my-game-android
+```
+
+The Android application ID requires at least two ASCII segments that start
+with letters and otherwise use letters, digits, or underscores. The version
+code must be in 1–2,100,000,000, names must be non-blank, and
+`21 <= min_sdk <= target_sdk`. Referenced scripts must be readable UTF-8,
+legacy texture paths must use forward slashes, and paths must match file
+name case. Export does not run scripts.
+The equivalent Rust API is `nova_export::export_android` with an
+`AndroidExportConfig`.
+
+The generated Gradle project contains `src/main/AndroidManifest.xml`,
+`src/main/assets/` with the validated content and Android `export.ron`, and
+a standalone Cargo workspace with runtime sources and an Android NativeActivity
+bootstrap. The runtime extracts the APK's project files into app-private
+storage and uses filesystem asset
+readers so scene, asset ID, and script lookups retain their desktop semantics.
+The exporter itself does not link the runtime, Bevy, or the editor.
+See the generated README for installing the SDK/NDK and building a debug
+APK via Gradle and `cargo-ndk` (ARM64 device or x86_64 emulator).
+
 ## Sprite animation
 
 - The optional `sprite_animation` component is additive to scene v2.

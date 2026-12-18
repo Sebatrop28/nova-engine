@@ -1,9 +1,15 @@
-//! Build and smoke-test a native desktop bundle without linking the runtime.
+//! Validate NOVA projects and package them for desktop or Android without
+//! linking the runtime.
+
+mod android;
+
+pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 
 use nova_assets::{AssetKind, AssetRegistry};
 use nova_core::Scene;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fmt,
     fs::{self, Metadata},
     io,
@@ -65,48 +71,14 @@ pub fn export(
             )))
         }
     };
-    require_file(project_manifest, "project manifest")?;
-    let project_path = at(project_manifest, fs::canonicalize(project_manifest))?;
-    let root = project_path.parent().expect("manifest is a file");
-    let source = at(&project_path, fs::read_to_string(&project_path))?;
-    let project: ProjectManifest = at(&project_path, ron::from_str(&source))?;
-    validate_manifest(&project).map_err(|error| {
-        ExportError(format!(
-            "project manifest {}: {error}",
-            project_path.display()
-        ))
-    })?;
-    let entry = root.join(&project.entry_scene);
-    require_file(&entry, "entry scene")?;
-
-    let mut files = ProjectFiles::default();
-    files.collect(root, Path::new(SCENES))?;
-    for directory in [ASSETS, SCRIPTS] {
-        if metadata_if_present(&root.join(directory))?.is_some() {
-            files.collect(root, Path::new(directory))?;
-        }
-    }
-    let assets = root.join(ASSETS);
-    let registry = if assets.is_dir() {
-        at(&assets, AssetRegistry::load_imported_dir(&assets))?
-    } else {
-        files.directories.push(PathBuf::from(ASSETS));
-        AssetRegistry::default()
-    };
-    for relative in files.files.iter().filter(|path| is_scene(path)) {
-        validate_scene(&root.join(relative), &assets, &registry)?;
-    }
+    let ValidatedProject {
+        root,
+        manifest: project,
+        files,
+    } = ValidatedProject::load(project_manifest, false)?;
     require_file(runtime, "runtime binary")?;
 
-    let output = output_path(output)?;
-    for directory in [SCENES, ASSETS, SCRIPTS] {
-        if output.starts_with(root.join(directory)) {
-            return Err(ExportError(format!(
-                "output directory {} cannot be inside project {directory}/",
-                output.display()
-            )));
-        }
-    }
+    let output = bundle_path(output, &root)?;
     let manifest = ExportManifest {
         version: VERSION,
         name: project.name,
@@ -117,20 +89,119 @@ pub fn export(
         entry_scene: project.entry_scene,
         assets_dir: ASSETS.into(),
     };
-    let encoded = ron::ser::to_string_pretty(&manifest, ron::ser::PrettyConfig::default())
-        .map_err(|error| ExportError(format!("could not encode export manifest: {error}")))?;
-    at(&output, fs::create_dir(&output))?;
-    let result = (|| {
-        files.copy_to(root, &output)?;
+    let encoded = encode_manifest(&manifest)?;
+    write_bundle(&output, || {
+        files.copy_to(&root, &output)?;
         let executable = output.join(runtime_name);
         at(&executable, fs::copy(runtime, &executable))?;
         let manifest_path = output.join(EXPORT_MANIFEST);
         at(&manifest_path, fs::write(&manifest_path, encoded))?;
         write_launcher(&output, &manifest)?;
         verify(&output, &manifest)
-    })();
-    if let Err(error) = result {
-        return match fs::remove_dir_all(&output) {
+    })?;
+    Ok(manifest)
+}
+
+struct ValidatedProject {
+    root: PathBuf,
+    manifest: ProjectManifest,
+    files: ProjectFiles,
+}
+
+impl ValidatedProject {
+    fn load(project_manifest: &Path, android: bool) -> Result<Self, ExportError> {
+        require_file(project_manifest, "project manifest")?;
+        let project_path = at(project_manifest, fs::canonicalize(project_manifest))?;
+        let root = project_path.parent().expect("manifest is a file");
+        let source = at(&project_path, fs::read_to_string(&project_path))?;
+        let project: ProjectManifest = at(&project_path, ron::from_str(&source))?;
+        validate_manifest(&project).map_err(|error| {
+            ExportError(format!(
+                "project manifest {}: {error}",
+                project_path.display()
+            ))
+        })?;
+        let entry = root.join(&project.entry_scene);
+        require_file(&entry, "entry scene")?;
+
+        let mut files = ProjectFiles::default();
+        files.collect(root, Path::new(SCENES))?;
+        for directory in [ASSETS, SCRIPTS] {
+            if metadata_if_present(&root.join(directory))?.is_some() {
+                files.collect(root, Path::new(directory))?;
+            }
+        }
+        let assets = root.join(ASSETS);
+        let registry = if assets.is_dir() {
+            at(&assets, AssetRegistry::load_imported_dir(&assets))?
+        } else {
+            files.directories.push(PathBuf::from(ASSETS));
+            AssetRegistry::default()
+        };
+        let packaged = android.then(|| PackagedPaths {
+            root,
+            files: files.files.iter().map(PathBuf::as_path).collect(),
+        });
+        if let Some(paths) = &packaged {
+            paths.require_exact_path(&entry, "entry scene")?;
+        }
+        for relative in files.files.iter().filter(|path| is_scene(path)) {
+            validate_scene(&root.join(relative), &assets, &registry, packaged.as_ref())?;
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            manifest: project,
+            files,
+        })
+    }
+}
+
+struct PackagedPaths<'a> {
+    root: &'a Path,
+    files: HashSet<&'a Path>,
+}
+
+impl PackagedPaths<'_> {
+    fn require_exact_path(&self, path: &Path, context: &str) -> Result<(), ExportError> {
+        if path
+            .strip_prefix(self.root)
+            .is_ok_and(|relative| self.files.contains(relative))
+        {
+            Ok(())
+        } else {
+            Err(ExportError(format!(
+                "{context}: {} does not match a packaged path exactly (Android paths are case-sensitive)",
+                path.display()
+            )))
+        }
+    }
+}
+
+fn bundle_path(output: &Path, root: &Path) -> Result<PathBuf, ExportError> {
+    let output = output_path(output)?;
+    for directory in [SCENES, ASSETS, SCRIPTS] {
+        if output.starts_with(root.join(directory)) {
+            return Err(ExportError(format!(
+                "output directory {} cannot be inside project {directory}/",
+                output.display()
+            )));
+        }
+    }
+    Ok(output)
+}
+
+fn encode_manifest(manifest: &impl Serialize) -> Result<String, ExportError> {
+    ron::ser::to_string_pretty(manifest, ron::ser::PrettyConfig::default())
+        .map_err(|error| ExportError(format!("could not encode export manifest: {error}")))
+}
+
+fn write_bundle(
+    output: &Path,
+    write: impl FnOnce() -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    at(output, fs::create_dir(output))?;
+    if let Err(error) = write() {
+        return match fs::remove_dir_all(output) {
             Ok(()) => Err(error),
             Err(cleanup) => Err(ExportError(format!(
                 "{error}; could not remove incomplete bundle {}: {cleanup}",
@@ -138,7 +209,7 @@ pub fn export(
             ))),
         };
     }
-    Ok(manifest)
+    Ok(())
 }
 
 fn validate_manifest(project: &ProjectManifest) -> Result<(), ExportError> {
@@ -178,13 +249,23 @@ fn is_scene(path: &Path) -> bool {
             .is_some_and(|name| name.ends_with(".ron") && !name.ends_with(".meta.ron"))
 }
 
-fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Result<(), ExportError> {
+fn validate_scene(
+    path: &Path,
+    assets: &Path,
+    registry: &AssetRegistry,
+    packaged: Option<&PackagedPaths<'_>>,
+) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
     let directory = path.parent().expect("scene has a parent");
     for entity in scene.entities() {
         if let Some(script) = &entity.script {
             let context = format!("scene {}, script on entity {}", path.display(), entity.id());
-            require_file(&directory.join(&script.path), &context)?;
+            let script = directory.join(&script.path);
+            require_file(&script, &context)?;
+            if let Some(paths) = packaged {
+                paths.require_exact_path(&script, &context)?;
+                at(&script, fs::read_to_string(&script))?;
+            }
         }
         let Some(sprite) = &entity.sprite else {
             continue;
@@ -205,6 +286,7 @@ fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Resul
         } else if let Some(relative) = &sprite.asset_path {
             let texture = Path::new(relative);
             if relative.ends_with(std::path::is_separator)
+                || (packaged.is_some() && relative.contains(['\\', ':']))
                 || !texture
                     .components()
                     .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
@@ -213,7 +295,11 @@ fn validate_scene(path: &Path, assets: &Path, registry: &AssetRegistry) -> Resul
                     "{context}: invalid texture path {relative:?}; expected a file inside the scene directory"
                 )));
             }
-            require_file(&directory.join(texture), &context)?;
+            let texture = directory.join(texture);
+            require_file(&texture, &context)?;
+            if let Some(paths) = packaged {
+                paths.require_exact_path(&texture, &context)?;
+            }
         }
     }
     Ok(())
@@ -395,7 +481,7 @@ mod tests {
                 size: [1.0; 2],
             });
             scene.save(&path).unwrap();
-            let result = validate_scene(&path, &assets, &registry);
+            let result = validate_scene(&path, &assets, &registry, None);
             if valid {
                 result.unwrap();
             } else {
@@ -419,7 +505,7 @@ mod tests {
         let assets = temp.path().join("assets");
         let registry = AssetRegistry::default();
 
-        let error = validate_scene(&path, &assets, &registry)
+        let error = validate_scene(&path, &assets, &registry, None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -430,7 +516,7 @@ mod tests {
 
         fs::create_dir(temp.path().join("scripts")).unwrap();
         fs::write(temp.path().join(script), "fn on_start() {}").unwrap();
-        validate_scene(&path, &assets, &registry).unwrap();
+        validate_scene(&path, &assets, &registry, None).unwrap();
     }
 
     #[test]

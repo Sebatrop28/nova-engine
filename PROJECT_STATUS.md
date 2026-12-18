@@ -33,6 +33,12 @@
   start and update hooks, local transform bindings, buffered logs, and typed
   errors. Neither binary attaches scripts to scene entities yet.
 
+## Export (P5)
+
+- The exporter bundles and headlessly verifies the native Linux or Windows
+  runtime. The Android target validates the project and generates a standalone
+  Gradle/`cargo-ndk` project. APK assembly and device startup remain unverified.
+
 ## Work and health
 
 - [Test Report](TEST_REPORT.md) records verification evidence.

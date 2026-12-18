@@ -1,0 +1,34 @@
+plugins {{
+    id 'com.android.application' version '8.10.1'
+}}
+
+def nativeLibs = layout.buildDirectory.dir('nova-jniLibs')
+
+android {{
+    namespace = '{application_id}'
+    compileSdk = {compile_sdk}
+    defaultConfig {{
+        applicationId = '{application_id}'
+        minSdk = {min_sdk}
+        targetSdk = {target_sdk}
+        versionCode = {version_code}
+        versionName = '{version_name}'
+        ndk {{
+            abiFilters 'arm64-v8a', 'x86_64'
+        }}
+    }}
+    sourceSets.main.jniLibs.srcDir(nativeLibs)
+    androidResources {{
+        ignoreAssetsPattern = ''
+    }}
+}}
+
+def buildNative = tasks.register('buildNative', Exec) {{
+    workingDir = rootDir
+    commandLine 'cargo', 'ndk', '--platform', '{min_sdk}', '-t', 'arm64-v8a', '-t', 'x86_64',
+        '-o', nativeLibs.get().asFile.absolutePath, 'build', '--release', '-p', 'nova_runtime'
+}}
+
+tasks.named('preBuild').configure {{
+    dependsOn(buildNative)
+}}
