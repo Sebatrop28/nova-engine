@@ -193,7 +193,9 @@ impl<'a> TileGrid<'a> {
                         || self
                             .tiles(end, end)
                             .any(|(x, y, c)| self.map.is_solid(x, y) && self.overlaps(end, c))
-                        || self.first_hit(start, end - start).is_some()
+                        || self
+                            .first_hit(start, end - start)
+                            .is_some_and(|hit| hit.time < 1.0)
                     {
                         continue;
                     }
@@ -581,6 +583,21 @@ mod tests {
         let mut clear_paths = 0;
         let mut recoveries = 0;
         for case in 0..1200 {
+            if case % 12 == 3 {
+                let height = 4 + random() % 13;
+                let x = 48.0 + (random() % 1024) as f32 / 64.0;
+                let embed = (1 + random() % 16) as f32 / 32.0;
+                let collider = if case % 24 == 3 {
+                    Collider::Box {
+                        size: [2.0, height as f32],
+                    }
+                } else {
+                    Collider::Circle {
+                        radius: height as f32 * 0.5,
+                    }
+                };
+                assert_recovers_in_exact_fit_passage(height, collider, x, embed);
+            }
             if case % 12 == 6 {
                 let row = random() % 8;
                 let face = -((row + 1) as f32) * 16.0;
@@ -789,6 +806,24 @@ mod tests {
             }
         }
         assert!(clear_paths > 20 && recoveries > 20);
+    }
+
+    #[test]
+    fn recovers_from_floor_in_exact_fit_passage() {
+        assert_recovers_in_exact_fit_passage(16, Collider::Box { size: [2.0, 16.0] }, 56.0, 0.25);
+    }
+
+    fn assert_recovers_in_exact_fit_passage(height: u32, collider: Collider, x: f32, embed: f32) {
+        let mut map = solid_floor(height, 2);
+        for x in 0..map.width {
+            put_solid(&mut map, x, 0);
+        }
+        let resting = Vec2::new(x, -1.5 * height as f32);
+        let mut body = walking_body(collider, resting - Vec2::Y * embed);
+        body.velocity = Vec2::ZERO;
+        step_with_tilemap(std::slice::from_mut(&mut body), Some(&map));
+        assert_eq!(body.position, resting);
+        assert_eq!(body.velocity, Vec2::ZERO);
     }
 
     #[test]
