@@ -2,7 +2,7 @@ use std::{
     env, io,
     io::Write,
     path::{Path, PathBuf},
-    process::{Child, Command as Process, ExitStatus},
+    process::{Child, Command as Process, ExitStatus, Stdio},
 };
 
 use bevy::prelude::Resource;
@@ -10,6 +10,8 @@ use nova_assets::AssetId;
 use nova_core::{EntityId, Scene, SceneEntity, SceneError};
 use nova_editor::command::{Command, CommandStack};
 use tempfile::{Builder, NamedTempFile};
+
+use crate::console::LogBuffer;
 
 const SAMPLE: &str = "assets/scenes/sample.ron";
 const SAMPLE_SOURCE: &str = include_str!("../../../assets/scenes/sample.ron");
@@ -167,6 +169,9 @@ impl Document {
         *next.camera_mut(id).unwrap() = entity.camera;
         *next.rigid_body_mut(id).unwrap() = entity.rigid_body;
         *next.collider_mut(id).unwrap() = entity.collider;
+        *next.is_trigger_mut(id).unwrap() = entity.is_trigger;
+        *next.health_mut(id).unwrap() = entity.health;
+        *next.damage_mut(id).unwrap() = entity.damage;
         *next.script_mut(id).unwrap() = entity.script;
         *next.sprite_animation_mut(id).unwrap() = entity.sprite_animation;
         *next.audio_source_mut(id).unwrap() = entity.audio_source;
@@ -305,7 +310,11 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    pub(crate) fn launch(document: &Document) -> Result<Self, String> {
+    pub(crate) fn launch(
+        document: &Document,
+        logs: &LogBuffer,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
         let runtime = env::current_exe()
             .map_err(|error| error.to_string())?
             .with_file_name(format!("nova_runtime{}", env::consts::EXE_SUFFIX));
@@ -314,6 +323,9 @@ impl Playback {
             .arg("--assets")
             .arg(document.asset_root())
             .arg(source.path())
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| {
                 format!(
@@ -321,7 +333,21 @@ impl Playback {
                     runtime.display()
                 )
             })?;
-        Ok(Self { child, source })
+        let mut playback = Self { child, source };
+        let stdout = playback
+            .child
+            .stdout
+            .take()
+            .ok_or("Could not capture nova_runtime stdout.")?;
+        let stderr = playback
+            .child
+            .stderr
+            .take()
+            .ok_or("Could not capture nova_runtime stderr.")?;
+        logs.forward_runtime(stdout, false, ctx)
+            .and_then(|_| logs.forward_runtime(stderr, true, ctx))
+            .map_err(|error| format!("Could not start a nova_runtime log reader: {error}"))?;
+        Ok(playback)
     }
 
     pub(crate) fn snapshot_path(&self) -> Option<&Path> {
@@ -338,8 +364,7 @@ impl Playback {
 
 impl Drop for Playback {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) && self.child.kill().is_ok() {
             let _ = self.child.wait();
         }
     }
@@ -349,8 +374,8 @@ impl Drop for Playback {
 mod tests {
     use super::*;
     use nova_core::{
-        AudioSource, Camera2D, Collider, RigidBody, Script, Sprite, SpriteAnimation, SpriteClip,
-        SpriteFrames,
+        AudioSource, Camera2D, Collider, Damage, Health, RigidBody, Script, Sprite,
+        SpriteAnimation, SpriteClip, SpriteFrames,
     };
 
     #[test]
@@ -642,6 +667,57 @@ mod tests {
         assert!(!doc.dirty());
         doc.navigate(true);
         assert_eq!(doc.scene().entity(id), Some(&draft));
+    }
+
+    #[test]
+    fn combat_components_and_trigger_toggle_are_undoable() {
+        let mut scene = Scene::new("Test");
+        let id = scene.spawn("Entity", None).unwrap();
+        *scene.collider_mut(id).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        let mut doc = Document::new(scene, None);
+        let original = doc.scene().entity(id).unwrap().clone();
+        let mut added = original.clone();
+        added.is_trigger = true;
+        added.health = Some(Health {
+            current: 80.0,
+            max: 100.0,
+            invulnerable_secs: 0.25,
+        });
+        added.damage = Some(Damage {
+            amount: 5.0,
+            knockback: 10.0,
+        });
+        doc.edit(added.clone()).unwrap();
+
+        let mut edited = added.clone();
+        edited.health.as_mut().unwrap().current = 50.0;
+        edited.damage.as_mut().unwrap().knockback = 20.0;
+        doc.edit(edited.clone()).unwrap();
+
+        let mut invalid = edited.clone();
+        invalid.health.as_mut().unwrap().max = 40.0;
+        assert!(matches!(
+            doc.edit(invalid),
+            Err(SceneError::InvalidHealth(_))
+        ));
+        let mut invalid = edited.clone();
+        invalid.damage.as_mut().unwrap().amount = -1.0;
+        assert!(matches!(
+            doc.edit(invalid),
+            Err(SceneError::InvalidDamage(_))
+        ));
+        assert_eq!(doc.scene().entity(id), Some(&edited));
+
+        doc.edit(original.clone()).unwrap();
+        assert_eq!(doc.scene().entity(id), Some(&original));
+        for state in [&edited, &added, &original] {
+            doc.navigate(false);
+            assert_eq!(doc.scene().entity(id), Some(state));
+        }
+        for state in [&added, &edited, &original] {
+            doc.navigate(true);
+            assert_eq!(doc.scene().entity(id), Some(state));
+        }
     }
 
     #[test]

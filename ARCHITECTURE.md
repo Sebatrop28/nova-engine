@@ -85,6 +85,11 @@ editing, or removing either component is committed with Apply; the scene
 loader still validates and serializes the same existing component formats.
 AudioSource uses the same Apply/Revert workflow for the clip's imported Asset
 ID, volume, looping, and autoplay.
+The Inspector can mark colliders as triggers and add, edit, or remove Health
+(current, max, and invulnerability duration) and Damage (amount and
+knockback). Apply validates the edits through the scene loader and commits
+them as one undoable command. Removing an existing Collider in the Inspector
+also clears its trigger flag; scene serialization is unchanged.
 
 The Asset Browser lists imported PNGs and audio files with their registry IDs.
 Import Assets scans the asset root and writes sidecars using `nova_assets`;
@@ -106,6 +111,11 @@ use their scene directory, or its parent for the checkout's `assets/scenes/`
 layout. A new unsaved scene uses `assets/` in the working directory if it
 exists.
 Relative asset paths follow the scene after Save As; assets are not copied.
+Play pipes the child process's stdout and stderr. A background reader per
+stream sends lines to the bounded Console buffer under `nova_runtime`;
+stdout is shown at Info and stderr at Warning. Readers drain to EOF on exit
+without making the editor wait on them. This includes logs from Rhai scripts
+and from visual graphs compiled to Rhai and attached as Script components.
 
 ## Script host contract
 
@@ -415,6 +425,11 @@ APK via Gradle and `cargo-ndk` (ARM64 device or x86_64 emulator).
 assets and scripts before writing a relocatable web build. Like Android,
 web export checks packaged paths for exact case and referenced scripts for UTF-8.
 It does not need a Wasm toolchain at export time.
+
+With a saved project scene open, choose **File → Export WebAssembly Bundle**
+and specify a new output directory. The editor invokes the adjacent
+`nova_export` binary on the same background worker path as Desktop and
+Android exports, with results and errors shown in the Console.
 
 The generated bundle contains `index.html`, a JS bootstrap, `build.sh`,
 `export.ron`, a README, and the project content. The standalone Cargo workspace

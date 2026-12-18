@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::fmt::{Debug, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
 use bevy::log::BoxedLayer;
 use bevy::prelude::{App, Resource};
@@ -51,6 +53,56 @@ impl LogBuffer {
             .filter(|record| record.level <= level)
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn forward_runtime(
+        &self,
+        stream: impl Read + Send + 'static,
+        stderr: bool,
+        ctx: &egui::Context,
+    ) -> io::Result<JoinHandle<()>> {
+        let (name, level) = if stderr {
+            ("stderr", Level::WARN)
+        } else {
+            ("stdout", Level::INFO)
+        };
+        let buffer = self.clone();
+        let ctx = ctx.clone();
+        thread::Builder::new()
+            .name(format!("nova-runtime-{name}"))
+            .spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    let (level, message, failed) = match reader.read_until(b'\n', &mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if line.last() == Some(&b'\n') {
+                                line.pop();
+                                if line.last() == Some(&b'\r') {
+                                    line.pop();
+                                }
+                            }
+                            (level, String::from_utf8_lossy(&line).into_owned(), false)
+                        }
+                        Err(error) => (
+                            Level::WARN,
+                            format!("Could not read nova_runtime {name}: {error}"),
+                            true,
+                        ),
+                    };
+                    buffer.push(LogRecord {
+                        level,
+                        target: "nova_runtime".into(),
+                        message,
+                    });
+                    ctx.request_repaint();
+                    if failed {
+                        break;
+                    }
+                }
+            })
     }
 }
 
@@ -193,6 +245,64 @@ mod tests {
 
         buffer.clear();
         assert!(buffer.matching(Level::TRACE).is_empty());
+    }
+
+    #[test]
+    fn runtime_readers_forward_both_streams_with_their_levels() {
+        let buffer = LogBuffer::new(8);
+        let ctx = egui::Context::default();
+        let stdout = buffer
+            .forward_runtime(&b"script says hello\r\nlast line"[..], false, &ctx)
+            .unwrap();
+        let stderr = buffer
+            .forward_runtime(&b"warning\r\n\nnon-UTF8: \xff\n"[..], true, &ctx)
+            .unwrap();
+        stdout.join().unwrap();
+        stderr.join().unwrap();
+
+        let records = buffer.matching(Level::INFO);
+        assert!(records.iter().all(|record| record.target == "nova_runtime"));
+        for (level, expected) in [
+            (Level::INFO, &["script says hello", "last line"][..]),
+            (Level::WARN, &["warning", "", "non-UTF8: �"][..]),
+        ] {
+            let actual: Vec<_> = records
+                .iter()
+                .filter(|record| record.level == level)
+                .map(|record| record.message.as_str())
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn runtime_reader_handles_empty_stream_and_reports_read_failure() {
+        struct BrokenPipe;
+
+        impl Read for BrokenPipe {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let buffer = LogBuffer::new(8);
+        let ctx = egui::Context::default();
+        buffer
+            .forward_runtime(io::empty(), false, &ctx)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(buffer.matching(Level::TRACE).is_empty());
+        buffer
+            .forward_runtime(BrokenPipe, false, &ctx)
+            .unwrap()
+            .join()
+            .unwrap();
+        let records = buffer.matching(Level::WARN);
+        assert_eq!(records.len(), 1);
+        assert!(records[0]
+            .message
+            .starts_with("Could not read nova_runtime stdout:"));
     }
 
     #[test]

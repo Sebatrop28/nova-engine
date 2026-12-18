@@ -4,8 +4,8 @@ use bevy::asset::AssetPath;
 use egui::{DragValue, Ui};
 use nova_assets::AssetId;
 use nova_core::{
-    AudioSource, Camera2D, Collider, RigidBody, SceneEntity, Script, Sprite, SpriteAnimation,
-    SpriteClip, SpriteFrames,
+    AudioSource, Camera2D, Collider, Damage, Health, RigidBody, SceneEntity, Script, Sprite,
+    SpriteAnimation, SpriteClip, SpriteFrames,
 };
 
 use crate::document::Document;
@@ -75,6 +75,9 @@ impl Draft {
 
     fn edited_entity(&self) -> Result<SceneEntity, String> {
         let mut entity = self.entity.clone();
+        if self.original.collider.is_some() && entity.collider.is_none() {
+            entity.is_trigger = false;
+        }
         if let Some(sprite) = &mut entity.sprite {
             let (original_id, original_path) = Self::sprite_reference_text(&self.original);
             let original_sprite = self.original.sprite.as_ref();
@@ -257,6 +260,31 @@ impl Inspector {
                 }
                 Collider::Circle { radius } => positive(ui, "Radius", radius, 1.0),
             }
+            ui.checkbox(&mut entity.is_trigger, "Is Trigger");
+        }
+        optional(ui, "Health", &mut entity.health, || Health {
+            current: 100.0,
+            max: 100.0,
+            invulnerable_secs: 0.0,
+        });
+        if let Some(health) = &mut entity.health {
+            positive(ui, "Max", &mut health.max, 1.0);
+            nonnegative(ui, "Current", &mut health.current, health.max, 1.0);
+            nonnegative(
+                ui,
+                "Invulnerability (s)",
+                &mut health.invulnerable_secs,
+                f32::MAX,
+                0.01,
+            );
+        }
+        optional(ui, "Damage", &mut entity.damage, || Damage {
+            amount: 1.0,
+            knockback: 0.0,
+        });
+        if let Some(damage) = &mut entity.damage {
+            nonnegative(ui, "Amount", &mut damage.amount, f32::MAX, 1.0);
+            nonnegative(ui, "Knockback", &mut damage.knockback, f32::MAX, 1.0);
         }
 
         optional(ui, "AudioSource", &mut draft.audio, || AudioDraft {
@@ -471,6 +499,18 @@ fn opacity(ui: &mut Ui, value: &mut f32) -> egui::Response {
     response
 }
 
+fn nonnegative(ui: &mut Ui, label: &str, value: &mut f32, max: f32, speed: f32) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(
+            DragValue::new(value)
+                .speed(speed)
+                .range(0.0..=max)
+                .clamp_existing_to_range(false),
+        );
+    });
+}
+
 fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: impl FnOnce() -> T) {
     let mut enabled = component.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
@@ -481,6 +521,39 @@ fn optional<T>(ui: &mut Ui, label: &str, component: &mut Option<T>, default: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_trigger_collider_clears_the_flag_without_changing_other_fields() {
+        let mut scene = nova_core::Scene::new("Test");
+        let id = scene.spawn("Trigger", None).unwrap();
+        *scene.collider_mut(id).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        *scene.is_trigger_mut(id).unwrap() = true;
+        let mut doc = Document::new(scene, None);
+        doc.selection = Some(id);
+        let original = doc.selected().unwrap().clone();
+        let mut draft = Draft::new(&original);
+        draft.entity.collider = None;
+        doc.edit(draft.edited_entity().unwrap()).unwrap();
+
+        let mut removed = original.clone();
+        removed.is_trigger = false;
+        removed.collider = None;
+        assert_eq!(doc.selected(), Some(&removed));
+        doc.navigate(false);
+        assert_eq!(doc.selected(), Some(&original));
+        doc.navigate(true);
+        assert_eq!(doc.selected(), Some(&removed));
+    }
+
+    #[test]
+    fn editing_a_scene_without_a_collider_preserves_its_existing_trigger_flag() {
+        let mut scene = nova_core::Scene::new("Test");
+        let id = scene.spawn("Legacy", None).unwrap();
+        *scene.is_trigger_mut(id).unwrap() = true;
+        let mut draft = Draft::new(scene.entity(id).unwrap());
+        draft.entity.name = "Renamed".into();
+        assert!(draft.edited_entity().unwrap().is_trigger);
+    }
 
     #[test]
     fn pending_edits_only_block_asset_assignment_for_the_current_entity() {

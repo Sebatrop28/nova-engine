@@ -7,8 +7,9 @@
 - The Linux editor provides a native window with dockable, resizable Hierarchy,
   Inspector, Scene Viewport, Asset Browser, Console, and Visual Script tabs. Layout is
   restored on startup and can be reset from View → Reset Layout.
-- The Console shows Bevy application and engine logs, with a level filter and
-  a Clear button. The command history supports Ctrl+Z and Ctrl+Y or
+- The Console shows Bevy application and engine logs, plus live output from
+  the child runtime during Play, with a level filter and a Clear button.
+  The command history supports Ctrl+Z and Ctrl+Y or
   Ctrl+Shift+Z; Undo and Redo are disabled until an editor action adds a
   command.
 
@@ -26,6 +27,7 @@
 - The [Combat Lab](assets/scenes/combat.ron) demonstrates trigger overlaps,
   solid contacts, and health reduction. Optional health and contact damage
   use fixed-tick invulnerability and knockback without editor dependencies.
+  Trigger flags, Health, and Damage are authorable in the Inspector with undo/redo.
 - The [audio sample](assets/scenes/audio.ron) demonstrates windowed chime
   playback by imported asset ID. Audio sources support volume, looping, and
   autoplay; headless runs validate asset IDs without opening an audio device.
@@ -37,9 +39,9 @@
 - The Asset Browser imports and refreshes project PNGs and audio, displays
   stable IDs, and can assign imported assets to the selected Sprite or
   AudioSource with undo. The Inspector can add, edit, or remove AudioSource.
-- File → Export Desktop Bundle and File → Export Android Project run the
-  exporter in the background for a saved scene in a `project.ron` layout
-  and report to the Console.
+- File → Export Desktop Bundle, Export Android Project, and Export WebAssembly
+  Bundle run the exporter in the background for a saved scene in a
+  `project.ron` layout and report to the Console.
   A dedicated project-opening UI remains open.
 
 ## Scripting foundation (P3)
