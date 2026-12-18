@@ -1,3 +1,4 @@
+use crate::{Damage, Health};
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -211,6 +212,12 @@ pub struct SceneEntity {
     pub rigid_body: Option<RigidBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collider: Option<Collider>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_trigger: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<Damage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,6 +305,18 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.collider)
     }
 
+    pub fn is_trigger_mut(&mut self, id: EntityId) -> Option<&mut bool> {
+        Some(&mut self.entity_mut(id)?.is_trigger)
+    }
+
+    pub fn health_mut(&mut self, id: EntityId) -> Option<&mut Option<Health>> {
+        Some(&mut self.entity_mut(id)?.health)
+    }
+
+    pub fn damage_mut(&mut self, id: EntityId) -> Option<&mut Option<Damage>> {
+        Some(&mut self.entity_mut(id)?.damage)
+    }
+
     pub fn script_mut(&mut self, id: EntityId) -> Option<&mut Option<Script>> {
         Some(&mut self.entity_mut(id)?.script)
     }
@@ -329,6 +348,9 @@ impl Scene {
             camera: None,
             rigid_body: None,
             collider: None,
+            is_trigger: false,
+            health: None,
+            damage: None,
             script: None,
             sprite_animation: None,
             audio_source: None,
@@ -451,6 +473,21 @@ impl TryFrom<SceneFile> for Scene {
                     return Err(SceneError::InvalidColliderSize(entity.id));
                 }
             }
+            let nonnegative = |value: f32| value.is_finite() && value >= 0.0;
+            if let Some(health) = entity.health {
+                if !health.max.is_finite()
+                    || health.max <= 0.0
+                    || !(0.0..=health.max).contains(&health.current)
+                    || !nonnegative(health.invulnerable_secs)
+                {
+                    return Err(SceneError::InvalidHealth(entity.id));
+                }
+            }
+            if let Some(damage) = entity.damage {
+                if !nonnegative(damage.amount) || !nonnegative(damage.knockback) {
+                    return Err(SceneError::InvalidDamage(entity.id));
+                }
+            }
             if let Some(script) = &entity.script {
                 if !Script::is_valid_path(&script.path) {
                     return Err(SceneError::InvalidScriptPath(
@@ -506,6 +543,8 @@ pub enum SceneError {
     InvalidCameraZoom(EntityId, f32),
     InvalidBodyVelocity(EntityId),
     InvalidColliderSize(EntityId),
+    InvalidHealth(EntityId),
+    InvalidDamage(EntityId),
     InvalidScriptPath(EntityId, String),
     InvalidSpriteAnimation(EntityId, &'static str),
     InvalidAudioVolume(EntityId, f32),
@@ -537,6 +576,14 @@ impl fmt::Display for SceneError {
             Self::InvalidColliderSize(id) => {
                 write!(f, "invalid collider size for entity {id}: expected positive, finite dimensions")
             }
+            Self::InvalidHealth(id) => write!(
+                f,
+                "invalid health for entity {id}: expected a positive finite max, current in 0..=max, and finite nonnegative invulnerable_secs"
+            ),
+            Self::InvalidDamage(id) => write!(
+                f,
+                "invalid damage for entity {id}: expected finite nonnegative amount and knockback"
+            ),
             Self::InvalidScriptPath(id, path) => write!(
                 f,
                 "invalid script path {path:?} for entity {id}: expected a relative .rhai path inside the scene directory"
@@ -859,6 +906,44 @@ mod tests {
             .entities()
             .iter()
             .all(|entity| entity.rigid_body.is_none() && entity.collider.is_none()));
+    }
+
+    #[test]
+    fn combat_fields_round_trip_and_are_optional_in_v1_and_v2() {
+        let mut scene = Scene::new("Combat");
+        let id = scene.spawn("Hazard", None).unwrap();
+        *scene.collider_mut(id).unwrap() = Some(Collider::Circle { radius: 4.0 });
+        let old_scene = scene.to_ron().unwrap();
+        for version in [1, 2] {
+            let decoded =
+                Scene::from_ron(&old_scene.replace("version: 2", &format!("version: {version}")))
+                    .unwrap();
+            assert_eq!(decoded, scene);
+        }
+
+        *scene.is_trigger_mut(id).unwrap() = true;
+        *scene.health_mut(id).unwrap() = Some(Health {
+            current: 8.0,
+            max: 10.0,
+            invulnerable_secs: 0.5,
+        });
+        *scene.damage_mut(id).unwrap() = Some(Damage {
+            amount: 3.0,
+            knockback: 5.0,
+        });
+        assert_eq!(Scene::from_ron(&scene.to_ron().unwrap()).unwrap(), scene);
+
+        scene.health_mut(id).unwrap().as_mut().unwrap().current = 11.0;
+        assert!(matches!(
+            Scene::from_ron(&scene.to_ron().unwrap()),
+            Err(SceneError::InvalidHealth(entity)) if entity == id
+        ));
+        *scene.health_mut(id).unwrap() = None;
+        scene.damage_mut(id).unwrap().as_mut().unwrap().knockback = -1.0;
+        assert!(matches!(
+            Scene::from_ron(&scene.to_ron().unwrap()),
+            Err(SceneError::InvalidDamage(entity)) if entity == id
+        ));
     }
 
     #[test]

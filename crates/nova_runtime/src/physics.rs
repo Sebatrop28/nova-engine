@@ -1,5 +1,6 @@
 use bevy::math::Vec2;
 use nova_core::Collider;
+use std::collections::BTreeMap;
 
 pub const TICKS_PER_SECOND: f64 = 120.0;
 const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
@@ -12,9 +13,18 @@ pub struct Body {
     pub velocity: Vec2,
     pub dynamic: bool,
     pub collider: Option<Collider>,
+    pub is_trigger: bool,
 }
 
-pub fn step(bodies: &mut [Body]) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    pub pair: (usize, usize),
+    pub normal: Vec2,
+    pub is_trigger: bool,
+}
+
+pub fn step(bodies: &mut [Body]) -> Vec<Contact> {
+    let mut contacts = BTreeMap::new();
     for body in bodies.iter_mut().filter(|body| body.dynamic) {
         body.velocity.y += GRAVITY * DT;
         body.position += body.velocity * DT;
@@ -23,24 +33,28 @@ pub fn step(bodies: &mut [Body]) {
         for i in 1..bodies.len() {
             let (earlier, rest) = bodies.split_at_mut(i);
             let b = &mut rest[0];
-            for a in earlier.iter_mut() {
-                resolve(a, b);
+            for (j, a) in earlier.iter_mut().enumerate() {
+                if let Some((normal, is_trigger)) = resolve(a, b) {
+                    let pair = (j, i);
+                    contacts.entry(pair).or_insert(Contact {
+                        pair,
+                        normal,
+                        is_trigger,
+                    });
+                }
             }
         }
     }
+    contacts.into_values().collect()
 }
 
-fn resolve(a: &mut Body, b: &mut Body) {
-    if !a.dynamic && !b.dynamic {
-        return;
-    }
-    let (Some(shape_a), Some(shape_b)) = (a.collider, b.collider) else {
-        return;
-    };
+fn resolve(a: &mut Body, b: &mut Body) -> Option<(Vec2, bool)> {
     let delta = b.position - a.position;
-    let Some((normal, depth)) = contact(shape_a, shape_b, delta) else {
-        return;
-    };
+    let (normal, depth) = contact(a.collider?, b.collider?, delta)?;
+    let is_trigger = a.is_trigger || b.is_trigger;
+    if is_trigger || (!a.dynamic && !b.dynamic) {
+        return Some((normal, is_trigger));
+    }
     let share = if a.dynamic && b.dynamic { 0.5 } else { 1.0 };
     let correction = normal * (depth * share);
     let closing_speed = (a.velocity - b.velocity).dot(normal).max(0.0);
@@ -53,6 +67,7 @@ fn resolve(a: &mut Body, b: &mut Body) {
         b.position += correction;
         b.velocity += impulse;
     }
+    Some((normal, is_trigger))
 }
 
 fn contact(a: Collider, b: Collider, delta: Vec2) -> Option<(Vec2, f32)> {
@@ -139,11 +154,39 @@ mod tests {
             velocity: Vec2::new(-side * 120.0, 0.0),
             dynamic: true,
             collider: Some(Collider::Box { size: [4.0; 2] }),
+            is_trigger: false,
         });
         step(&mut bodies);
         assert_eq!(bodies[0].position.x, -2.0);
         assert_eq!(bodies[1].position.x, 2.0);
         assert!(bodies[0].velocity.abs_diff_eq(Vec2::new(0.0, -6.0), 1e-6));
         assert_eq!(bodies[1].velocity, bodies[0].velocity);
+    }
+
+    #[test]
+    fn reports_overlaps_once_in_pair_order_without_resolving_triggers() {
+        let body = |x, dynamic, is_trigger| Body {
+            position: Vec2::new(x, 0.0),
+            velocity: Vec2::ZERO,
+            dynamic,
+            collider: Some(Collider::Box { size: [4.0; 2] }),
+            is_trigger,
+        };
+        let mut bodies = [
+            body(0.0, true, true),
+            body(1.0, false, false),
+            body(2.0, false, false),
+        ];
+        let mut free_body = [bodies[0].clone()];
+        step(&mut free_body);
+        let events = step(&mut bodies);
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.pair, e.is_trigger))
+                .collect::<Vec<_>>(),
+            [((0, 1), true), ((0, 2), true), ((1, 2), false)]
+        );
+        assert_eq!(bodies[0], free_body[0]);
     }
 }

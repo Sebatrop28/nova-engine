@@ -1,8 +1,9 @@
 use crate::input::ActionFrame;
+use crate::Vitality;
 use bevy::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use nova_core::Script;
-use nova_core::{EntityId, Scene, Transform2D};
+use nova_core::{EntityId, HealthState, Scene, Transform2D};
 use nova_scripting::{LogLevel, ScriptInstance};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 #[cfg(not(target_arch = "wasm32"))]
@@ -13,6 +14,17 @@ pub enum ScriptPhase {
     Load,
     Start,
     Update,
+    Collision,
+    Trigger,
+}
+
+enum Hook<'a> {
+    Start,
+    Update(f64, &'a Arc<ActionFrame>),
+    Contact {
+        other_name: &'a str,
+        is_trigger: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +50,7 @@ struct ScriptBinding {
 pub struct GameScripts {
     script_root: PathBuf,
     bindings: Vec<ScriptBinding>,
+    by_entity: HashMap<Entity, usize>,
     errors: Vec<ScriptRuntimeError>,
 }
 
@@ -46,6 +59,7 @@ impl GameScripts {
         Self {
             script_root,
             bindings: Vec::new(),
+            by_entity: HashMap::new(),
             errors: Vec::new(),
         }
     }
@@ -60,8 +74,11 @@ impl GameScripts {
             let Some(script) = &entity.script else {
                 continue;
             };
-            match load_script(&self.script_root, &script.path, entity.transform) {
+            let health = entity.health.map(crate::initial_health);
+            match load_script(&self.script_root, &script.path, entity.transform, health) {
                 Ok(instance) => {
+                    self.by_entity
+                        .insert(entities[&entity.id()], self.bindings.len());
                     self.bindings.push(ScriptBinding {
                         scene_entity_id: entity.id(),
                         entity_name: entity.name.clone(),
@@ -86,32 +103,13 @@ impl GameScripts {
         }
     }
 
-    pub fn run_start(&mut self, transforms: &mut Query<&mut Transform>) {
-        let mut new_errors = Vec::new();
+    pub fn run_start(
+        &mut self,
+        transforms: &mut Query<&mut Transform>,
+        health: &mut Query<&mut Vitality>,
+    ) {
         for binding in &mut self.bindings {
-            if binding.failed {
-                continue;
-            }
-            let result = binding.instance.on_start();
-            flush_logs(binding);
-            let next_transform = binding.instance.transform();
-            if let Ok(mut transform) = transforms.get_mut(binding.entity) {
-                if let Err(message) = apply_script_transform(&mut transform, next_transform) {
-                    binding.failed = true;
-                    new_errors.push(make_error(binding, ScriptPhase::Start, message));
-                } else {
-                    binding.unwrapped_rotation = next_transform.rotation;
-                    binding.last_rotation = transform.rotation;
-                }
-            }
-            if let Err(err) = result {
-                binding.failed = true;
-                new_errors.push(make_error(binding, ScriptPhase::Start, err.to_string()));
-            }
-        }
-        for err in new_errors {
-            log_error(&err);
-            self.errors.push(err);
+            run_hook(binding, Hook::Start, transforms, health, &mut self.errors);
         }
     }
 
@@ -120,42 +118,38 @@ impl GameScripts {
         dt: f64,
         input: &Arc<ActionFrame>,
         transforms: &mut Query<&mut Transform>,
+        health: &mut Query<&mut Vitality>,
     ) {
-        let mut new_errors = Vec::new();
         for binding in &mut self.bindings {
-            if binding.failed {
-                continue;
-            }
-            if let Ok(transform) = transforms.get(binding.entity) {
-                let rotation = if transform.rotation == binding.last_rotation {
-                    binding.unwrapped_rotation
-                } else {
-                    transform.rotation.to_euler(EulerRot::ZYX).0 as f64
-                };
-                binding
-                    .instance
-                    .set_transform(from_bevy_transform(transform, rotation));
-            }
-            let result = binding.instance.on_update_with_input(dt, input.clone());
-            flush_logs(binding);
-            let next_transform = binding.instance.transform();
-            if let Ok(mut transform) = transforms.get_mut(binding.entity) {
-                if let Err(message) = apply_script_transform(&mut transform, next_transform) {
-                    binding.failed = true;
-                    new_errors.push(make_error(binding, ScriptPhase::Update, message));
-                } else {
-                    binding.unwrapped_rotation = next_transform.rotation;
-                    binding.last_rotation = transform.rotation;
-                }
-            }
-            if let Err(err) = result {
-                binding.failed = true;
-                new_errors.push(make_error(binding, ScriptPhase::Update, err.to_string()));
-            }
+            run_hook(
+                binding,
+                Hook::Update(dt, input),
+                transforms,
+                health,
+                &mut self.errors,
+            );
         }
-        for err in new_errors {
-            log_error(&err);
-            self.errors.push(err);
+    }
+
+    pub fn run_contact(
+        &mut self,
+        entity: Entity,
+        other_name: &str,
+        is_trigger: bool,
+        transforms: &mut Query<&mut Transform>,
+        health: &mut Query<&mut Vitality>,
+    ) {
+        if let Some(&index) = self.by_entity.get(&entity) {
+            run_hook(
+                &mut self.bindings[index],
+                Hook::Contact {
+                    other_name,
+                    is_trigger,
+                },
+                transforms,
+                health,
+                &mut self.errors,
+            );
         }
     }
 
@@ -176,6 +170,81 @@ impl GameScripts {
         };
         log_error(&err);
         self.errors.push(err);
+    }
+}
+
+fn run_hook(
+    binding: &mut ScriptBinding,
+    hook: Hook<'_>,
+    transforms: &mut Query<&mut Transform>,
+    health: &mut Query<&mut Vitality>,
+    errors: &mut Vec<ScriptRuntimeError>,
+) {
+    if binding.failed {
+        return;
+    }
+    if !matches!(hook, Hook::Start) {
+        binding
+            .instance
+            .set_health(health.get(binding.entity).ok().map(|health| health.0));
+        if let Ok(transform) = transforms.get(binding.entity) {
+            let rotation = if transform.rotation == binding.last_rotation {
+                binding.unwrapped_rotation
+            } else {
+                transform.rotation.to_euler(EulerRot::ZYX).0 as f64
+            };
+            binding
+                .instance
+                .set_transform(from_bevy_transform(transform, rotation));
+        }
+    }
+    let (phase, result) = match hook {
+        Hook::Start => (ScriptPhase::Start, binding.instance.on_start()),
+        Hook::Update(dt, input) => (
+            ScriptPhase::Update,
+            binding.instance.on_update_with_input(dt, input.clone()),
+        ),
+        Hook::Contact {
+            other_name,
+            is_trigger: true,
+        } => (
+            ScriptPhase::Trigger,
+            binding.instance.on_trigger(other_name),
+        ),
+        Hook::Contact {
+            other_name,
+            is_trigger: false,
+        } => (
+            ScriptPhase::Collision,
+            binding.instance.on_collision(other_name),
+        ),
+    };
+    flush_logs(binding);
+    if let (Some(next_health), Ok(mut target)) =
+        (binding.instance.health(), health.get_mut(binding.entity))
+    {
+        target.0 = next_health;
+    }
+    let next_transform = binding.instance.transform();
+    let transform_result = if let Ok(mut transform) = transforms.get_mut(binding.entity) {
+        apply_script_transform(&mut transform, next_transform).map(|()| {
+            binding.unwrapped_rotation = next_transform.rotation;
+            binding.last_rotation = transform.rotation;
+        })
+    } else {
+        Ok(())
+    };
+    for message in [
+        transform_result.err(),
+        result.err().map(|err| err.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        binding.failed = true;
+        let err = make_error(binding, phase, message);
+        log_error(&err);
+        errors.push(err);
     }
 }
 
@@ -220,9 +289,10 @@ fn load_script(
     root: &Path,
     relative: &str,
     transform: Transform2D,
+    health: Option<HealthState>,
 ) -> Result<ScriptInstance, String> {
     let path = resolve_script_path(root, relative)?;
-    ScriptInstance::from_file(path, to_script_transform(transform))
+    ScriptInstance::from_file_with_health(path, to_script_transform(transform), health)
         .map_err(|error| error.to_string())
 }
 
@@ -231,14 +301,16 @@ fn load_script(
     root: &std::path::Path,
     relative: &str,
     transform: Transform2D,
+    health: Option<HealthState>,
 ) -> Result<ScriptInstance, String> {
     let path = root.join(relative);
     let source = crate::web::script_source(&path)
         .ok_or_else(|| format!("could not find bundled script {}", path.display()))?;
-    ScriptInstance::from_source(
+    ScriptInstance::from_source_with_health(
         path.to_string_lossy(),
         source,
         to_script_transform(transform),
+        health,
     )
     .map_err(|error| error.to_string())
 }

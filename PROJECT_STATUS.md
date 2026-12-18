@@ -23,6 +23,9 @@
   rate; the Physics Lab scene demonstrates them. The animated scene
   demonstrates fixed-step sprite-sheet clips with looping and one-shot
   playback. The runtime does not yet load projects.
+- The [Combat Lab](assets/scenes/combat.ron) demonstrates trigger overlaps,
+  solid contacts, and health reduction. Optional health and contact damage
+  use fixed-tick invulnerability and knockback without editor dependencies.
 - The [audio sample](assets/scenes/audio.ron) demonstrates windowed chime
   playback by imported asset ID. Audio sources support volume, looping, and
   autoplay; headless runs validate asset IDs without opening an audio device.
@@ -42,9 +45,10 @@
 ## Scripting foundation (P3)
 
 - The standalone Rhai library loads and runs bounded script instances with
-  start and update hooks, local transform bindings, buffered logs, and typed
-  errors. The runtime attaches scripts from scene entities and executes
-  them during fixed-step updates. The Inspector can add, edit, and remove
+  start, update, collision, and trigger hooks, local transform and self-health
+  bindings, buffered logs, and typed errors. The runtime attaches scripts from
+  scene entities, dispatches contact hooks at 120 Hz on entry, and runs
+  `on_update` once per frame. The Inspector can add, edit, and remove
   Script paths and SpriteAnimation clips, FPS, and looping with undo/redo.
 
 ## Export (P5)

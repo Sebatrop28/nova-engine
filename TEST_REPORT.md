@@ -1,6 +1,6 @@
 # NOVA test report
 
-Local workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
+Baseline workspace verification on 2026-12-18: Ubuntu 22.04.5 LTS, x86-64,
 Rust 1.100.0. Hosted CI runs on Linux and Windows; consult the pull request
 checks for the result on each platform.
 
@@ -17,6 +17,32 @@ checks for the result on each platform.
 | `nova_runtime --headless missing-scene.ron` | Exit 1 with the scene path and an I/O error. |
 | `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
 | `cargo tree -p nova_export --locked --edges normal` | No editor, runtime, Bevy, or egui dependencies. |
+
+## Combat coverage
+
+Local combat verification on Ubuntu 22.04.5 LTS (Rust 1.100.0):
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 164 passed, 0 failed, including 45 editor tests. |
+| `cargo check -p nova_runtime --locked --target wasm32-unknown-unknown` | Exit 0. |
+| `cargo tree -p nova_runtime --locked` | No editor, `bevy_egui`, or `egui` dependencies. |
+
+The scene tests cover optional fields in v1 and v2, RON round trips, and
+invalid health and damage values. Solver tests check stable contact pair order,
+deduplication across solver passes, and no trigger impulse. Runtime tests
+check cooldown timing and knockback across frame cadences, and the Rhai
+test checks contact-hook operation limits and script damage. The Android
+and Wasm export tests assert the new core source is present in both snapshots.
+
+The headless integration test launches the checked-in Combat Lab with
+`--headless --ticks 4 assets/scenes/combat.ron` without a display. It checks
+that health starts at 10, that the hazard trigger and floor collision each
+log once in order with health at 7, and that the additional scripted hit is
+blocked by invulnerability.
 
 ## Audio source coverage
 
