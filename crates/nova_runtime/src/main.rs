@@ -48,6 +48,7 @@ const IMPORTED_SOURCE: &str = "imported";
 #[derive(Default)]
 struct Args {
     project: Option<PathBuf>,
+    project_manifest: Option<PathBuf>,
     #[cfg(target_os = "android")]
     save_root: Option<PathBuf>,
     scene: Option<PathBuf>,
@@ -84,6 +85,12 @@ impl Args {
                         .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
                         .ok_or("--project requires a directory")?,
                 ));
+            } else if arg == "--project-manifest" && options.project_manifest.is_none() {
+                options.project_manifest = Some(PathBuf::from(
+                    args.next()
+                        .filter(|path| !path.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--project-manifest requires a path")?,
+                ));
             } else if arg == "--input-map" && options.input_map.is_none() {
                 options.input_map = Some(PathBuf::from(
                     args.next()
@@ -100,9 +107,12 @@ impl Args {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--project DIR] [--assets DIR] [--input-map FILE] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--project DIR [--project-manifest FILE]] [--assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
+        }
+        if options.project_manifest.is_some() && options.project.is_none() {
+            return Err("--project-manifest requires --project".into());
         }
         if options.ticks.is_some() && !options.headless {
             return Err("--ticks requires --headless".into());
@@ -120,7 +130,10 @@ impl Args {
                 std::env::current_dir().map_err(|error| format!("working directory: {error}"))?
             }
         };
-        let path = root.join("project.ron");
+        let path = self
+            .project_manifest
+            .clone()
+            .unwrap_or_else(|| root.join("project.ron"));
         let source = match fs::read_to_string(&path) {
             Ok(source) => source,
             Err(error) if self.project.is_none() && error.kind() == ErrorKind::NotFound => {
@@ -996,6 +1009,29 @@ fn local_transform(transform: Transform2D) -> Transform {
 mod tests {
     use super::*;
     use nova_assets::is_legacy_texture_path;
+
+    #[test]
+    fn project_manifest_override_keeps_original_project_root() {
+        let dir = std::env::temp_dir().join(AssetId::generate().as_str());
+        fs::create_dir(&dir).unwrap();
+        let manifest = dir.join("preview.ron");
+        fs::write(
+            &manifest,
+            "(version:1,name:\"Preview\",entry_scene:\"scene.ron\")",
+        )
+        .unwrap();
+        let args = Args::parse([
+            OsString::from("--project"),
+            dir.as_os_str().to_owned(),
+            OsString::from("--project-manifest"),
+            manifest.into_os_string(),
+        ])
+        .unwrap();
+        let (root, project) = args.load_project().unwrap().unwrap();
+        assert_eq!(root, dir);
+        assert_eq!(project.name, "Preview");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn headless_runtime_updates_without_a_window_plugin() {

@@ -1055,6 +1055,9 @@ impl Editor {
             self.report(error);
             return false;
         }
+        if !self.save_project_mechanics(document) {
+            return false;
+        }
         let embedded_map = self.tilemap.embedded_map().cloned();
         let old_map = embedded_map.map(|map| document.replace_tilemap(Some(map)));
         match document.save(path) {
@@ -1083,14 +1086,7 @@ impl Editor {
         logs: &LogBuffer,
         ctx: &egui::Context,
     ) -> Result<Playback, UiMessage> {
-        if let Some(map) = self.tilemap.play_map() {
-            let mut scene = document.scene().clone();
-            scene.tilemap = Some(map.clone());
-            let preview = Document::new(scene, document.path.clone());
-            Playback::launch(&preview, logs, ctx)
-        } else {
-            Playback::launch(document, logs, ctx)
-        }
+        Playback::launch(document, self.tilemap.play_map(), logs, ctx)
     }
 
     fn has_unsaved_changes(&self, document: &Document) -> bool {
@@ -1101,7 +1097,25 @@ impl Editor {
             || self.database.dirty()
     }
 
-    fn save_project_data(&mut self, document: &Document) -> bool {
+    fn save_project_mechanics(&mut self, document: &mut Document) -> bool {
+        match document.save_project_mechanics() {
+            Ok(path) => {
+                if let Some(path) = path {
+                    self.logs.info(message!(SavedFile, path.display()));
+                }
+                true
+            }
+            Err(error) => {
+                self.report(error);
+                false
+            }
+        }
+    }
+
+    fn save_project_data(&mut self, document: &mut Document) -> bool {
+        if !self.save_project_mechanics(document) {
+            return false;
+        }
         let root = document
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
@@ -1158,7 +1172,7 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
-                let scene_dirty = document.dirty()
+                let scene_dirty = document.scene_dirty()
                     || self.studio.has_pending_character_name(document)
                     || self.tilemap.embedded_map().is_some();
                 if scene_dirty && document.path.is_none() {

@@ -4,7 +4,7 @@ The editor localizes its interface and editor-owned feedback in English,
 Spanish, Portuguese, French, and German. Names and text already saved in
 projects, and diagnostics received from the runtime or exporter, are unchanged.
 
-Use **View → Mechanics** to create and validate scene-local Rhai mechanics,
+Use **View → Mechanics** to create and validate scene-local or project-wide Rhai mechanics,
 attach them to selected entities or the world, and override parameters.
 Use **View → 3D Levels** to customize terrain, sky, camera, and props. The
 Viewport shows the 3D layout for enabled scenes and retains its 2D view

@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Author and validate reusable Rhai mechanics for characters, NPCs, and the
-  world. Attach them to entities or scenes and override typed parameters.
+  world. Store definitions in a scene or share them across a project. Attach
+  them to entities or scenes and override typed parameters.
 - Customize 3D terrain, lighting, camera, and props with an interactive
   layout preview, without changing the scene’s 2D entities.
 

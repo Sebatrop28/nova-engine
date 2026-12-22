@@ -163,7 +163,7 @@ impl Inspector {
                 ui,
                 &mut entity.mechanics,
                 &doc.scene().mechanics,
-                &project_defs,
+                project_defs,
                 false,
                 locale,
             );

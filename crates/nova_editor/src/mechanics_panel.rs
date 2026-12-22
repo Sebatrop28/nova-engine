@@ -22,10 +22,47 @@ use crate::{document::Document, path_picker::spawn_open_file};
 
 #[derive(Default)]
 pub(crate) struct MechanicsPanel {
+    storage: Storage,
     draft: Option<MechanicDef>,
     editing: Option<String>,
     validation: Option<(MechanicDef, Option<String>, MechanicValidationReport)>,
     picker: Option<Receiver<Option<PathBuf>>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Storage {
+    #[default]
+    Scene,
+    Project,
+}
+
+impl Storage {
+    fn definitions(self, doc: &Document) -> &[MechanicDef] {
+        match self {
+            Self::Scene => &doc.scene().mechanics,
+            Self::Project => doc.project_mechanics(),
+        }
+    }
+
+    fn edit(
+        self,
+        doc: &mut Document,
+        change: impl FnOnce(&mut Vec<MechanicDef>),
+        attachments: impl FnOnce(&mut Scene),
+    ) -> Result<(), UiMessage> {
+        match self {
+            Self::Scene => doc
+                .edit_world(|scene| {
+                    change(&mut scene.mechanics);
+                    attachments(scene);
+                })
+                .map_err(|error| message!(MechanicEditFailed, error)),
+            Self::Project => doc.edit_project_mechanics(|scene, defs| {
+                change(defs);
+                attachments(scene);
+            }),
+        }
+    }
 }
 
 const SCOPES: [(MechanicScope, TextKey); 3] = [
@@ -56,9 +93,32 @@ impl MechanicsPanel {
         pending_inspector: bool,
     ) -> Result<(), UiMessage> {
         let t = |key| tr(locale, key);
-        let project = doc.project_mechanics();
         ui.heading(t(TextKey::Mechanics));
         ui.weak(t(TextKey::MechanicsHelp));
+        let project_available = doc.can_edit_project_mechanics();
+        if self.storage == Storage::Project && !project_available {
+            self.storage = Storage::Scene;
+            self.draft = None;
+            self.editing = None;
+        }
+        let old_storage = self.storage;
+        ui.add_enabled_ui(self.picker.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t(TextKey::MechanicStorage));
+                ui.selectable_value(&mut self.storage, Storage::Scene, t(TextKey::MechanicScene));
+                ui.add_enabled_ui(project_available, |ui| {
+                    ui.selectable_value(&mut self.storage, Storage::Project, t(TextKey::Project))
+                        .on_disabled_hover_text(t(TextKey::MechanicProjectUnavailable));
+                });
+            });
+        });
+        if old_storage != self.storage {
+            self.draft = None;
+            self.editing = None;
+        }
+        if self.storage == Storage::Project {
+            ui.weak(t(TextKey::MechanicProjectHelp));
+        }
 
         ui.add_enabled_ui(self.picker.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -69,7 +129,7 @@ impl MechanicsPanel {
                             .map_or(t(TextKey::MechanicSelect), |def| def.name.as_str()),
                     )
                     .show_ui(ui, |ui| {
-                        for def in &doc.scene().mechanics {
+                        for def in self.storage.definitions(doc) {
                             if ui
                                 .selectable_label(
                                     self.editing.as_deref() == Some(&def.id),
@@ -85,7 +145,7 @@ impl MechanicsPanel {
                 if ui.button(t(TextKey::MechanicNew)).clicked() {
                     self.editing = None;
                     self.draft = Some(MechanicDef {
-                        id: unique_id("mechanic", &doc.scene().mechanics, &project),
+                        id: unique_id("mechanic", &doc.scene().mechanics, doc.project_mechanics()),
                         name: t(TextKey::MechanicNew).into(),
                         scope: MechanicScope::Character,
                         description: String::new(),
@@ -100,7 +160,11 @@ impl MechanicsPanel {
                             let key = template_key(template.id);
                             if ui.button(t(key)).clicked() {
                                 let mut def = template.to_mechanic_def();
-                                def.id = unique_id(template.id, &doc.scene().mechanics, &project);
+                                def.id = unique_id(
+                                    template.id,
+                                    &doc.scene().mechanics,
+                                    doc.project_mechanics(),
+                                );
                                 def.name = t(key).into();
                                 def.description.clear();
                                 self.editing = None;
@@ -113,12 +177,15 @@ impl MechanicsPanel {
             });
         });
 
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|id| !doc.scene().mechanics.iter().any(|def| &def.id == id))
-        {
+        if self.editing.as_ref().is_some_and(|id| {
+            !self
+                .storage
+                .definitions(doc)
+                .iter()
+                .any(|def| &def.id == id)
+        }) {
             self.editing = None;
+            self.draft = None;
         }
 
         if let Some(def) = &mut self.draft {
@@ -236,14 +303,15 @@ impl MechanicsPanel {
                     .scene()
                     .mechanics
                     .iter()
-                    .chain(&project)
+                    .chain(doc.project_mechanics())
                     .any(|known| known.id == def.id);
             let valid = report.valid && !duplicate && !missing_file;
-            let changed = self
-                .editing
-                .as_ref()
-                .and_then(|id| doc.scene().mechanics.iter().find(|known| &known.id == id))
-                != Some(def);
+            let changed = self.editing.as_ref().and_then(|id| {
+                self.storage
+                    .definitions(doc)
+                    .iter()
+                    .find(|known| &known.id == id)
+            }) != Some(def);
             ui.group(|ui| {
                 ui.strong(t(TextKey::MechanicValidation));
                 if valid {
@@ -290,7 +358,11 @@ impl MechanicsPanel {
                         ready && self.editing.is_some(),
                         Button::new(t(TextKey::Delete)),
                     )
-                    .on_hover_text(t(TextKey::MechanicDeleteHelp))
+                    .on_hover_text(t(if self.storage == Storage::Project {
+                        TextKey::MechanicProjectDeleteHelp
+                    } else {
+                        TextKey::MechanicDeleteHelp
+                    }))
                     .clicked();
                 cancel = ui
                     .add_enabled(self.picker.is_none(), Button::new(t(TextKey::Cancel)))
@@ -298,17 +370,15 @@ impl MechanicsPanel {
             });
             if apply {
                 let id = self.editing.as_deref();
-                doc.edit_world(|scene| store_definition(scene, id, def.clone()))
-                    .map_err(|error| message!(MechanicEditFailed, error))?;
+                store_definition(self.storage, doc, id, def.clone())?;
                 self.editing = Some(def.id.clone());
             } else if delete {
                 if let Some(id) = self.editing.take() {
-                    doc.edit_world(|scene| delete_definition(scene, &id))
-                        .map_err(|error| message!(MechanicEditFailed, error))?;
+                    delete_definition(self.storage, doc, &id)?;
                 }
                 self.draft = None;
             } else if duplicate {
-                def.id = unique_id(&def.id, &doc.scene().mechanics, &project);
+                def.id = unique_id(&def.id, &doc.scene().mechanics, doc.project_mechanics());
                 self.editing = None;
             } else if cancel {
                 self.draft = None;
@@ -327,7 +397,7 @@ impl MechanicsPanel {
                 ui,
                 &mut world,
                 &doc.scene().mechanics,
-                &project,
+                doc.project_mechanics(),
                 true,
                 locale,
             );
@@ -345,7 +415,7 @@ impl MechanicsPanel {
                         ui,
                         &mut entity.mechanics,
                         &doc.scene().mechanics,
-                        &project,
+                        doc.project_mechanics(),
                         false,
                         locale,
                     );
@@ -402,35 +472,62 @@ fn maintain_attachments(
     }
 }
 
-fn delete_definition(scene: &mut Scene, id: &str) {
-    scene.mechanics.retain(|def| def.id != id);
-    maintain_attachments(scene, |list, _| {
-        list.retain(|attachment| attachment.mechanic_id != id)
-    });
+fn delete_definition(storage: Storage, doc: &mut Document, id: &str) -> Result<(), UiMessage> {
+    let maintain =
+        storage == Storage::Scene || !doc.scene().mechanics.iter().any(|def| def.id == id);
+    storage.edit(
+        doc,
+        |defs| defs.retain(|def| def.id != id),
+        |scene| {
+            if maintain {
+                maintain_attachments(scene, |list, _| {
+                    list.retain(|attachment| attachment.mechanic_id != id)
+                });
+            }
+        },
+    )
 }
 
-fn store_definition(scene: &mut Scene, id: Option<&str>, def: MechanicDef) {
-    if let Some(old) = id.and_then(|id| scene.mechanics.iter().position(|def| def.id == id)) {
-        maintain_attachments(scene, |list, world| {
-            list.retain_mut(|attachment| {
-                if attachment.mechanic_id != def.id {
-                    return true;
-                }
-                if def.scope.is_world_scope() != world {
-                    return false;
-                }
-                attachment.params.retain(|name, value| {
-                    def.params
-                        .iter()
-                        .any(|param| param.name == *name && param.default.kind() == value.kind())
+fn store_definition(
+    storage: Storage,
+    doc: &mut Document,
+    id: Option<&str>,
+    def: MechanicDef,
+) -> Result<(), UiMessage> {
+    let index = id.and_then(|id| storage.definitions(doc).iter().position(|def| def.id == id));
+    let maintain = index.is_some()
+        && (storage == Storage::Scene
+            || !doc.scene().mechanics.iter().any(|local| local.id == def.id));
+    storage.edit(
+        doc,
+        |defs| {
+            if let Some(index) = index {
+                defs[index] = def.clone();
+            } else {
+                defs.push(def.clone());
+            }
+        },
+        |scene| {
+            if maintain {
+                maintain_attachments(scene, |list, world| {
+                    list.retain_mut(|attachment| {
+                        if attachment.mechanic_id != def.id {
+                            return true;
+                        }
+                        if def.scope.is_world_scope() != world {
+                            return false;
+                        }
+                        attachment.params.retain(|name, value| {
+                            def.params.iter().any(|param| {
+                                param.name == *name && param.default.kind() == value.kind()
+                            })
+                        });
+                        true
+                    });
                 });
-                true
-            });
-        });
-        scene.mechanics[old] = def;
-    } else {
-        scene.mechanics.push(def);
-    }
+            }
+        },
+    )
 }
 
 fn field(ui: &mut Ui, label: &str, text: &mut String) {
@@ -623,8 +720,7 @@ mod tests {
         scene.mechanics_mut(entity).unwrap().push(attachment);
         let mut doc = Document::new(scene, None);
         def.name = "Dash".into();
-        doc.edit_world(|scene| store_definition(scene, Some("player_dash"), def.clone()))
-            .unwrap();
+        store_definition(Storage::Scene, &mut doc, Some("player_dash"), def.clone()).unwrap();
         assert_eq!(
             doc.scene().entity(entity).unwrap().mechanics[0]
                 .params
@@ -632,13 +728,11 @@ mod tests {
             1
         );
         def.params[0].default = MechanicParamValue::String(String::new());
-        doc.edit_world(|scene| store_definition(scene, Some("player_dash"), def))
-            .unwrap();
+        store_definition(Storage::Scene, &mut doc, Some("player_dash"), def).unwrap();
         assert!(doc.scene().entity(entity).unwrap().mechanics[0]
             .params
             .is_empty());
-        doc.edit_world(|scene| delete_definition(scene, "player_dash"))
-            .unwrap();
+        delete_definition(Storage::Scene, &mut doc, "player_dash").unwrap();
         assert!(doc.scene().entity(entity).unwrap().mechanics.is_empty());
         doc.navigate(false);
         assert_eq!(doc.scene().entity(entity).unwrap().mechanics.len(), 1);
@@ -649,5 +743,75 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn project_definitions_are_shared_persisted_and_undoable() {
+        use crate::project::ProjectManifest;
+
+        let root = tempfile::tempdir().unwrap();
+        let manifest_path = root.path().join("project.ron");
+        ProjectManifest {
+            version: 1,
+            name: "Shared".into(),
+            entry_scene: "first.ron".into(),
+            mechanics: Vec::new(),
+        }
+        .save(&manifest_path)
+        .unwrap();
+        let mut scene = Scene::new("test");
+        let hero = scene.spawn("hero", None).unwrap();
+        let def = find_mechanic_template("player_dash")
+            .unwrap()
+            .to_mechanic_def();
+        let mut standalone = Document::new(scene.clone(), None);
+        assert!(!standalone.can_edit_project_mechanics());
+        assert!(store_definition(Storage::Project, &mut standalone, None, def.clone()).is_err());
+        let mut doc = Document::new(scene, Some(root.path().join("first.ron")));
+        assert!(doc.can_edit_project_mechanics());
+        store_definition(Storage::Project, &mut doc, None, def.clone()).unwrap();
+        assert!(doc.dirty());
+        assert!(!doc.scene_dirty());
+        assert!(ProjectManifest::read(&manifest_path)
+            .unwrap()
+            .mechanics
+            .is_empty());
+        doc.edit_world(|scene| {
+            scene
+                .mechanics_mut(hero)
+                .unwrap()
+                .push(MechanicAttachment::new(&def.id))
+        })
+        .unwrap();
+        let mut copy = def.clone();
+        copy.id = unique_id(&def.id, &doc.scene().mechanics, doc.project_mechanics());
+        store_definition(Storage::Project, &mut doc, None, copy.clone()).unwrap();
+        let mut renamed = def.clone();
+        renamed.name = "Shared dash".into();
+        store_definition(Storage::Project, &mut doc, Some(&def.id), renamed.clone()).unwrap();
+        delete_definition(Storage::Project, &mut doc, &def.id).unwrap();
+        assert_eq!(doc.project_mechanics(), std::slice::from_ref(&copy));
+        assert!(doc.scene().entity(hero).unwrap().mechanics.is_empty());
+        doc.navigate(false);
+        assert_eq!(doc.project_mechanics(), &[renamed.clone(), copy.clone()]);
+        assert_eq!(doc.scene().entity(hero).unwrap().mechanics.len(), 1);
+        let preview = doc.play_manifest().unwrap().unwrap();
+        let project =
+            nova_core::Project::from_ron(&std::fs::read_to_string(preview.path()).unwrap())
+                .unwrap();
+        assert_eq!(project.mechanics, &[renamed.clone(), copy.clone()]);
+        assert!(ProjectManifest::read(&manifest_path)
+            .unwrap()
+            .mechanics
+            .is_empty());
+        doc.save_project_mechanics().unwrap();
+        assert!(!doc.project_mechanics_dirty());
+        let saved = ProjectManifest::read(&manifest_path).unwrap();
+        assert_eq!(saved.entry_scene, "first.ron");
+        let second = Document::new(Scene::new("second"), Some(root.path().join("second.ron")));
+        assert_eq!(second.project_mechanics(), &[renamed, copy]);
+        assert!(second.scene().mechanics.is_empty());
+        doc.navigate(true);
+        assert!(doc.project_mechanics_dirty());
     }
 }
