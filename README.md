@@ -80,6 +80,9 @@ Android, and WebAssembly: see [Star Collector play and export instructions](docs
 
 ## User Guides
 
+Try [Lantern Trail](examples/lantern_trail/) for a two-level RPG with Spanish
+dialogue, tilemaps, a native map transfer, and a headless replay.
+
 - [Getting Started](docs/GETTING_STARTED.md) — prerequisites, building and running `nova_editor` and `nova_runtime`, and an editor panel walkthrough.
 - [Scenes and Assets](docs/SCENES_AND_ASSETS.md) — v2 RON scene format, entity hierarchy, component reference, and the `nova_assets` sidecar workflow.
 - [Scripting and Input](docs/SCRIPTING_AND_INPUT.md) — Rhai sandbox limits, script lifecycle, host API, default bindings, and `--input-map` customization.

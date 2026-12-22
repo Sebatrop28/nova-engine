@@ -10,6 +10,8 @@ The RPG integration connects the editor's map and database panels, localized
 Visual Script nodes, and the runtime's tilemaps and RPG systems. Native games
 support map transfers and filesystem saves; browser exports do not.
 See the [integration checks](TEST_REPORT.md#v030-alpha-rpg-integration).
+The [Lantern Trail example](examples/lantern_trail/) demonstrates the native
+two-map workflow with dialogue, shared RPG switches, and a playable ending.
 
 The standalone Windows and Linux bundles are for an alpha prerelease only;
 a public stable release requires owner approval.

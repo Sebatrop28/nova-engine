@@ -1,0 +1,2 @@
+(schema_version: 1, id: "trail-scout", kind: Texture2d,
+ metadata: Texture2d(width: 16, height: 20, bit_depth: 8, color_type: 6),)
