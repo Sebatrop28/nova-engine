@@ -44,6 +44,34 @@ pub use world::{
     AtmospherePalette, AtmospherePreset, CharacterTemplate, Environment, Stage, StageBackground,
 };
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DisplayOrientation {
+    #[default]
+    Sensor,
+    Landscape,
+    Portrait,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplaySettings {
+    #[serde(default)]
+    pub orientation: DisplayOrientation,
+    pub resolution: (u32, u32),
+}
+
+impl DisplaySettings {
+    pub fn oriented_resolution(self) -> (u32, u32) {
+        let (width, height) = self.resolution;
+        let (width, height) = (width.max(1), height.max(1));
+        match self.orientation {
+            DisplayOrientation::Landscape if width < height => (height, width),
+            DisplayOrientation::Portrait if height < width => (height, width),
+            _ => (width, height),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Project {
     pub name: String,
@@ -65,6 +93,8 @@ pub struct Project {
     pub input_map: Option<InputMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mechanics: Vec<MechanicDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplaySettings>,
 }
 
 impl Project {
@@ -76,6 +106,7 @@ impl Project {
             asset_root: None,
             input_map: None,
             mechanics: Vec::new(),
+            display: None,
         }
     }
 
@@ -165,6 +196,24 @@ impl LegacyProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_settings_are_optional_in_old_projects_and_round_trip() {
+        let mut project =
+            Project::from_ron(r#"(version: 1, name: "Old", entry_scene: "scenes/main.ron")"#)
+                .unwrap();
+        assert_eq!(project.display, None);
+        let display = DisplaySettings {
+            orientation: DisplayOrientation::Portrait,
+            resolution: (1920, 1080),
+        };
+        assert_eq!(display.oriented_resolution(), (1080, 1920));
+        project.display = Some(display);
+        assert_eq!(
+            Project::from_ron(&project.to_ron().unwrap()).unwrap(),
+            project
+        );
+    }
 
     #[test]
     fn project_round_trips_through_ron() {

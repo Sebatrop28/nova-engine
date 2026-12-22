@@ -480,6 +480,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     #[cfg(nova_runtime_rpg)]
     let map_loader =
         rpg_runtime::native_map_loader(file_path.clone(), root.clone(), game_root_for_maps);
+    let display = project.as_ref().and_then(|(_, project)| project.display);
     let (project_input_map, project_mechanics) = match project {
         Some((project_root, project)) => (
             project.input_map,
@@ -524,7 +525,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     }
 
     let title = scene.name.clone();
-    let resolution = camera::window_resolution(&scene);
+    let resolution = camera::window_resolution(&scene, display);
     let script_root = file_path.clone();
     let file_path = file_path
         .to_str()

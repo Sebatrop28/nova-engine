@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preview the current 2D or 3D scene in landscape or portrait with desktop,
+  phone, and tablet frames and optional safe-area guides. Save a preset as the
+  project's display setting for desktop, web, and Android exports.
+
 - Author and validate reusable Rhai mechanics for characters, NPCs, and the
   world. Store definitions in a scene or share them across a project. Attach
   them to entities or scenes and override typed parameters.

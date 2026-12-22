@@ -970,6 +970,7 @@ mod tests {
             entry_scene: "first.ron".into(),
             asset_root: None,
             mechanics: Vec::new(),
+            display: None,
         }
         .save(&manifest_path)
         .unwrap();

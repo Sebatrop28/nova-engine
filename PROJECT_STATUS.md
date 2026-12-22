@@ -4,6 +4,11 @@ The editor localizes its interface and editor-owned feedback in English,
 Spanish, Portuguese, French, and German. Names and text already saved in
 projects, and diagnostics received from the runtime or exporter, are unchanged.
 
+Open **View → Display Preview** to see the current scene through its game
+camera in a desktop, phone, or tablet frame. Switch between landscape and
+portrait and optionally show an approximate safe area. **Use for project**
+saves the orientation and reference resolution for Play and exports.
+
 Use **View → Mechanics** to create and validate scene-local or project-wide Rhai mechanics,
 attach them to selected entities or the world, and override parameters.
 Use **View → 3D Levels** to customize terrain, sky, camera, and props. The

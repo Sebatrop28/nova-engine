@@ -1,5 +1,12 @@
 # NOVA test report
 
+## Display Preview
+
+- Editor tests cover aspect-preserving fit in both orientations and migration
+  of saved dock layouts.
+- Core and export tests cover legacy project manifests, display settings
+  round-tripping, and their propagation into desktop, web, and Android bundles.
+
 ## Mechanics and 3D Levels editor
 
 - Editor tests cover mechanic definition edits, attachment overrides, undo,

@@ -269,6 +269,13 @@ impl Document {
         Ok(self.asset_root())
     }
 
+    pub(crate) fn project_manifest_path(&self) -> Option<&Path> {
+        self.mechanics
+            .as_ref()
+            .filter(|project| project.editable)
+            .map(|project| project.manifest.as_path())
+    }
+
     pub(crate) fn project_root(&self) -> Option<PathBuf> {
         find_project_root(&self.scene_dir())
     }
@@ -738,6 +745,7 @@ mod tests {
             entry_scene: "scenes/test.ron".into(),
             asset_root: None,
             mechanics: vec![def.clone()],
+            display: None,
         }
         .save(&manifest_path)
         .unwrap();

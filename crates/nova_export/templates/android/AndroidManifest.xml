@@ -3,7 +3,7 @@
     <application android:label="@string/app_name" android:hasCode="false">
         <activity
             android:name="android.app.NativeActivity"
-            android:exported="true"
+            android:exported="true"{screen_orientation}
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="nova_runtime" />
             <intent-filter>

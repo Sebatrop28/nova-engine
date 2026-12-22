@@ -25,6 +25,12 @@ nova_scripting -> nova_core
   editor-only projection of the same camera, terrain, and prop transforms
   consumed by the runtime. The character panel uses a separate camera that
   renders the imported model and glTF animation graph to an egui texture.
+  Display Preview uses the scene's initial camera and clips the authoring
+  render to the selected aspect. It does not run simulation or scripts.
+- **Project display:** Optional `display: Some((orientation: Portrait,
+  resolution: (1080, 1920)))` in `project.ron` sets the desktop window and web
+  canvas size. Android packaging maps `Landscape`, `Portrait`, or `Sensor` to
+  the activity orientation. Projects without `display` keep platform defaults.
 - **Runtime:** owns game execution and eventual platform entry points.
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently

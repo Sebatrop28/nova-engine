@@ -14,6 +14,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
+| DISPLAY-PREVIEW | Editor, Core, Runtime, Export | — | Localized landscape and portrait scene previews, frame presets, safe-area guides, and portable project display settings. |
 | MECHANICS-EDITOR | Editor | — | Localized Rhai mechanics authoring, validation, templates, and entity/world assignment with typed overrides. |
 | LEVEL3D-EDITOR | Editor | — | Localized terrain, lighting, camera, and prop authoring with interactive 3D layout previews. |
 | LEVEL3D-MODELS | Core, Runtime, Export, Editor | — | Import GLB/glTF/OBJ props and tune 3D player models and action clips. |
