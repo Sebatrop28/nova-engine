@@ -1,0 +1,653 @@
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc::{Receiver, TryRecvError},
+};
+
+use egui::{Button, ComboBox, DragValue, TextEdit, Ui};
+use nova_core::{
+    mechanics::{
+        resolve_mechanic_def, MechanicAttachment, MechanicDef, MechanicParamDef, MechanicParamKind,
+        MechanicParamValue, MechanicScope, MechanicScriptSource,
+    },
+    Scene,
+};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
+use nova_scripting::mechanics::{
+    mechanic_templates_for_scope, validate_mechanic_def, validate_mechanic_source,
+    MechanicValidationReport, ValidationSeverity,
+};
+
+use crate::{document::Document, path_picker::spawn_open_file};
+
+#[derive(Default)]
+pub(crate) struct MechanicsPanel {
+    draft: Option<MechanicDef>,
+    editing: Option<String>,
+    validation: Option<(MechanicDef, Option<String>, MechanicValidationReport)>,
+    picker: Option<Receiver<Option<PathBuf>>>,
+}
+
+const SCOPES: [(MechanicScope, TextKey); 3] = [
+    (MechanicScope::Character, TextKey::MechanicCharacter),
+    (MechanicScope::Npc, TextKey::MechanicNpc),
+    (MechanicScope::World, TextKey::MechanicWorld),
+];
+
+fn template_key(id: &str) -> TextKey {
+    match id {
+        "player_dash" => TextKey::TemplateDash,
+        "npc_patrol" => TextKey::TemplatePatrol,
+        "npc_chase" => TextKey::TemplateChase,
+        "npc_guard_behavior" => TextKey::TemplateGuard,
+        "world_global_rule" => TextKey::TemplateRule,
+        "world_weather" => TextKey::TemplateWeather,
+        "world_event" => TextKey::TemplateEvent,
+        _ => TextKey::MechanicNew,
+    }
+}
+
+impl MechanicsPanel {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        locale: Locale,
+        pending_inspector: bool,
+    ) -> Result<(), UiMessage> {
+        let t = |key| tr(locale, key);
+        let project = doc.project_mechanics();
+        ui.heading(t(TextKey::Mechanics));
+        ui.weak(t(TextKey::MechanicsHelp));
+
+        ui.add_enabled_ui(self.picker.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ComboBox::from_id_salt("mechanic_defs")
+                    .selected_text(
+                        self.draft
+                            .as_ref()
+                            .map_or(t(TextKey::MechanicSelect), |def| def.name.as_str()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for def in &doc.scene().mechanics {
+                            if ui
+                                .selectable_label(
+                                    self.editing.as_deref() == Some(&def.id),
+                                    format!("{} ({})", def.name, def.id),
+                                )
+                                .clicked()
+                            {
+                                self.draft = Some(def.clone());
+                                self.editing = Some(def.id.clone());
+                            }
+                        }
+                    });
+                if ui.button(t(TextKey::MechanicNew)).clicked() {
+                    self.editing = None;
+                    self.draft = Some(MechanicDef {
+                        id: unique_id("mechanic", &doc.scene().mechanics, &project),
+                        name: t(TextKey::MechanicNew).into(),
+                        scope: MechanicScope::Character,
+                        description: String::new(),
+                        params: Vec::new(),
+                        script: MechanicScriptSource::Inline("fn on_update(dt) {\n}\n".into()),
+                    });
+                }
+                ui.menu_button(t(TextKey::MechanicTemplates), |ui| {
+                    for (scope, label) in SCOPES {
+                        ui.label(t(label));
+                        for template in mechanic_templates_for_scope(scope) {
+                            let key = template_key(template.id);
+                            if ui.button(t(key)).clicked() {
+                                let mut def = template.to_mechanic_def();
+                                def.id = unique_id(template.id, &doc.scene().mechanics, &project);
+                                def.name = t(key).into();
+                                def.description.clear();
+                                self.editing = None;
+                                self.draft = Some(def);
+                                ui.close();
+                            }
+                        }
+                    }
+                });
+            });
+        });
+
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|id| !doc.scene().mechanics.iter().any(|def| &def.id == id))
+        {
+            self.editing = None;
+        }
+
+        if let Some(def) = &mut self.draft {
+            if let Some(picker) = &self.picker {
+                match picker.try_recv() {
+                    Ok(path) => {
+                        self.picker = None;
+                        if let Some(path) = path {
+                            def.script =
+                                MechanicScriptSource::Inline(fs::read_to_string(&path).map_err(
+                                    |error| message!(CouldNotOpenPath, path.display(), error),
+                                )?);
+                        }
+                    }
+                    Err(TryRecvError::Disconnected) => self.picker = None,
+                    Err(TryRecvError::Empty) => (),
+                }
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t(TextKey::MechanicId));
+                ui.add_enabled(self.editing.is_none(), TextEdit::singleline(&mut def.id));
+            });
+            field(ui, t(TextKey::Name), &mut def.name);
+            field(ui, t(TextKey::Description), &mut def.description);
+            let scope_label = SCOPES
+                .iter()
+                .find(|(scope, _)| *scope == def.scope)
+                .unwrap()
+                .1;
+            ComboBox::from_id_salt("mechanic_scope")
+                .selected_text(t(scope_label))
+                .show_ui(ui, |ui| {
+                    for (scope, label) in SCOPES {
+                        ui.selectable_value(&mut def.scope, scope, t(label));
+                    }
+                });
+
+            ui.collapsing(t(TextKey::MechanicParameters), |ui| {
+                parameters(ui, &mut def.params, locale)
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(t(TextKey::MechanicRhai));
+                if ui
+                    .add_enabled(
+                        self.picker.is_none(),
+                        Button::new(t(TextKey::MechanicImport)),
+                    )
+                    .clicked()
+                {
+                    self.picker = spawn_open_file(
+                        ui.ctx(),
+                        t(TextKey::MechanicImport),
+                        &["rhai"],
+                        &doc.scene_dir(),
+                    );
+                }
+            });
+            let mut file_source = None;
+            let mut missing_file = false;
+            match &mut def.script {
+                MechanicScriptSource::Inline(source) => {
+                    ui.add(
+                        TextEdit::multiline(source)
+                            .code_editor()
+                            .desired_rows(8)
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                MechanicScriptSource::File(path) => {
+                    field(ui, t(TextKey::ScriptPath), path);
+                    if MechanicScriptSource::is_valid_file_path(path) {
+                        let scene_path = doc.scene_dir().join(&*path);
+                        let resolved = if scene_path.is_file() {
+                            scene_path
+                        } else {
+                            doc.project_root()
+                                .map_or(scene_path, |root| root.join(&*path))
+                        };
+                        file_source = fs::read_to_string(resolved).ok();
+                    }
+                    missing_file = file_source.is_none();
+                    if let Some(mut source) = file_source.as_deref() {
+                        ui.add(
+                            TextEdit::multiline(&mut source)
+                                .code_editor()
+                                .desired_rows(8)
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    if ui
+                        .add_enabled(
+                            file_source.is_some(),
+                            Button::new(t(TextKey::MechanicInline)),
+                        )
+                        .clicked()
+                    {
+                        def.script =
+                            MechanicScriptSource::Inline(file_source.take().unwrap_or_default());
+                    }
+                }
+            }
+
+            if self
+                .validation
+                .as_ref()
+                .is_none_or(|(saved, file, _)| saved != def || file != &file_source)
+            {
+                self.validation = Some(validation(def, file_source));
+            }
+            let report = &self.validation.as_ref().unwrap().2;
+            let duplicate = self.editing.is_none()
+                && doc
+                    .scene()
+                    .mechanics
+                    .iter()
+                    .chain(&project)
+                    .any(|known| known.id == def.id);
+            let valid = report.valid && !duplicate && !missing_file;
+            let changed = self
+                .editing
+                .as_ref()
+                .and_then(|id| doc.scene().mechanics.iter().find(|known| &known.id == id))
+                != Some(def);
+            ui.group(|ui| {
+                ui.strong(t(TextKey::MechanicValidation));
+                if valid {
+                    ui.label(t(TextKey::MechanicValid));
+                    if !report.hooks.is_empty() {
+                        ui.monospace(report.hooks.join(", "));
+                    }
+                }
+                let error_color = ui.visuals().error_fg_color;
+                if duplicate {
+                    ui.colored_label(error_color, t(TextKey::MechanicDuplicateId));
+                }
+                if missing_file {
+                    ui.colored_label(error_color, t(TextKey::MechanicMissingFile));
+                }
+                for issue in &report.issues {
+                    let (label, color) = match issue.severity {
+                        ValidationSeverity::Error => (TextKey::MechanicError, error_color),
+                        ValidationSeverity::Warning => {
+                            (TextKey::MechanicWarning, ui.visuals().warn_fg_color)
+                        }
+                    };
+                    let position = issue.line.map_or_else(String::new, |line| {
+                        format!(" {line}:{}", issue.column.unwrap_or(1))
+                    });
+                    ui.colored_label(color, format!("{}{position} — {}", t(label), issue.message));
+                }
+            });
+
+            let mut apply = false;
+            let mut duplicate = false;
+            let mut delete = false;
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                let ready = !pending_inspector && self.picker.is_none();
+                apply = ui
+                    .add_enabled(ready && valid && changed, Button::new(t(TextKey::Apply)))
+                    .clicked();
+                duplicate = ui
+                    .add_enabled(self.picker.is_none(), Button::new(t(TextKey::Duplicate)))
+                    .clicked();
+                delete = ui
+                    .add_enabled(
+                        ready && self.editing.is_some(),
+                        Button::new(t(TextKey::Delete)),
+                    )
+                    .on_hover_text(t(TextKey::MechanicDeleteHelp))
+                    .clicked();
+                cancel = ui
+                    .add_enabled(self.picker.is_none(), Button::new(t(TextKey::Cancel)))
+                    .clicked();
+            });
+            if apply {
+                let id = self.editing.as_deref();
+                doc.edit_world(|scene| store_definition(scene, id, def.clone()))
+                    .map_err(|error| message!(MechanicEditFailed, error))?;
+                self.editing = Some(def.id.clone());
+            } else if delete {
+                if let Some(id) = self.editing.take() {
+                    doc.edit_world(|scene| delete_definition(scene, &id))
+                        .map_err(|error| message!(MechanicEditFailed, error))?;
+                }
+                self.draft = None;
+            } else if duplicate {
+                def.id = unique_id(&def.id, &doc.scene().mechanics, &project);
+                self.editing = None;
+            } else if cancel {
+                self.draft = None;
+                self.editing = None;
+            }
+        }
+
+        ui.separator();
+        ui.heading(t(TextKey::MechanicAssignments));
+        if pending_inspector {
+            ui.weak(t(TextKey::MechanicInspectorPending));
+        }
+        let mut world = doc.scene().world_mechanics.clone();
+        ui.collapsing(t(TextKey::MechanicWorld), |ui| {
+            attachments(
+                ui,
+                &mut world,
+                &doc.scene().mechanics,
+                &project,
+                true,
+                locale,
+            );
+        });
+        if world != doc.scene().world_mechanics {
+            doc.edit_world(|scene| scene.world_mechanics = world)
+                .map_err(|error| message!(MechanicEditFailed, error))?;
+        }
+        if let Some(entity) = doc.selected() {
+            let mut entity = entity.clone();
+            let old = entity.mechanics.clone();
+            ui.add_enabled_ui(!pending_inspector, |ui| {
+                ui.collapsing(format!("{}: {}", t(TextKey::Entity), entity.name), |ui| {
+                    attachments(
+                        ui,
+                        &mut entity.mechanics,
+                        &doc.scene().mechanics,
+                        &project,
+                        false,
+                        locale,
+                    );
+                });
+            });
+            if entity.mechanics != old {
+                doc.edit(entity)
+                    .map_err(|error| message!(MechanicEditFailed, error))?;
+            }
+        } else {
+            ui.weak(t(TextKey::InspectEmpty));
+        }
+        Ok(())
+    }
+}
+
+fn validation(
+    def: &MechanicDef,
+    source: Option<String>,
+) -> (MechanicDef, Option<String>, MechanicValidationReport) {
+    let mut report = validate_mechanic_def(def);
+    if report.valid {
+        if let Some(source) = &source {
+            report = validate_mechanic_source(source, def.scope, &def.params);
+        }
+    }
+    (def.clone(), source, report)
+}
+
+fn unique_id(base: &str, scene: &[MechanicDef], project: &[MechanicDef]) -> String {
+    let base = if nova_core::mechanics::is_valid_mechanic_id(base) {
+        base
+    } else {
+        "mechanic"
+    };
+    let used = |id: &str| scene.iter().chain(project).any(|def| def.id == id);
+    if !used(base) {
+        return base.into();
+    }
+    (2..)
+        .map(|i| format!("{base}_{i}"))
+        .find(|id| !used(id))
+        .unwrap()
+}
+
+fn maintain_attachments(
+    scene: &mut Scene,
+    mut edit: impl FnMut(&mut Vec<MechanicAttachment>, bool),
+) {
+    edit(&mut scene.world_mechanics, true);
+    let ids: Vec<_> = scene.entities().iter().map(|entity| entity.id()).collect();
+    for id in ids {
+        edit(scene.mechanics_mut(id).unwrap(), false);
+    }
+}
+
+fn delete_definition(scene: &mut Scene, id: &str) {
+    scene.mechanics.retain(|def| def.id != id);
+    maintain_attachments(scene, |list, _| {
+        list.retain(|attachment| attachment.mechanic_id != id)
+    });
+}
+
+fn store_definition(scene: &mut Scene, id: Option<&str>, def: MechanicDef) {
+    if let Some(old) = id.and_then(|id| scene.mechanics.iter().position(|def| def.id == id)) {
+        maintain_attachments(scene, |list, world| {
+            list.retain_mut(|attachment| {
+                if attachment.mechanic_id != def.id {
+                    return true;
+                }
+                if def.scope.is_world_scope() != world {
+                    return false;
+                }
+                attachment.params.retain(|name, value| {
+                    def.params
+                        .iter()
+                        .any(|param| param.name == *name && param.default.kind() == value.kind())
+                });
+                true
+            });
+        });
+        scene.mechanics[old] = def;
+    } else {
+        scene.mechanics.push(def);
+    }
+}
+
+fn field(ui: &mut Ui, label: &str, text: &mut String) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        ui.text_edit_singleline(text);
+    });
+}
+
+fn value_widget(ui: &mut Ui, value: &mut MechanicParamValue) {
+    match value {
+        MechanicParamValue::Float(value) => {
+            ui.add(DragValue::new(value).speed(0.05));
+        }
+        MechanicParamValue::Int(value) => {
+            ui.add(DragValue::new(value));
+        }
+        MechanicParamValue::Bool(value) => {
+            ui.checkbox(value, "");
+        }
+        MechanicParamValue::String(value) => {
+            ui.text_edit_singleline(value);
+        }
+    }
+}
+
+fn parameters(ui: &mut Ui, params: &mut Vec<MechanicParamDef>, locale: Locale) {
+    let t = |key| tr(locale, key);
+    let mut remove = None;
+    for (index, param) in params.iter_mut().enumerate() {
+        ui.push_id(index, |ui| {
+            ui.group(|ui| {
+                field(ui, t(TextKey::Name), &mut param.name);
+                field(ui, t(TextKey::Description), &mut param.description);
+                ui.horizontal_wrapped(|ui| {
+                    let mut kind = param.default.kind();
+                    let kinds = [
+                        (MechanicParamKind::Float, TextKey::MechanicFloat),
+                        (MechanicParamKind::Int, TextKey::MechanicInt),
+                        (MechanicParamKind::Bool, TextKey::MechanicBool),
+                        (MechanicParamKind::String, TextKey::MechanicString),
+                    ];
+                    let label = kinds.iter().find(|(value, _)| *value == kind).unwrap().1;
+                    ComboBox::from_id_salt("parameter_type")
+                        .selected_text(t(label))
+                        .show_ui(ui, |ui| {
+                            for (value, key) in kinds {
+                                ui.selectable_value(&mut kind, value, t(key));
+                            }
+                        });
+                    if kind != param.default.kind() {
+                        param.default = match kind {
+                            MechanicParamKind::Float => MechanicParamValue::Float(0.0),
+                            MechanicParamKind::Int => MechanicParamValue::Int(0),
+                            MechanicParamKind::Bool => MechanicParamValue::Bool(false),
+                            MechanicParamKind::String => MechanicParamValue::String(String::new()),
+                        };
+                    }
+                    ui.label(t(TextKey::MechanicDefault));
+                    value_widget(ui, &mut param.default);
+                    if ui.small_button(t(TextKey::Remove)).clicked() {
+                        remove = Some(index);
+                    }
+                });
+            });
+        });
+    }
+    if let Some(index) = remove {
+        params.remove(index);
+    }
+    if ui.button(t(TextKey::MechanicAddParameter)).clicked() {
+        let name = (1..)
+            .map(|i| format!("param_{i}"))
+            .find(|name| !params.iter().any(|param| param.name == *name))
+            .unwrap();
+        params.push(MechanicParamDef::new(name, MechanicParamValue::Float(0.0)));
+    }
+}
+
+pub(crate) fn attachments(
+    ui: &mut Ui,
+    list: &mut Vec<MechanicAttachment>,
+    scene: &[MechanicDef],
+    project: &[MechanicDef],
+    world: bool,
+    locale: Locale,
+) {
+    let t = |key| tr(locale, key);
+    let mut remove = None;
+    for (index, attachment) in list.iter_mut().enumerate() {
+        let def = resolve_mechanic_def(&attachment.mechanic_id, scene, project);
+        ui.push_id(index, |ui| {
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(def.map_or(attachment.mechanic_id.as_str(), |def| def.name.as_str()));
+                    ui.checkbox(&mut attachment.enabled, t(TextKey::MechanicEnabled));
+                    if ui.small_button(t(TextKey::MechanicDetach)).clicked() {
+                        remove = Some(index);
+                    }
+                });
+                if let Some(def) = def {
+                    for param in &def.params {
+                        ui.horizontal_wrapped(|ui| {
+                            let label = if param.label.is_empty() {
+                                &param.name
+                            } else {
+                                &param.label
+                            };
+                            ui.label(label).on_hover_text(&param.description);
+                            let mut overridden = attachment.params.contains_key(&param.name);
+                            if ui
+                                .checkbox(&mut overridden, t(TextKey::MechanicOverride))
+                                .changed()
+                            {
+                                if overridden {
+                                    attachment
+                                        .params
+                                        .insert(param.name.clone(), param.default.clone());
+                                } else {
+                                    attachment.params.remove(&param.name);
+                                }
+                            }
+                            if let Some(value) = attachment.params.get_mut(&param.name) {
+                                value_widget(ui, value);
+                            } else {
+                                let mut default = param.default.clone();
+                                ui.add_enabled_ui(false, |ui| value_widget(ui, &mut default));
+                            }
+                        });
+                    }
+                } else {
+                    ui.weak(t(TextKey::MechanicUnknown));
+                }
+            });
+        });
+    }
+    if let Some(index) = remove {
+        list.remove(index);
+    }
+    let mut added = None;
+    ui.menu_button(t(TextKey::MechanicAttach), |ui| {
+        let mut available = false;
+        for def in scene.iter().chain(
+            project
+                .iter()
+                .filter(|def| !scene.iter().any(|local| local.id == def.id)),
+        ) {
+            if def.scope.is_world_scope() == world
+                && !list
+                    .iter()
+                    .any(|attachment| attachment.mechanic_id == def.id)
+            {
+                available = true;
+                let scope = SCOPES
+                    .iter()
+                    .find(|(scope, _)| *scope == def.scope)
+                    .unwrap()
+                    .1;
+                if ui.button(format!("{} · {}", def.name, t(scope))).clicked() {
+                    added = Some(MechanicAttachment::new(&def.id));
+                    ui.close();
+                }
+            }
+        }
+        if !available {
+            ui.weak(t(TextKey::MechanicNoneAvailable));
+        }
+    });
+    if let Some(attachment) = added {
+        list.push(attachment);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nova_scripting::mechanics::find_mechanic_template;
+
+    #[test]
+    fn mechanic_edit_and_delete_preserve_compatible_overrides_and_are_undoable() {
+        let mut scene = Scene::new("mechanics");
+        let entity = scene.spawn("hero", None).unwrap();
+        let mut def = find_mechanic_template("player_dash")
+            .unwrap()
+            .to_mechanic_def();
+        let param = def.params[0].clone();
+        scene.mechanics.push(def.clone());
+        let mut attachment = MechanicAttachment::new(&def.id);
+        attachment.params.insert(param.name.clone(), param.default);
+        scene.mechanics_mut(entity).unwrap().push(attachment);
+        let mut doc = Document::new(scene, None);
+        def.name = "Dash".into();
+        doc.edit_world(|scene| store_definition(scene, Some("player_dash"), def.clone()))
+            .unwrap();
+        assert_eq!(
+            doc.scene().entity(entity).unwrap().mechanics[0]
+                .params
+                .len(),
+            1
+        );
+        def.params[0].default = MechanicParamValue::String(String::new());
+        doc.edit_world(|scene| store_definition(scene, Some("player_dash"), def))
+            .unwrap();
+        assert!(doc.scene().entity(entity).unwrap().mechanics[0]
+            .params
+            .is_empty());
+        doc.edit_world(|scene| delete_definition(scene, "player_dash"))
+            .unwrap();
+        assert!(doc.scene().entity(entity).unwrap().mechanics.is_empty());
+        doc.navigate(false);
+        assert_eq!(doc.scene().entity(entity).unwrap().mechanics.len(), 1);
+        doc.navigate(false);
+        assert_eq!(
+            doc.scene().entity(entity).unwrap().mechanics[0]
+                .params
+                .len(),
+            1
+        );
+    }
+}

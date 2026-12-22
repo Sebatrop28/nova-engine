@@ -7,7 +7,10 @@ use std::{
 
 use bevy::prelude::Resource;
 use nova_assets::AssetId;
-use nova_core::{EntityId, Scene, SceneEntity, SceneError, StageBackground};
+use nova_core::{
+    mechanics::{MechanicDef, MechanicScriptSource},
+    EntityId, Project, Scene, SceneEntity, SceneError, StageBackground,
+};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use tempfile::{Builder, NamedTempFile};
@@ -87,6 +90,14 @@ impl Document {
 
     pub(crate) fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    pub(crate) fn edit_world(&mut self, edit: impl FnOnce(&mut Scene)) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        edit(&mut next);
+        next.to_ron()?;
+        self.commit(next);
+        Ok(())
     }
 
     pub(crate) fn set_character(
@@ -188,6 +199,13 @@ impl Document {
         find_project_root(&self.scene_dir())
     }
 
+    pub(crate) fn project_mechanics(&self) -> Vec<MechanicDef> {
+        self.project_root()
+            .and_then(|root| std::fs::read_to_string(root.join("project.ron")).ok())
+            .and_then(|ron| Project::from_ron(&ron).ok())
+            .map_or_else(Vec::new, |project| project.mechanics)
+    }
+
     pub(crate) fn selected(&self) -> Option<&SceneEntity> {
         self.selection.and_then(|id| self.scene.entity(id))
     }
@@ -244,6 +262,7 @@ impl Document {
         *next.script_mut(id).unwrap() = entity.script;
         *next.sprite_animation_mut(id).unwrap() = entity.sprite_animation;
         *next.audio_source_mut(id).unwrap() = entity.audio_source;
+        *next.mechanics_mut(id).unwrap() = entity.mechanics;
         // Use the same component validation as opening the document.
         Scene::from_ron(&next.to_ron()?)?;
         self.commit(next);
@@ -350,6 +369,12 @@ impl Document {
                     .iter()
                     .flat_map(|map| &map.tilesets)
                     .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
+                || self
+                    .scene
+                    .mechanics
+                    .iter()
+                    .chain(&self.project_mechanics())
+                    .any(|def| matches!(def.script, MechanicScriptSource::File(_)))
                 || self.scene.stage.as_ref().is_some_and(|stage| {
                     matches!(&stage.background, Some(StageBackground::Path(_)))
                 })
@@ -914,6 +939,33 @@ mod tests {
         let entity = playback.entity(id).unwrap();
         assert_eq!(entity.name, "Edited scripted entity");
         assert_eq!(entity.script, script);
+    }
+
+    #[test]
+    fn play_snapshot_preserves_mechanic_file_resolution_and_attachment_edits() {
+        use nova_core::mechanics::{MechanicAttachment, MechanicScope};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let mut scene = Scene::new("Mechanics");
+        let id = scene.spawn("Player", None).unwrap();
+        scene.mechanics.push(MechanicDef {
+            id: "ability".into(),
+            name: "Ability".into(),
+            scope: MechanicScope::Character,
+            description: String::new(),
+            params: Vec::new(),
+            script: MechanicScriptSource::File("ability.rhai".into()),
+        });
+        let mut doc = Document::new(scene, Some(path.clone()));
+        let mut edited = doc.scene().entity(id).unwrap().clone();
+        edited.mechanics.push(MechanicAttachment::new("ability"));
+        doc.edit(edited).unwrap();
+        let snapshot = doc.play_snapshot().unwrap();
+        assert_eq!(snapshot.path().parent(), path.parent());
+        assert_eq!(&Scene::load(snapshot.path()).unwrap(), doc.scene());
+        doc.navigate(false);
+        assert!(doc.scene().entity(id).unwrap().mechanics.is_empty());
     }
 
     #[test]

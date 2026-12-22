@@ -20,6 +20,8 @@ mod hierarchy;
 mod inspector;
 mod keyboard;
 mod layout;
+mod level3d_panel;
+mod mechanics_panel;
 mod path_picker;
 mod project;
 mod studio;
@@ -181,6 +183,8 @@ fn editor_ui(
             ui.menu_button(t(TextKey::MenuView), |ui| {
                 for (panel, key) in [
                     (Panel::AnimationStudio, TextKey::AnimationStudio),
+                    (Panel::Mechanics, TextKey::Mechanics),
+                    (Panel::Level3d, TextKey::Level3d),
                     (Panel::CharacterStudio, TextKey::CharacterStudio),
                     (Panel::StageStudio, TextKey::StageStudio),
                     (Panel::EnvironmentWorkspace, TextKey::EnvironmentWorkspace),
@@ -418,6 +422,8 @@ impl TabViewer for Panels<'_> {
                 Panel::StageStudio => TextKey::StageStudio,
                 Panel::EnvironmentWorkspace => TextKey::EnvironmentWorkspace,
                 Panel::AnimationStudio => TextKey::AnimationStudio,
+                Panel::Mechanics => TextKey::Mechanics,
+                Panel::Level3d => TextKey::Level3d,
             },
         )
         .into()
@@ -435,6 +441,13 @@ impl TabViewer for Panels<'_> {
                 .show(ui, self.document, self.locale)
                 .map_err(UiMessage::from),
             Panel::Inspector => self.editor.inspector.show(ui, self.document, self.locale),
+            Panel::Mechanics => {
+                let pending = self.editor.inspector.has_pending_edits(self.document);
+                self.editor
+                    .mechanics
+                    .show(ui, self.document, self.locale, pending)
+            }
+            Panel::Level3d => self.editor.level3d.show(ui, self.document, self.locale),
             Panel::Viewport => {
                 self.editor
                     .viewport(ui, self.document, self.logs, self.locale);
@@ -542,6 +555,8 @@ impl TabViewer for Panels<'_> {
                     | Panel::StageStudio
                     | Panel::EnvironmentWorkspace
                     | Panel::AnimationStudio
+                    | Panel::Mechanics
+                    | Panel::Level3d
             ),
         ]
     }
@@ -608,6 +623,8 @@ impl EditorMode {
 
 struct Editor {
     animation_studio: AnimationStudio,
+    mechanics: mechanics_panel::MechanicsPanel,
+    level3d: level3d_panel::Level3dPanel,
     assets: AssetBrowser,
     console: Console,
     database: DatabaseEditor,
@@ -630,6 +647,8 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             animation_studio: AnimationStudio::default(),
+            mechanics: mechanics_panel::MechanicsPanel::default(),
+            level3d: level3d_panel::Level3dPanel::default(),
             assets: AssetBrowser::default(),
             console: Console::default(),
             database: DatabaseEditor::default(),
@@ -692,6 +711,8 @@ impl Editor {
         self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
         self.animation_studio = AnimationStudio::default();
+        self.mechanics = mechanics_panel::MechanicsPanel::default();
+        self.level3d = level3d_panel::Level3dPanel::default();
         self.studio = Studio::default();
         self.error = None;
     }
@@ -1392,8 +1413,14 @@ impl Editor {
                     Err(error) => self.report(error),
                 }
             }
-            self.viewport.view_controls(ui, locale);
+            if document.scene().level_3d.is_none() {
+                self.viewport.view_controls(ui, locale);
+            }
         });
+        if let Some(level) = &document.scene().level_3d {
+            self.level3d.viewport(ui, level, locale);
+            return;
+        }
         let pending_edits = self.inspector.has_pending_edits(document);
         if let Err(error) = self.viewport.show(ui, document, pending_edits, logs) {
             self.report(error);
