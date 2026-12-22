@@ -1,4 +1,6 @@
-use crate::{CharacterTemplate, Damage, Environment, Health, Stage, Tilemap, TilemapError};
+use crate::{
+    CharacterTemplate, Damage, Environment, Health, Level3d, Stage, Tilemap, TilemapError,
+};
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -361,6 +363,8 @@ pub struct Scene {
     pub stage: Option<Stage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<Environment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_3d: Option<Level3d>,
 }
 
 impl Scene {
@@ -374,6 +378,7 @@ impl Scene {
             characters: BTreeMap::new(),
             stage: None,
             environment: None,
+            level_3d: None,
         }
     }
 
@@ -617,6 +622,7 @@ impl Scene {
             &self.entities,
             self.stage.as_ref(),
             self.environment.as_ref(),
+            self.level_3d.as_ref(),
         )
     }
 }
@@ -636,6 +642,8 @@ struct SceneFile {
     stage: Option<Stage>,
     #[serde(default)]
     environment: Option<Environment>,
+    #[serde(default)]
+    level_3d: Option<Level3d>,
 }
 
 impl TryFrom<SceneFile> for Scene {
@@ -734,6 +742,7 @@ impl TryFrom<SceneFile> for Scene {
             &file.entities,
             file.stage.as_ref(),
             file.environment.as_ref(),
+            file.level_3d.as_ref(),
         )?;
         Ok(Self {
             version: SCENE_VERSION,
@@ -744,6 +753,7 @@ impl TryFrom<SceneFile> for Scene {
             characters: file.characters,
             stage: file.stage,
             environment: file.environment,
+            level_3d: file.level_3d,
         })
     }
 }
@@ -765,6 +775,7 @@ fn validate_world(
     entities: &[SceneEntity],
     stage: Option<&Stage>,
     environment: Option<&Environment>,
+    level_3d: Option<&Level3d>,
 ) -> Result<(), SceneError> {
     for (key, template) in characters {
         validate_character(key, template)?;
@@ -781,6 +792,9 @@ fn validate_world(
         environment
             .validate()
             .map_err(SceneError::InvalidEnvironment)?;
+    }
+    if let Some(level) = level_3d {
+        level.validate().map_err(SceneError::InvalidLevel3d)?;
     }
     Ok(())
 }
@@ -808,6 +822,7 @@ pub enum SceneError {
     InvalidStage(&'static str),
     UnknownSpawnPoint(String),
     InvalidEnvironment(&'static str),
+    InvalidLevel3d(String),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -864,6 +879,7 @@ impl fmt::Display for SceneError {
             Self::InvalidStage(reason) => write!(f, "invalid stage: {reason}"),
             Self::UnknownSpawnPoint(point) => write!(f, "unknown stage spawn point {point:?}"),
             Self::InvalidEnvironment(reason) => write!(f, "invalid environment: {reason}"),
+            Self::InvalidLevel3d(reason) => write!(f, "invalid 3D level: {reason}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
         }
