@@ -165,6 +165,9 @@ fn action(
                 format!("play_animation({});", literal(clip, node)?)
             }
             NodeKind::StopAnimation => "stop_animation();".into(),
+            NodeKind::TriggerAnimationEvent { event } => {
+                format!("trigger_animation_event({});", literal(event, node)?)
+            }
             NodeKind::PlayAudio => "play_audio();".into(),
             NodeKind::StopAudio => "stop_audio();".into(),
             NodeKind::SetAudioVolume => format!("set_audio_volume({});", ref_for("volume")),

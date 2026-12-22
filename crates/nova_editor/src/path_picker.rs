@@ -29,6 +29,64 @@ fn dialog_with_owner(dialog: rfd::FileDialog, owner: Option<&RawHandleWrapper>) 
     }
 }
 
+pub(crate) fn spawn_open_file(
+    ctx: &egui::Context,
+    title: &str,
+    extensions: &'static [&'static str],
+    directory: &Path,
+) -> Option<Receiver<Option<PathBuf>>> {
+    let ctx = ctx.clone();
+    let owner = ctx.data(|data| data.get_temp::<RawHandleWrapper>(egui::Id::new(OWNER_ID)));
+    let mut dialog = dialog_with_owner(rfd::FileDialog::new().set_title(title), owner.as_ref())
+        .add_filter(extensions.join(", "), &filter_extensions(extensions));
+    if let Some(dir) = directory
+        .ancestors()
+        .find(|path| path.is_dir())
+        .and_then(|path| std::path::absolute(path).ok())
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    let (send, receive) = mpsc::channel();
+    thread::Builder::new()
+        .name("nova-anim-file-picker".into())
+        .spawn(move || {
+            let _owner = owner;
+            let _ = send.send(dialog.pick_file());
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(receive)
+}
+
+pub(crate) fn spawn_open_files(
+    ctx: &egui::Context,
+    title: &str,
+    extensions: &'static [&'static str],
+    directory: &Path,
+) -> Option<Receiver<Option<Vec<PathBuf>>>> {
+    let ctx = ctx.clone();
+    let owner = ctx.data(|data| data.get_temp::<RawHandleWrapper>(egui::Id::new(OWNER_ID)));
+    let mut dialog = dialog_with_owner(rfd::FileDialog::new().set_title(title), owner.as_ref())
+        .add_filter(extensions.join(", "), &filter_extensions(extensions));
+    if let Some(dir) = directory
+        .ancestors()
+        .find(|path| path.is_dir())
+        .and_then(|path| std::path::absolute(path).ok())
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    let (send, receive) = mpsc::channel();
+    thread::Builder::new()
+        .name("nova-anim-files-picker".into())
+        .spawn(move || {
+            let _owner = owner;
+            let _ = send.send(dialog.pick_files());
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(receive)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
     Open(&'static [&'static str]),

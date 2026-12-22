@@ -867,6 +867,7 @@ mod tests {
             )]
             .into(),
             initial_clip: "idle".into(),
+            triggers: Vec::new(),
         };
         let mut template = CharacterTemplate {
             name: "Hero".into(),
