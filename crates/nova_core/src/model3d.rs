@@ -403,7 +403,7 @@ fn dependency_path(uri: &str) -> Result<String, String> {
         .decode_utf8()
         .map_err(|error| error.to_string())?;
     let segments = path.split('/');
-    if segments.clone().last() == Some(".")
+    if segments.clone().next_back() == Some(".")
         || segments
             .clone()
             .any(|part| part != "." && !portable_path(part))
