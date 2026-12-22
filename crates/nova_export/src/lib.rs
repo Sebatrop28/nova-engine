@@ -201,12 +201,16 @@ impl ValidatedProject {
                 asset_files.directories.push(PathBuf::new());
                 AssetRegistry::default()
             };
-        let copied_files: HashSet<PathBuf> =
+        let mut copied_files: HashSet<PathBuf> =
             files.files.iter().map(|path| root.join(path)).collect();
+        if asset_root == root.join(ASSETS) {
+            copied_files.extend(asset_files.files.iter().map(|path| asset_root.join(path)));
+        }
         let packaged = packaged_target.map(|target| PackagedPaths {
-            files: copied_files
+            files: files
+                .files
                 .iter()
-                .cloned()
+                .map(|path| root.join(path))
                 .chain(asset_files.files.iter().map(|path| asset_root.join(path)))
                 .collect(),
             target,

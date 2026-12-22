@@ -143,7 +143,7 @@ fn validate_mechanic_def_source(
             require_file(&script_path, context)?;
             if !copied_files.contains(&script_path) {
                 return Err(ExportError(format!(
-                    "{context}: mechanic script {} must live inside mechanics/, scripts/, or scenes/ to be included in exported bundles",
+                    "{context}: mechanic script {} must live inside mechanics/, scripts/, scenes/, or the default assets/ directory to be included in exported bundles",
                     script_path.display()
                 )));
             }
