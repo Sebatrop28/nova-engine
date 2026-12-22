@@ -16,6 +16,7 @@ mod document;
 mod export;
 mod hierarchy;
 mod inspector;
+mod keyboard;
 mod layout;
 mod path_picker;
 mod project;
@@ -83,6 +84,7 @@ fn main() -> AppExit {
     app.insert_resource(EditorLayout::load(&logs))
         .insert_resource(preferences)
         .add_plugins(EguiPlugin::default())
+        .add_plugins(keyboard::install)
         .add_systems(Startup, |mut commands: Commands, logs: Res<LogBuffer>| {
             commands.spawn(Camera2d);
             let document = Document::startup(&logs);
