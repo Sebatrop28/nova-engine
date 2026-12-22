@@ -703,12 +703,10 @@ fn spawn_scene(
         let _ = &mut background;
     }
     let mut entities = HashMap::new();
-    let mut has_camera = if let Some(level) = &scene.0.level_3d {
-        level3d::spawn(&mut commands, level, assets_3d, asset_server.as_deref());
-        true
-    } else {
-        false
-    };
+    let mut has_camera = scene.0.level_3d.is_some();
+    let characters_3d = scene.0.level_3d.as_ref().map_or_else(Vec::new, |level| {
+        level3d::spawn(&mut commands, level, assets_3d, asset_server.as_deref())
+    });
     for entity in scene.0.entities() {
         let mut spawned = commands.spawn((
             Name::new(entity.name.clone()),
@@ -789,7 +787,7 @@ fn spawn_scene(
     scripts.attach(&scene.0, &entities);
     #[cfg(nova_runtime_rpg)]
     mechanics.sync_rpg_state(scripts.rpg_state().clone());
-    mechanics.attach(&scene.0, &entities, &project_mechanics);
+    mechanics.attach(&scene.0, &entities, &characters_3d, &project_mechanics);
 }
 
 fn tint_color(color: Color, tint: [f32; 3]) -> Color {

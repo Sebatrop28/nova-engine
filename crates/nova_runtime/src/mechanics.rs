@@ -4,8 +4,8 @@ use crate::input::ActionFrame;
 use crate::Vitality;
 use bevy::prelude::*;
 use nova_core::{
-    validate_attachment_against_def, EntityId, HealthState, MechanicAttachment, MechanicDef,
-    MechanicParamValue, MechanicScriptSource, Scene, Transform2D,
+    validate_attachment_against_def, Character3d, EntityId, HealthState, MechanicAttachment,
+    MechanicDef, MechanicParamValue, MechanicScriptSource, Scene, Transform2D,
 };
 #[cfg(nova_runtime_rpg)]
 use nova_scripting::RpgEventCommand;
@@ -61,6 +61,16 @@ struct MechanicBinding {
     failed: bool,
 }
 
+impl MechanicBinding {
+    fn rotation(&self, transform: &Transform) -> f64 {
+        if transform.rotation == self.last_rotation {
+            self.unwrapped_rotation
+        } else {
+            transform.rotation.to_euler(EulerRot::ZYX).0 as f64
+        }
+    }
+}
+
 #[derive(Clone, Default, Resource)]
 pub struct ProjectMechanics {
     pub project_root: Option<PathBuf>,
@@ -108,6 +118,7 @@ impl GameMechanics {
         &mut self,
         scene: &Scene,
         entities: &HashMap<EntityId, Entity>,
+        characters_3d: &[(&Character3d, Entity)],
         project: &ProjectMechanics,
     ) {
         for attachment in &scene.world_mechanics {
@@ -146,6 +157,37 @@ impl GameMechanics {
                     Some(bevy_entity),
                     entity.transform,
                     health,
+                );
+            }
+        }
+
+        for &(character, entity) in characters_3d {
+            let transform = nova_runtime::model3d::model_transform(&character.transform);
+            let transform = Transform2D {
+                translation: transform.translation.truncate().to_array(),
+                rotation: transform.rotation.to_euler(EulerRot::ZYX).0,
+                scale: transform.scale.truncate().to_array(),
+            };
+            let name = if character.name.is_empty() {
+                "3D character"
+            } else {
+                &character.name
+            };
+            for attachment in character
+                .mechanics
+                .iter()
+                .filter(|attachment| attachment.enabled)
+            {
+                self.attach_one(
+                    scene,
+                    project,
+                    attachment,
+                    false,
+                    None,
+                    name,
+                    Some(entity),
+                    transform,
+                    None,
                 );
             }
         }
@@ -451,14 +493,9 @@ fn run_hook(
         }
         if !is_start || !binding.init_transform_changed {
             if let Ok(transform) = transforms.get(entity) {
-                let rotation = if transform.rotation == binding.last_rotation {
-                    binding.unwrapped_rotation
-                } else {
-                    transform.rotation.to_euler(EulerRot::ZYX).0 as f64
-                };
                 binding
                     .instance
-                    .set_transform(from_bevy_transform(transform, rotation));
+                    .set_transform(from_bevy_transform(transform, binding.rotation(transform)));
             }
         }
     }
@@ -516,10 +553,17 @@ fn run_hook(
         }
         let next_transform = binding.instance.transform();
         if let Ok(mut transform) = transforms.get_mut(entity) {
-            transform_result = apply_script_transform(&mut transform, next_transform).map(|()| {
-                binding.unwrapped_rotation = next_transform.rotation;
-                binding.last_rotation = transform.rotation;
-            });
+            let current_3d_rotation = binding
+                .scene_entity_id
+                .is_none()
+                .then(|| binding.rotation(&transform));
+            transform_result =
+                apply_script_transform(&mut transform, next_transform, current_3d_rotation).map(
+                    |()| {
+                        binding.unwrapped_rotation = next_transform.rotation;
+                        binding.last_rotation = transform.rotation;
+                    },
+                );
         }
     }
     for message in [
@@ -746,6 +790,7 @@ fn from_bevy_transform(transform: &Transform, rotation: f64) -> nova_scripting::
 fn apply_script_transform(
     target: &mut Transform,
     next: nova_scripting::Transform2d,
+    current_3d_rotation: Option<f64>,
 ) -> Result<(), String> {
     let x = next.position[0] as f32;
     let y = next.position[1] as f32;
@@ -760,7 +805,14 @@ fn apply_script_transform(
     }
     target.translation.x = x;
     target.translation.y = y;
-    target.rotation = Quat::from_rotation_z(rotation);
+    if let Some(current) = current_3d_rotation {
+        let delta = rotation - current as f32;
+        if delta != 0.0 {
+            target.rotation = Quat::from_rotation_z(delta) * target.rotation;
+        }
+    } else {
+        target.rotation = Quat::from_rotation_z(rotation);
+    }
     target.scale.x = sx;
     target.scale.y = sy;
     Ok(())

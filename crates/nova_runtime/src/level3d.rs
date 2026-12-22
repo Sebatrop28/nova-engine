@@ -48,12 +48,12 @@ pub(super) struct RenderAssets3d<'w> {
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
 }
 
-pub(super) fn spawn(
+pub(super) fn spawn<'a>(
     commands: &mut Commands,
-    level: &Level3d,
+    level: &'a Level3d,
     mut assets: RenderAssets3d,
     server: Option<&AssetServer>,
-) {
+) -> Vec<(&'a Character3d, Entity)> {
     let lighting = &level.lighting;
     let mut camera = commands.spawn((
         Name::new("3D camera"),
@@ -151,8 +151,10 @@ pub(super) fn spawn(
         }
     }
     spawn_objects(commands, level, &mut assets, server);
+    let mut characters = Vec::new();
     if let Some(character) = &level.character {
         let (root, visual) = spawn_character(commands, character, &mut assets, server);
+        characters.push((character, root));
         commands.entity(root).insert(Player3d {
             config: character.clone(),
             visual,
@@ -175,6 +177,7 @@ pub(super) fn spawn(
     for npc in &level.npcs {
         use CharacterAction3d::{Idle, Walk, Wave};
         let (root, visual) = spawn_character(commands, npc, &mut assets, server);
+        characters.push((npc, root));
         commands.entity(root).insert(Npc3d);
         let animation = [Idle, Wave, Walk]
             .into_iter()
@@ -192,6 +195,7 @@ pub(super) fn spawn(
                 }
             });
     }
+    characters
 }
 
 fn spawn_character(
@@ -311,9 +315,12 @@ fn model_path(model: &ModelAsset3d) -> AssetPath<'static> {
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (update_player, follow_player)
-            .chain()
-            .after(super::input::sample_keyboard),
+        (
+            update_player
+                .after(super::input::sample_keyboard)
+                .before(super::update_scripts),
+            follow_player.after(super::update_scripts),
+        ),
     );
 }
 
@@ -658,6 +665,76 @@ mod tests {
                 .resource::<Assets<StandardMaterial>>()
                 .get(material)
                 .is_some());
+        }
+    }
+
+    #[test]
+    fn runs_enabled_mechanics_on_placed_3d_characters() {
+        use nova_core::{MechanicAttachment, MechanicDef, MechanicScope, MechanicScriptSource};
+
+        let mut scene = Scene::new("3D mechanics");
+        scene.mechanics.push(MechanicDef {
+            id: "motion".into(),
+            name: "Motion".into(),
+            scope: MechanicScope::Character,
+            description: String::new(),
+            params: Vec::new(),
+            script: MechanicScriptSource::Inline(
+                r#"
+                    fn on_start() {
+                        let p = get_position();
+                        set_position(p[0] + 2.0, p[1]);
+                    }
+                    fn on_update(dt) {
+                        let p = get_position();
+                        set_position(p[0] + 1.0, p[1]);
+                    }
+                "#
+                .into(),
+            ),
+        });
+        let level = scene.level_3d.insert(Level3d::default());
+        let mut player = Character3d::mannequin("player", CharacterRole3d::Player);
+        player.transform.position = [4.0, 5.0, 6.0];
+        player.transform.rotation_degrees = [15.0, 30.0, 35.0];
+        player.transform.scale = [1.0, 2.0, 3.0];
+        player.mechanics.push(MechanicAttachment::new("motion"));
+        let initial = model_transform(&player.transform);
+        let mut npc = player.clone();
+        npc.name = "active NPC".into();
+        npc.role = CharacterRole3d::Npc;
+        npc.transform.position[0] = -3.0;
+        let mut disabled = npc.clone();
+        disabled.name = "disabled NPC".into();
+        disabled.mechanics[0].enabled = false;
+        level.character = Some(player);
+        level.npcs = vec![
+            npc,
+            disabled,
+            Character3d::mannequin("no mechanic", CharacterRole3d::Npc),
+        ];
+
+        let mut app = crate::headless_app(scene);
+        for frame in 1..=2 {
+            app.update();
+            let world = app.world_mut();
+            let mut transforms = world.query::<(&Name, &Transform)>();
+            for (name, transform) in transforms.iter(world) {
+                let x = match name.as_str() {
+                    "player" => 4.0 + 2.0 + frame as f32,
+                    "active NPC" => -3.0 + 2.0 + frame as f32,
+                    "disabled NPC" => -3.0,
+                    "no mechanic" => {
+                        assert_eq!(*transform, Transform::IDENTITY);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                assert_eq!(transform.translation, Vec3::new(x, 5.0, 6.0));
+                assert_eq!(transform.rotation, initial.rotation);
+                assert_eq!(transform.scale, initial.scale);
+            }
+            assert_eq!(world.query::<&Npc3d>().iter(world).count(), 3);
         }
     }
 
