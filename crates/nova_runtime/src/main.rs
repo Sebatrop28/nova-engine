@@ -43,6 +43,10 @@ use std::{
 #[cfg(not(target_arch = "wasm32"))]
 const SAMPLE_SCENE: &str = include_str!("../../../assets/scenes/sample.ron");
 const IMPORTED_SOURCE: &str = "imported";
+#[cfg(not(target_arch = "wasm32"))]
+const MODEL_SOURCE: &str = "models";
+#[cfg(target_arch = "wasm32")]
+const MODEL_SOURCE: &str = IMPORTED_SOURCE;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -53,6 +57,7 @@ struct Args {
     save_root: Option<PathBuf>,
     scene: Option<PathBuf>,
     assets: Option<PathBuf>,
+    model_assets: Option<PathBuf>,
     input_map: Option<PathBuf>,
     input_replay: Option<PathBuf>,
     headless: bool,
@@ -85,6 +90,12 @@ impl Args {
                         .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
                         .ok_or("--project requires a directory")?,
                 ));
+            } else if arg == "--model-assets" && options.model_assets.is_none() {
+                options.model_assets = Some(PathBuf::from(
+                    args.next()
+                        .filter(|dir| !dir.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or("--model-assets requires a directory")?,
+                ));
             } else if arg == "--project-manifest" && options.project_manifest.is_none() {
                 options.project_manifest = Some(PathBuf::from(
                     args.next()
@@ -107,7 +118,7 @@ impl Args {
                 options.scene = Some(PathBuf::from(arg));
             } else {
                 return Err(format!(
-                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--project DIR [--project-manifest FILE]] [--assets DIR] [--input-map FILE] [scene.ron]"
+                    "unexpected argument {arg:?}; usage: nova_runtime [--headless [--ticks N [--input-replay FILE]]] [--project DIR [--project-manifest FILE]] [--assets DIR] [--model-assets DIR] [--input-map FILE] [scene.ron]"
                 ));
             }
         }
@@ -525,6 +536,20 @@ fn run(args: Args) -> Result<AppExit, String> {
     let root = root
         .to_str()
         .ok_or_else(|| format!("assets directory must be valid UTF-8: {}", root.display()))?;
+    let model_root = args
+        .model_assets
+        .as_deref()
+        .map(absolute_path)
+        .transpose()?;
+    let model_root = match model_root.as_deref() {
+        Some(path) => path.to_str().ok_or_else(|| {
+            format!(
+                "model assets directory must be valid UTF-8: {}",
+                path.display()
+            )
+        })?,
+        None => root,
+    };
     let mut app = runtime_app(scene, script_root);
     #[cfg(nova_runtime_rpg)]
     app.insert_resource(map_loader)
@@ -539,6 +564,10 @@ fn run(args: Args) -> Result<AppExit, String> {
         .register_asset_source(
             IMPORTED_SOURCE,
             AssetSource::build().with_reader(AssetSource::get_default_reader(root.into())),
+        )
+        .register_asset_source(
+            MODEL_SOURCE,
+            AssetSource::build().with_reader(AssetSource::get_default_reader(model_root.into())),
         )
         .add_plugins(
             DefaultPlugins
@@ -1033,6 +1062,21 @@ mod tests {
         assert_eq!(root, dir);
         assert_eq!(project.name, "Preview");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accepts_separate_sprite_and_model_asset_directories() {
+        let args = Args::parse([
+            "--assets".into(),
+            "assets".into(),
+            "--model-assets".into(),
+            "media".into(),
+            "level.ron".into(),
+        ])
+        .unwrap();
+        assert_eq!(args.assets.as_deref(), Some(Path::new("assets")));
+        assert_eq!(args.model_assets.as_deref(), Some(Path::new("media")));
+        assert_eq!(args.scene.as_deref(), Some(Path::new("level.ron")));
     }
 
     #[test]

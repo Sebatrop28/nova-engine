@@ -215,7 +215,7 @@ fn attach_model(
         ModelVisual3d::attach(
             entity,
             server,
-            AssetPath::from(model.path.clone()).with_source(super::IMPORTED_SOURCE),
+            AssetPath::from(model.path.clone()).with_source(super::MODEL_SOURCE),
             format,
             if format.supports_animation() {
                 Handle::default()

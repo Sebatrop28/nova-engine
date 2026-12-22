@@ -1472,8 +1472,10 @@ impl Editor {
             }
         });
         if let Some(level) = &document.scene().level_3d {
-            self.level3d
-                .viewport(ui, level, &document.asset_root(), locale);
+            match document.model_asset_root() {
+                Ok(root) => self.level3d.viewport(ui, level, &root, locale),
+                Err(error) => self.report(error),
+            }
             return;
         }
         let pending_edits = self.inspector.has_pending_edits(document);

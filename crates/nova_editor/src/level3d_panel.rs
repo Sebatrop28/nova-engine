@@ -84,7 +84,7 @@ impl Level3dPanel {
             self.character = CharacterPreviewUi::default();
             self.picker = None;
         }
-        let root = doc.asset_root();
+        let root = doc.model_asset_root()?;
         let imported = poll_import(&mut self.picker, &root)?;
         let Some(level) = &mut self.draft else {
             ui.label(t(TextKey::Level3dHelp));

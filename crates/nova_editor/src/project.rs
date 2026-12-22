@@ -74,12 +74,17 @@ impl ProjectManifest {
             .map_err(|error| message!(CouldNotWritePath, path.display(), error))
     }
 
-    pub(crate) fn resolve_asset_root(&self, root: &Path) -> io::Result<PathBuf> {
+    pub(crate) fn resolve_asset_root(&self, root: &Path) -> Result<PathBuf, UiMessage> {
         let Some(relative) = &self.asset_root else {
             return Ok(root.join("assets"));
         };
-        let invalid =
-            || io::Error::new(io::ErrorKind::InvalidInput, "invalid asset_root directory");
+        let invalid = || {
+            message!(
+                CouldNotResolvePath,
+                relative,
+                "invalid asset_root directory"
+            )
+        };
         if relative.contains(['\\', ':', '\0'])
             || relative
                 .split('/')
@@ -90,8 +95,11 @@ impl ProjectManifest {
         let mut path = root.to_owned();
         for part in relative.split('/') {
             path.push(part);
-            if !fs::symlink_metadata(&path)?.is_dir() {
-                return Err(invalid());
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(invalid()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(message!(CouldNotResolvePath, relative, error)),
             }
         }
         Ok(path)
@@ -183,13 +191,7 @@ pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), UiMe
     let root = fs::canonicalize(directory)
         .map_err(|error| message!(CouldNotResolvePath, directory.display(), error))?;
     let manifest = ProjectManifest::read(&root.join(MANIFEST))?;
-    manifest.resolve_asset_root(&root).map_err(|error| {
-        message!(
-            CouldNotResolvePath,
-            manifest.asset_root.as_deref().unwrap_or("assets"),
-            error
-        )
-    })?;
+    manifest.resolve_asset_root(&root)?;
     if manifest.version != VERSION {
         return Err(message!(
             UnsupportedProjectVersion,
