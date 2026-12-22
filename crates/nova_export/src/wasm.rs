@@ -43,7 +43,7 @@ pub fn export_wasm(
         .display
         .map_or_else(String::new, |display| {
             let (width, height) = display.oriented_resolution();
-            format!(" width=\"{width}\" height=\"{height}\"")
+            format!(" width=\"{width}\" height=\"{height}\" data-nova-display")
         });
     let page = include_str!("../templates/wasm/index.html").replace("{canvas_size}", &canvas_size);
     write_bundle(&output, || {

@@ -1,5 +1,16 @@
 const status = document.querySelector("#nova-status");
 
+const canvas = document.querySelector("#nova-game[data-nova-display]");
+if (canvas) {
+    const { width, height } = canvas;
+    const fitDisplay = () => {
+        const scale = Math.min(1, window.innerWidth / width, window.innerHeight / height);
+        canvas.style.setProperty("--nova-display-scale", scale);
+    };
+    window.addEventListener("resize", fitDisplay);
+    fitDisplay();
+}
+
 function trackAudioContexts() {
     const contexts = new Set();
     const constructors = new Map();

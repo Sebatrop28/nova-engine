@@ -3,6 +3,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NOVA Web Game</title>
+<style>
+  html:has([data-nova-display]) { overflow: hidden; }
+  #nova-game[data-nova-display] {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) scale(var(--nova-display-scale, 1));
+  }
+  #nova-status { position: relative; z-index: 1; }
+</style>
 <body>
   <p id="nova-status" role="status">Loading NOVA…</p>
   <canvas id="nova-game" aria-label="Game canvas" tabindex="0"{canvas_size}></canvas>

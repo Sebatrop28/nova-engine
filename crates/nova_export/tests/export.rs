@@ -714,7 +714,7 @@ fn exports_custom_asset_root_and_input_map_to_all_targets() {
         fs::read_to_string(android.join("src/main/AndroidManifest.xml")).unwrap();
     assert!(android_manifest.contains(r#"android:screenOrientation="portrait""#));
     let page = fs::read_to_string(wasm.join("index.html")).unwrap();
-    assert!(page.contains(r#"width="1080" height="2340""#));
+    assert!(page.contains(r#"width="1080" height="2340" data-nova-display"#));
     let web_src = wasm.join("build/crates/nova_runtime/src");
     let content = fs::read_to_string(web_src.join("web_content.rs")).unwrap();
     assert!(
