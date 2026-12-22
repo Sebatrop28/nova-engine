@@ -267,18 +267,10 @@ impl SpritePlayback {
 
 pub(crate) fn evaluate_startup_triggers(
     input: Res<GameInput>,
-    mut sprites: Query<(
-        &mut SpritePlayback,
-        &mut Sprite,
-        Option<&GlobalTransform>,
-        Option<&Transform>,
-    )>,
+    mut sprites: Query<(&mut SpritePlayback, &mut Sprite)>,
 ) {
-    for (mut playback, mut sprite, global, transform) in &mut sprites {
-        let pos = global
-            .map(|g| g.translation().truncate())
-            .or_else(|| transform.map(|t| t.translation.truncate()));
-        if playback.evaluate_triggers(0.0, pos, input.0.as_ref()) {
+    for (mut playback, mut sprite) in &mut sprites {
+        if playback.evaluate_triggers(0.0, None, input.0.as_ref()) {
             let rect = playback.frame_rect();
             if sprite.rect != rect {
                 sprite.rect = rect;
