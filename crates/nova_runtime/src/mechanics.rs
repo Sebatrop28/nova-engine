@@ -62,13 +62,23 @@ struct MechanicBinding {
 }
 
 impl MechanicBinding {
+    fn is_3d(&self) -> bool {
+        self.entity.is_some() && self.scene_entity_id.is_none()
+    }
+
     fn rotation(&self, transform: &Transform) -> f64 {
         if transform.rotation == self.last_rotation {
             self.unwrapped_rotation
+        } else if self.is_3d() {
+            character_roll(transform.rotation) as f64
         } else {
             transform.rotation.to_euler(EulerRot::ZYX).0 as f64
         }
     }
+}
+
+fn character_roll(rotation: Quat) -> f32 {
+    rotation.to_euler(EulerRot::YXZ).2
 }
 
 #[derive(Clone, Default, Resource)]
@@ -165,7 +175,7 @@ impl GameMechanics {
             let transform = nova_runtime::model3d::model_transform(&character.transform);
             let transform = Transform2D {
                 translation: transform.translation.truncate().to_array(),
-                rotation: transform.rotation.to_euler(EulerRot::ZYX).0,
+                rotation: character_roll(transform.rotation),
                 scale: transform.scale.truncate().to_array(),
             };
             let name = if character.name.is_empty() {
@@ -553,10 +563,7 @@ fn run_hook(
         }
         let next_transform = binding.instance.transform();
         if let Ok(mut transform) = transforms.get_mut(entity) {
-            let current_3d_rotation = binding
-                .scene_entity_id
-                .is_none()
-                .then(|| binding.rotation(&transform));
+            let current_3d_rotation = binding.is_3d().then(|| binding.rotation(&transform));
             transform_result =
                 apply_script_transform(&mut transform, next_transform, current_3d_rotation).map(
                     |()| {
@@ -808,7 +815,7 @@ fn apply_script_transform(
     if let Some(current) = current_3d_rotation {
         let delta = rotation - current as f32;
         if delta != 0.0 {
-            target.rotation = Quat::from_rotation_z(delta) * target.rotation;
+            target.rotation *= Quat::from_rotation_z(delta);
         }
     } else {
         target.rotation = Quat::from_rotation_z(rotation);

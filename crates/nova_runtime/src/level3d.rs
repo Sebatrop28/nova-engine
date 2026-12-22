@@ -739,6 +739,42 @@ mod tests {
     }
 
     #[test]
+    fn resetting_mechanic_roll_keeps_backward_facing_characters_upright() {
+        use nova_core::{MechanicAttachment, MechanicDef, MechanicScope, MechanicScriptSource};
+
+        let mut scene = Scene::new("3D roll");
+        scene.mechanics.push(MechanicDef {
+            id: "reset_roll".into(),
+            name: "Reset roll".into(),
+            scope: MechanicScope::Npc,
+            description: String::new(),
+            params: Vec::new(),
+            script: MechanicScriptSource::Inline(
+                "fn on_start() { set_rotation(0.0); } fn on_update(dt) { set_rotation(0.0); }"
+                    .into(),
+            ),
+        });
+        let level = scene.level_3d.insert(Level3d::default());
+        for roll in [0.0, 30.0] {
+            let mut npc = Character3d::mannequin("backward NPC", CharacterRole3d::Npc);
+            npc.transform.rotation_degrees = [0.0, 180.0, roll];
+            npc.mechanics.push(MechanicAttachment::new("reset_roll"));
+            level.npcs.push(npc);
+        }
+        let mut app = crate::headless_app(scene);
+        for _ in 0..2 {
+            app.update();
+            let world = app.world_mut();
+            let mut npcs = world.query_filtered::<&Transform, With<Npc3d>>();
+            assert_eq!(npcs.iter(world).count(), 2);
+            for npc in npcs.iter(world) {
+                assert!((npc.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5));
+                assert!((npc.rotation * Vec3::Z).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+            }
+        }
+    }
+
+    #[test]
     fn spawns_player_and_each_npc_with_separate_visual_pivots() {
         let mut scene = Scene::new("3D characters");
         let level = scene.level_3d.insert(Level3d::default());
