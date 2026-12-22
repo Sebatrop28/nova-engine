@@ -1,8 +1,9 @@
 # NOVA project status
 
-The editor localizes its interface and editor-owned feedback in English,
-Spanish, Portuguese, French, and German. Names and text already saved in
-projects, and diagnostics received from the runtime or exporter, are unchanged.
+The editor localizes its interface and editor-owned feedback in seven
+languages: English, Spanish, Portuguese, French, German, Simplified Chinese,
+and Japanese. Names and text already saved in projects, and diagnostics
+received from the runtime or exporter, are unchanged.
 
 Open **View → Display Preview** to see the current scene through its game
 camera in a desktop, phone, or tablet frame. Switch between landscape and
@@ -116,8 +117,8 @@ targets. This is an alpha, not a stable release.
   Editor asset browsing and Play still use the conventional project
   `assets/` directory; Play does not explicitly pass the open project to
   the runtime for input-map resolution.
-- View → Language changes the editor UI between English, Spanish,
-  Portuguese, French, and German and saves the preference.
+- View → Language switches among the seven supported editor languages and
+  saves the preference.
 - File → Export Desktop Bundle, Export Android Project, and Export WebAssembly
   Bundle run the exporter in the background for a saved scene in a
   `project.ron` layout and report to the Console.
