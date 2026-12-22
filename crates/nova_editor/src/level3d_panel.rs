@@ -578,7 +578,16 @@ impl View {
     fn new(camera: &Camera3dConfig, preview: &Preview, rect: Rect) -> Self {
         let target = Vec3::from_array(camera.look_at) + preview.pan;
         let offset = Vec3::from_array(camera.position) - Vec3::from_array(camera.look_at);
-        let distance = offset.length() * preview.zoom.exp();
+        let orthographic = matches!(
+            camera.preset,
+            Camera3dPreset::Isometric | Camera3dPreset::TopDown
+        );
+        let zoom = preview.zoom.exp();
+        let distance = if orthographic {
+            offset.length()
+        } else {
+            offset.length() * zoom
+        };
         let mut direction = offset.normalize_or_zero();
         if preview.yaw != 0.0 || preview.pitch != 0.0 {
             let yaw = direction.x.atan2(direction.z) + preview.yaw;
@@ -597,13 +606,9 @@ impl View {
         };
         let right = forward.cross(vertical).normalize_or_zero();
         let up = right.cross(forward);
-        let orthographic = matches!(
-            camera.preset,
-            Camera3dPreset::Isometric | Camera3dPreset::TopDown
-        );
         let mut focal = rect.height() * 0.5 / (camera.fov_degrees.to_radians() * 0.5).tan();
         if orthographic {
-            focal /= distance;
+            focal /= distance * zoom;
         }
         Self {
             origin: target + direction * distance,
@@ -891,6 +896,27 @@ fn ring_faces(rings: &[Vec<Vec3>], caps: bool) -> Vec<Vec<Vec3>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orthographic_zoom_magnifies_without_moving_the_near_plane() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        for preset in [Camera3dPreset::Isometric, Camera3dPreset::TopDown] {
+            let camera = preset.settings();
+            let normal = View::new(&camera, &Preview::default(), rect);
+            let zoomed = View::new(
+                &camera,
+                &Preview {
+                    zoom: -3.0,
+                    ..Default::default()
+                },
+                rect,
+            );
+            let centered_prop_surface = Vec3::from_array(camera.look_at) - normal.forward * 2.0;
+            assert!(zoomed.local(centered_prop_surface).z > NEAR);
+            assert_eq!(zoomed.origin, normal.origin);
+            assert!(zoomed.focal > normal.focal);
+        }
+    }
 
     #[test]
     fn preview_interprets_model_colors_as_srgb() {
