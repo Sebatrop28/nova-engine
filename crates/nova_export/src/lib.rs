@@ -3,6 +3,7 @@
 
 mod android;
 mod level3d;
+mod mechanics;
 mod runtime;
 mod wasm;
 
@@ -10,7 +11,7 @@ pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{is_legacy_texture_path, AssetId, AssetKind, AssetRegistry};
-use nova_core::{InputMap, Scene, Script};
+use nova_core::{InputMap, MechanicDef, Scene, Script};
 use nova_scripting::visual::RpgVisualScriptGraph;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +27,7 @@ const VERSION: u32 = 1;
 const SCENES: &str = "scenes";
 const ASSETS: &str = "assets";
 const SCRIPTS: &str = "scripts";
+const MECHANICS: &str = "mechanics";
 const EXPORT_MANIFEST: &str = "export.ron";
 const PROJECT_MANIFEST: &str = "project.ron";
 
@@ -43,6 +45,8 @@ pub struct ProjectManifest {
     pub asset_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_map: Option<InputMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicDef>,
 }
 
 mod manifest_path {
@@ -160,6 +164,9 @@ impl ValidatedProject {
         if metadata_if_present(&root.join(SCRIPTS))?.is_some() {
             files.collect(root, Path::new(SCRIPTS))?;
         }
+        if metadata_if_present(&root.join(MECHANICS))?.is_some() {
+            files.collect(root, Path::new(MECHANICS))?;
+        }
         for name in [nova_core::DATABASE_FILE_NAME, "tilemap.ron"] {
             let path = root.join(name);
             if let Some(metadata) = metadata_if_present(&path)? {
@@ -194,6 +201,11 @@ impl ValidatedProject {
                 asset_files.directories.push(PathBuf::new());
                 AssetRegistry::default()
             };
+        let mut copied_files: HashSet<PathBuf> =
+            files.files.iter().map(|path| root.join(path)).collect();
+        if asset_root == root.join(ASSETS) {
+            copied_files.extend(asset_files.files.iter().map(|path| asset_root.join(path)));
+        }
         let packaged = packaged_target.map(|target| PackagedPaths {
             files: files
                 .files
@@ -206,11 +218,20 @@ impl ValidatedProject {
         if let Some(paths) = &packaged {
             paths.require_exact_path(&entry, "entry scene")?;
         }
+        mechanics::validate_project_mechanics(
+            root,
+            &project.mechanics,
+            &copied_files,
+            packaged.as_ref(),
+        )?;
         for relative in files.files.iter().filter(|path| is_scene(path)) {
             validate_scene(
                 &root.join(relative),
+                root,
                 &asset_root,
                 &registry,
+                &project.mechanics,
+                &copied_files,
                 packaged.as_ref(),
             )?;
         }
@@ -229,6 +250,7 @@ impl ValidatedProject {
         for directory in [
             self.root.join(SCENES),
             self.root.join(SCRIPTS),
+            self.root.join(MECHANICS),
             self.root.join(ASSETS),
             self.asset_root.clone(),
         ] {
@@ -256,6 +278,7 @@ impl ValidatedProject {
             entry_scene: self.manifest.entry_scene.clone(),
             asset_root: self.manifest.asset_root.as_ref().map(|_| ASSETS.into()),
             input_map: self.manifest.input_map.clone(),
+            mechanics: self.manifest.mechanics.clone(),
         };
         write_file(output, PROJECT_MANIFEST, &encode_manifest(&manifest)?)
     }
@@ -382,11 +405,22 @@ fn is_scene(path: &Path) -> bool {
 
 fn validate_scene(
     path: &Path,
+    project_root: &Path,
     assets: &Path,
     registry: &AssetRegistry,
+    project_mechanics: &[MechanicDef],
+    copied_files: &HashSet<PathBuf>,
     packaged: Option<&PackagedPaths<'_>>,
 ) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
+    mechanics::validate_scene_mechanics(
+        path,
+        project_root,
+        &scene,
+        project_mechanics,
+        copied_files,
+        packaged,
+    )?;
     level3d::validate_level_3d(path, scene.level_3d.as_ref())?;
     let directory = path.parent().expect("scene has a parent");
     if let Some(background) = scene
@@ -785,7 +819,15 @@ mod tests {
                 size: [1.0; 2],
             });
             scene.save(&path).unwrap();
-            let result = validate_scene(&path, &assets, &registry, None);
+            let result = validate_scene(
+                &path,
+                temp.path(),
+                &assets,
+                &registry,
+                &[],
+                &HashSet::new(),
+                None,
+            );
             if valid {
                 result.unwrap();
             } else {
@@ -809,9 +851,17 @@ mod tests {
         let assets = temp.path().join("assets");
         let registry = AssetRegistry::default();
 
-        let error = validate_scene(&path, &assets, &registry, None)
-            .unwrap_err()
-            .to_string();
+        let error = validate_scene(
+            &path,
+            temp.path(),
+            &assets,
+            &registry,
+            &[],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("scene.ron") && error.contains("script on entity"),
             "{error}"
@@ -820,7 +870,16 @@ mod tests {
 
         fs::create_dir(temp.path().join("scripts")).unwrap();
         fs::write(temp.path().join(script), "fn on_start() {}").unwrap();
-        validate_scene(&path, &assets, &registry, None).unwrap();
+        validate_scene(
+            &path,
+            temp.path(),
+            &assets,
+            &registry,
+            &[],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -831,6 +890,7 @@ mod tests {
             entry_scene: "scenes/Nested folder/Entry scene.ron".into(),
             asset_root: None,
             input_map: None,
+            mechanics: Vec::new(),
         };
         assert!(validate_manifest(&manifest).is_ok());
         manifest.version = 99;

@@ -5,6 +5,7 @@ mod combat;
 pub mod database;
 mod input;
 pub mod level3d;
+pub mod mechanics;
 mod scene;
 pub mod tilemap;
 mod world;
@@ -21,6 +22,11 @@ pub use input::{InputKey, InputMap, InputState};
 pub use level3d::{
     Camera3dConfig, Camera3dPreset, Fog3d, Level3d, Material3d, Object3d, Shape3d, SkyLighting3d,
     SkyPreset3d, Terrain3d, Transform3d,
+};
+pub use mechanics::{
+    resolve_mechanic_def, validate_attachment_against_def, validate_mechanic_defs,
+    MechanicAttachment, MechanicDef, MechanicError, MechanicParamDef, MechanicParamKind,
+    MechanicParamValue, MechanicScope, MechanicScriptSource,
 };
 pub use scene::{
     AnimationTrigger, AnimationTriggerCondition, AudioSource, Camera2D, Collider, EntityId,
@@ -54,6 +60,8 @@ pub struct Project {
     pub asset_root: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_map: Option<InputMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicDef>,
 }
 
 impl Project {
@@ -64,6 +72,7 @@ impl Project {
             entry_scene: None,
             asset_root: None,
             input_map: None,
+            mechanics: Vec::new(),
         }
     }
 
@@ -75,6 +84,8 @@ impl Project {
     }
 
     pub fn to_ron(&self) -> Result<String, ron::Error> {
+        validate_mechanic_defs(&self.mechanics)
+            .map_err(|error| ron::Error::Message(format!("project mechanics: {error}")))?;
         for scene in &self.scenes {
             scene
                 .validate_world()

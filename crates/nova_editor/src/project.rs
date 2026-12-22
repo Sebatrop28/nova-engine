@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use nova_core::Scene;
+use nova_core::{MechanicDef, Scene};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -29,6 +29,8 @@ pub(crate) struct ProjectManifest {
     pub(crate) version: u32,
     pub(crate) name: String,
     pub(crate) entry_scene: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) mechanics: Vec<MechanicDef>,
 }
 
 impl ProjectManifest {
@@ -93,6 +95,7 @@ pub(crate) fn create_project(
         version: VERSION,
         name: name.into(),
         entry_scene: MAIN_SCENE.into(),
+        mechanics: Vec::new(),
     };
     let manifest_text =
         ron::to_string(&manifest).map_err(|error| UiMessage::from(error.to_string()))?;
@@ -731,6 +734,7 @@ mod tests {
                     version,
                     name: name.into(),
                     entry_scene: entry.into(),
+                    mechanics: Vec::new(),
                 })
                 .unwrap(),
             )

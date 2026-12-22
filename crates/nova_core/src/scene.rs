@@ -1,5 +1,7 @@
 use crate::{
-    CharacterTemplate, Damage, Environment, Health, Level3d, Stage, Tilemap, TilemapError,
+    validate_attachment_against_def, validate_mechanic_defs, CharacterTemplate, Damage,
+    Environment, Health, Level3d, MechanicAttachment, MechanicDef, MechanicError, Stage, Tilemap,
+    TilemapError,
 };
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
@@ -332,6 +334,8 @@ pub struct SceneEntity {
     pub audio_source: Option<AudioSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     character: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicAttachment>,
 }
 
 impl SceneEntity {
@@ -363,6 +367,10 @@ pub struct Scene {
     pub stage: Option<Stage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<Environment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_mechanics: Vec<MechanicAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level_3d: Option<Level3d>,
 }
@@ -378,6 +386,8 @@ impl Scene {
             characters: BTreeMap::new(),
             stage: None,
             environment: None,
+            mechanics: Vec::new(),
+            world_mechanics: Vec::new(),
             level_3d: None,
         }
     }
@@ -481,6 +491,10 @@ impl Scene {
         Some(&mut self.entity_mut(id)?.audio_source)
     }
 
+    pub fn mechanics_mut(&mut self, id: EntityId) -> Option<&mut Vec<MechanicAttachment>> {
+        Some(&mut self.entity_mut(id)?.mechanics)
+    }
+
     pub fn spawn(
         &mut self,
         name: impl Into<String>,
@@ -511,6 +525,7 @@ impl Scene {
             sprite_animation: None,
             audio_source: None,
             character: None,
+            mechanics: Vec::new(),
         });
         Ok(id)
     }
@@ -622,6 +637,8 @@ impl Scene {
             &self.entities,
             self.stage.as_ref(),
             self.environment.as_ref(),
+            &self.mechanics,
+            &self.world_mechanics,
             self.level_3d.as_ref(),
         )
     }
@@ -642,6 +659,10 @@ struct SceneFile {
     stage: Option<Stage>,
     #[serde(default)]
     environment: Option<Environment>,
+    #[serde(default)]
+    mechanics: Vec<MechanicDef>,
+    #[serde(default)]
+    world_mechanics: Vec<MechanicAttachment>,
     #[serde(default)]
     level_3d: Option<Level3d>,
 }
@@ -742,6 +763,8 @@ impl TryFrom<SceneFile> for Scene {
             &file.entities,
             file.stage.as_ref(),
             file.environment.as_ref(),
+            &file.mechanics,
+            &file.world_mechanics,
             file.level_3d.as_ref(),
         )?;
         Ok(Self {
@@ -753,6 +776,8 @@ impl TryFrom<SceneFile> for Scene {
             characters: file.characters,
             stage: file.stage,
             environment: file.environment,
+            mechanics: file.mechanics,
+            world_mechanics: file.world_mechanics,
             level_3d: file.level_3d,
         })
     }
@@ -775,6 +800,8 @@ fn validate_world(
     entities: &[SceneEntity],
     stage: Option<&Stage>,
     environment: Option<&Environment>,
+    mechanics: &[MechanicDef],
+    world_mechanics: &[MechanicAttachment],
     level_3d: Option<&Level3d>,
 ) -> Result<(), SceneError> {
     for (key, template) in characters {
@@ -792,6 +819,33 @@ fn validate_world(
         environment
             .validate()
             .map_err(SceneError::InvalidEnvironment)?;
+    }
+    validate_mechanic_defs(mechanics).map_err(SceneError::InvalidMechanic)?;
+    for attachment in world_mechanics {
+        attachment
+            .validate_standalone()
+            .map_err(SceneError::InvalidMechanic)?;
+        if let Some(def) = mechanics
+            .iter()
+            .find(|def| def.id == attachment.mechanic_id)
+        {
+            validate_attachment_against_def(attachment, def, true)
+                .map_err(SceneError::InvalidMechanic)?;
+        }
+    }
+    for entity in entities {
+        for attachment in &entity.mechanics {
+            attachment
+                .validate_standalone()
+                .map_err(SceneError::InvalidMechanic)?;
+            if let Some(def) = mechanics
+                .iter()
+                .find(|def| def.id == attachment.mechanic_id)
+            {
+                validate_attachment_against_def(attachment, def, false)
+                    .map_err(SceneError::InvalidMechanic)?;
+            }
+        }
     }
     if let Some(level) = level_3d {
         level.validate().map_err(SceneError::InvalidLevel3d)?;
@@ -822,6 +876,7 @@ pub enum SceneError {
     InvalidStage(&'static str),
     UnknownSpawnPoint(String),
     InvalidEnvironment(&'static str),
+    InvalidMechanic(MechanicError),
     InvalidLevel3d(String),
     UnknownEntity(EntityId),
     Cycle(EntityId),
@@ -879,6 +934,7 @@ impl fmt::Display for SceneError {
             Self::InvalidStage(reason) => write!(f, "invalid stage: {reason}"),
             Self::UnknownSpawnPoint(point) => write!(f, "unknown stage spawn point {point:?}"),
             Self::InvalidEnvironment(reason) => write!(f, "invalid environment: {reason}"),
+            Self::InvalidMechanic(error) => write!(f, "invalid scene mechanic: {error}"),
             Self::InvalidLevel3d(reason) => write!(f, "invalid 3D level: {reason}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
@@ -893,6 +949,7 @@ impl std::error::Error for SceneError {
             Self::Decode(error) => Some(error),
             Self::Encode(error) => Some(error),
             Self::InvalidTilemap(error) => Some(error),
+            Self::InvalidMechanic(error) => Some(error),
             _ => None,
         }
     }
