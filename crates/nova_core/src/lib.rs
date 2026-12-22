@@ -4,6 +4,7 @@ use std::path::PathBuf;
 mod combat;
 pub mod database;
 mod input;
+pub mod mechanics;
 mod scene;
 pub mod tilemap;
 mod world;
@@ -17,6 +18,11 @@ pub use database::{
     DATABASE_FILE_NAME, DATABASE_VERSION, SAVE_SLOT_VERSION,
 };
 pub use input::{InputKey, InputMap, InputState};
+pub use mechanics::{
+    resolve_mechanic_def, validate_attachment_against_def, validate_mechanic_defs,
+    MechanicAttachment, MechanicDef, MechanicError, MechanicParamDef, MechanicParamKind,
+    MechanicParamValue, MechanicScope, MechanicScriptSource,
+};
 pub use scene::{
     AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,
     Sprite, SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
@@ -48,6 +54,8 @@ pub struct Project {
     pub asset_root: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_map: Option<InputMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicDef>,
 }
 
 impl Project {
@@ -58,6 +66,7 @@ impl Project {
             entry_scene: None,
             asset_root: None,
             input_map: None,
+            mechanics: Vec::new(),
         }
     }
 
@@ -69,6 +78,8 @@ impl Project {
     }
 
     pub fn to_ron(&self) -> Result<String, ron::Error> {
+        validate_mechanic_defs(&self.mechanics)
+            .map_err(|error| ron::Error::Message(format!("project mechanics: {error}")))?;
         for scene in &self.scenes {
             scene
                 .validate_world()

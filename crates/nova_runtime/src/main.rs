@@ -1,6 +1,7 @@
 mod animation;
 mod audio;
 mod input;
+mod mechanics;
 mod physics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod playback_tests;
@@ -453,16 +454,22 @@ fn run(args: Args) -> Result<AppExit, String> {
     #[cfg(nova_runtime_rpg)]
     let map_loader =
         rpg_runtime::native_map_loader(file_path.clone(), root.clone(), game_root_for_maps);
-    let input_map = input::GameInputMap(
-        args.load_input_map(project.and_then(|(_, project)| project.input_map))?,
-    );
+    let (project_input_map, project_mechanics) = match project {
+        Some((project_root, project)) => (
+            project.input_map,
+            mechanics::ProjectMechanics::new(Some(project_root), project.mechanics),
+        ),
+        None => (None, mechanics::ProjectMechanics::default()),
+    };
+    let input_map = input::GameInputMap(args.load_input_map(project_input_map)?);
     let textures = SpriteTextures::resolve(&scene, &root)?;
     let audio = AudioAssets::resolve(&scene, &root)?;
     if args.headless {
         let mut app = headless_app_with_script_root(scene, file_path.clone());
         app.insert_resource(textures)
             .insert_resource(audio)
-            .insert_resource(input_map);
+            .insert_resource(input_map)
+            .insert_resource(project_mechanics);
         #[cfg(nova_runtime_rpg)]
         app.insert_resource(map_loader)
             .insert_resource(rpg_runtime::SaveRoot(save_root))
@@ -514,6 +521,7 @@ fn run(args: Args) -> Result<AppExit, String> {
         .insert_resource(textures)
         .insert_resource(audio)
         .insert_resource(input_map)
+        .insert_resource(project_mechanics)
         .register_asset_source(
             IMPORTED_SOURCE,
             AssetSource::build().with_reader(AssetSource::get_default_reader(root.into())),
@@ -548,6 +556,8 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.init_resource::<ButtonInput<KeyCode>>();
     app.init_resource::<input::GameInputMap>();
     app.init_resource::<input::GameInput>();
+    app.init_resource::<mechanics::ProjectMechanics>();
+    app.insert_non_send_resource(mechanics::GameMechanics::new(script_root.clone()));
     app.insert_non_send_resource(scripting::GameScripts::new(script_root));
     app.add_systems(
         Startup,
@@ -555,6 +565,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
             spawn_scene,
             start_scripts,
             scripting::apply_playback_commands,
+            mechanics::apply_playback_commands,
         )
             .chain(),
     );
@@ -564,6 +575,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
             step_physics,
             animation::advance_animations,
             scripting::apply_playback_commands,
+            mechanics::apply_playback_commands,
         )
             .chain(),
     );
@@ -573,6 +585,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
             input::sample_keyboard,
             update_scripts,
             scripting::apply_playback_commands,
+            mechanics::apply_playback_commands,
             audio::sync_audio,
         )
             .chain(),
@@ -600,7 +613,11 @@ fn spawn_scene(
     (textures, audio, mut clear_color): (Res<SpriteTextures>, Res<AudioAssets>, ResMut<ClearColor>),
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
-    mut scripts: NonSendMut<scripting::GameScripts>,
+    (mut scripts, mut mechanics, project_mechanics): (
+        NonSendMut<scripting::GameScripts>,
+        NonSendMut<mechanics::GameMechanics>,
+        Res<mechanics::ProjectMechanics>,
+    ),
     #[cfg(nova_runtime_rpg)] rpg_state: Res<nova_runtime::rpg::RpgState>,
 ) {
     info!("Starting scene: {}", scene.0.name);
@@ -712,8 +729,13 @@ fn spawn_scene(
         );
     }
     #[cfg(nova_runtime_rpg)]
-    scripts.sync_rpg_state(rpg_runtime::script_state(&rpg_state));
+    {
+        let state = rpg_runtime::script_state(&rpg_state);
+        scripts.sync_rpg_state(state.clone());
+        mechanics.sync_rpg_state(state);
+    }
     scripts.attach(&scene.0, &entities);
+    mechanics.attach(&scene.0, &entities, &project_mechanics);
 }
 
 fn tint_color(color: Color, tint: [f32; 3]) -> Color {
@@ -731,25 +753,25 @@ fn tint_color(color: Color, tint: [f32; 3]) -> Color {
 
 fn start_scripts(
     mut scripts: NonSendMut<scripting::GameScripts>,
+    mut mechanics: NonSendMut<mechanics::GameMechanics>,
     mut transforms: Query<&mut Transform>,
     mut health: Query<&mut Vitality>,
 ) {
     scripts.run_start(&mut transforms, &mut health);
+    mechanics.run_start(&mut transforms, &mut health);
 }
 
 fn update_scripts(
     time: Res<Time>,
     input: Res<input::GameInput>,
     mut scripts: NonSendMut<scripting::GameScripts>,
+    mut mechanics: NonSendMut<mechanics::GameMechanics>,
     mut transforms: Query<&mut Transform>,
     mut health: Query<&mut Vitality>,
 ) {
-    scripts.run_update(
-        time.delta_secs_f64(),
-        &input.0,
-        &mut transforms,
-        &mut health,
-    );
+    let dt = time.delta_secs_f64();
+    scripts.run_update(dt, &input.0, &mut transforms, &mut health);
+    mechanics.run_update(dt, &input.0, &mut transforms, &mut health);
 }
 
 impl GamePhysics {
@@ -819,6 +841,7 @@ fn step_physics(
     mut transforms: Query<&mut Transform>,
     mut health: Query<&mut Vitality>,
     mut scripts: NonSendMut<scripting::GameScripts>,
+    mut mechanics: NonSendMut<mechanics::GameMechanics>,
 ) {
     let GamePhysics {
         bodies,
@@ -887,6 +910,13 @@ fn step_physics(
             let (a, b) = contact.pair;
             for (receiver, other) in [(&bindings[a], &bindings[b]), (&bindings[b], &bindings[a])] {
                 scripts.run_contact(
+                    receiver.entity,
+                    &other.name,
+                    contact.is_trigger,
+                    &mut transforms,
+                    &mut health,
+                );
+                mechanics.run_contact(
                     receiver.entity,
                     &other.name,
                     contact.is_trigger,

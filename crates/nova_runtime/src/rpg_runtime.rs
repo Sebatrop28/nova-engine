@@ -1,6 +1,6 @@
 use super::{
-    scripting::GameScripts, spawn_scene, start_scripts, AudioAssets, GamePhysics, GameScene,
-    SpriteTextures,
+    mechanics::GameMechanics, scripting::GameScripts, spawn_scene, start_scripts, AudioAssets,
+    GamePhysics, GameScene, SpriteTextures,
 };
 use bevy::prelude::*;
 use nova_core::{EntityId, RpgDatabase, Scene};
@@ -195,23 +195,34 @@ fn show_rpg_overlay(
 }
 
 fn apply_event_commands(world: &mut World) {
-    let commands = world
+    let script_commands = world
         .non_send_resource_mut::<GameScripts>()
         .drain_rpg_commands();
-    for (sender, command) in commands {
-        if let Err(error) = apply_event(world, sender, command) {
+    for (sender, command) in script_commands {
+        if let Err(error) = apply_event(world, Some(sender), command) {
             warn!("RPG event on entity {sender}: {error}");
+        }
+    }
+    let mechanic_commands = world
+        .non_send_resource_mut::<GameMechanics>()
+        .drain_rpg_commands();
+    for (sender, label, command) in mechanic_commands {
+        if let Err(error) = apply_event(world, sender, command) {
+            warn!("RPG event on {label}: {error}");
         }
     }
     let state = script_state(world.resource::<RpgState>());
     world
         .non_send_resource_mut::<GameScripts>()
+        .sync_rpg_state(state.clone());
+    world
+        .non_send_resource_mut::<GameMechanics>()
         .sync_rpg_state(state);
 }
 
 fn apply_event(
     world: &mut World,
-    sender: EntityId,
+    sender: Option<EntityId>,
     command: RpgEventCommand,
 ) -> Result<(), String> {
     match command {
@@ -276,13 +287,16 @@ fn apply_event(
             if !world.contains_resource::<MapLoader>() {
                 return Err("map transfer is unavailable on this platform".into());
             }
-            let player = world
-                .resource::<GameScene>()
-                .0
-                .entities()
+            let entities = world.resource::<GameScene>().0.entities();
+            let player = entities
                 .iter()
                 .find(|entity| entity.name == "Player")
-                .map_or(sender, |entity| entity.id());
+                .map(|entity| entity.id())
+                .or(sender)
+                .or_else(|| entities.first().map(|entity| entity.id()))
+                .ok_or_else(|| {
+                    "map transfer requires at least one entity in the scene".to_owned()
+                })?;
             let position = [x as f32, y as f32];
             if position.iter().any(|value| !value.is_finite()) {
                 return Err("map transfer coordinates are out of range".into());
@@ -425,6 +439,7 @@ fn apply_map_transfer(world: &mut World) {
     world.insert_resource(GamePhysics::default());
     world.insert_resource(loaded.textures);
     world.insert_resource(loaded.audio);
+    world.insert_non_send_resource(GameMechanics::new(loaded.script_root.clone()));
     world.insert_non_send_resource(GameScripts::new(loaded.script_root));
     world
         .run_system_cached(spawn_scene)

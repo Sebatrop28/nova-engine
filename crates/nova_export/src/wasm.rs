@@ -84,7 +84,11 @@ fn web_runtime() -> Result<String, ExportError> {
         r#"    let project = nova_core::Project::from_ron(content::PROJECT)
         .map_err(|error| JsError::new(&error.to_string()))?;
     runtime_app(scene, content::SCENE_DIR.into())
-        .insert_resource(super::input::GameInputMap(project.input_map.unwrap_or_default()))"#,
+        .insert_resource(super::input::GameInputMap(project.input_map.unwrap_or_default()))
+        .insert_resource(super::mechanics::ProjectMechanics {
+            project_root: None,
+            definitions: project.mechanics,
+        })"#,
         1,
     ))
 }
@@ -94,21 +98,26 @@ fn web_content(project: &ValidatedProject) -> Result<String, ExportError> {
     let directory = entry.rsplit_once('/').expect("validated scene path").0;
     let path = project.root.join(entry);
     let scene = at(&path, Scene::load(&path))?;
-    let scripts: BTreeSet<_> = scene
+    let mut scripts: BTreeSet<String> = scene
         .entities()
         .iter()
         .filter_map(|entity| {
             scene
                 .entity_script(entity)
-                .map(|script| script.path.as_str())
+                .map(|script| format!("{directory}/{}", script.path))
         })
         .collect();
+    scripts.extend(crate::mechanics::collect_wasm_mechanic_scripts(
+        &project.root,
+        directory,
+        &scene,
+        &project.manifest.mechanics,
+    ));
     let mut source = format!(
         "pub(super) const SCENE: &str = include_str!({:?});\npub(super) const SCENE_DIR: &str = {directory:?};\npub(super) const SCRIPTS: &[(&str, &str)] = &[\n",
         format!("../../../../{entry}"),
     );
-    for script in scripts {
-        let relative = format!("{directory}/{script}");
+    for relative in scripts {
         writeln!(
             source,
             "    ({relative:?}, include_str!({:?})),",

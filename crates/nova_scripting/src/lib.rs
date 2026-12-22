@@ -1,4 +1,4 @@
-use nova_core::HealthState;
+use nova_core::{HealthState, MechanicParamValue};
 use rhai::{
     module_resolvers::DummyModuleResolver,
     packages::{
@@ -10,7 +10,7 @@ use rhai::{
 };
 use std::{
     cell::{Ref, RefCell, RefMut},
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt,
     fs::File,
     io::Read,
@@ -19,9 +19,15 @@ use std::{
     sync::Arc,
 };
 
+pub mod mechanics;
 mod rpg;
 pub mod visual;
 
+pub use mechanics::{
+    find_mechanic_template, known_mechanic_api_functions, mechanic_templates,
+    mechanic_templates_for_scope, validate_mechanic_def, validate_mechanic_source,
+    MechanicTemplate, MechanicValidationIssue, MechanicValidationReport, ValidationSeverity,
+};
 pub use rpg::{RpgEventCommand, RpgState, RpgStateError, MAX_RPG_EVENT_COMMANDS};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -162,6 +168,7 @@ struct HostState {
     logs: Vec<LogEntry>,
     commands: VecDeque<ScriptCommand>,
     numbers: HashMap<String, FLOAT>,
+    params: BTreeMap<String, MechanicParamValue>,
     rpg: rpg::RpgHost,
 }
 
@@ -261,7 +268,14 @@ impl ScriptInstance {
         transform: Transform2d,
         health: Option<HealthState>,
     ) -> Result<Self, ScriptError> {
-        Self::initialize(name.into(), source, transform, health, RpgState::default())
+        Self::initialize(
+            name.into(),
+            source,
+            transform,
+            health,
+            RpgState::default(),
+            BTreeMap::new(),
+        )
     }
 
     /// Compiles a script with RPG state available even to its top-level statements.
@@ -271,7 +285,14 @@ impl ScriptInstance {
         transform: Transform2d,
         rpg_state: RpgState,
     ) -> Result<Self, ScriptError> {
-        Self::initialize(name.into(), source, transform, None, rpg_state)
+        Self::initialize(
+            name.into(),
+            source,
+            transform,
+            None,
+            rpg_state,
+            BTreeMap::new(),
+        )
     }
 
     pub fn from_source_with_host_state(
@@ -281,7 +302,27 @@ impl ScriptInstance {
         health: Option<HealthState>,
         rpg_state: RpgState,
     ) -> Result<Self, ScriptError> {
-        Self::initialize(name.into(), source, transform, health, rpg_state)
+        Self::initialize(
+            name.into(),
+            source,
+            transform,
+            health,
+            rpg_state,
+            BTreeMap::new(),
+        )
+    }
+
+    /// Compiles a mechanic script with typed parameters injected into both `param*()` host calls
+    /// and top-level/global Rhai constants.
+    pub fn from_source_with_params(
+        name: impl Into<String>,
+        source: &str,
+        transform: Transform2d,
+        health: Option<HealthState>,
+        rpg_state: RpgState,
+        params: BTreeMap<String, MechanicParamValue>,
+    ) -> Result<Self, ScriptError> {
+        Self::initialize(name.into(), source, transform, health, rpg_state, params)
     }
 
     fn initialize(
@@ -290,6 +331,7 @@ impl ScriptInstance {
         transform: Transform2d,
         health: Option<HealthState>,
         rpg_state: RpgState,
+        params: BTreeMap<String, MechanicParamValue>,
     ) -> Result<Self, ScriptError> {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(ScriptError::source_too_large(&name));
@@ -300,6 +342,7 @@ impl ScriptInstance {
             logs: Vec::new(),
             commands: VecDeque::new(),
             numbers: HashMap::new(),
+            params: params.clone(),
             rpg: rpg::RpgHost::new(rpg_state),
         }));
         let mut engine = sandbox_engine();
@@ -327,6 +370,9 @@ impl ScriptInstance {
             }
         }
         let mut scope = Scope::new();
+        for (param_name, value) in &params {
+            scope.push_constant(param_name.clone(), param_to_dynamic(value));
+        }
         engine
             .run_ast_with_scope(&mut scope, &ast)
             .and_then(|()| validate_scope(&engine, &scope))
@@ -647,6 +693,96 @@ fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
             }
         });
     }
+    bind_params(engine, host);
+}
+
+fn param_to_dynamic(value: &MechanicParamValue) -> Dynamic {
+    match value {
+        MechanicParamValue::Float(v) => Dynamic::from_float(*v),
+        MechanicParamValue::Int(v) => Dynamic::from_int(*v),
+        MechanicParamValue::Bool(v) => Dynamic::from_bool(*v),
+        MechanicParamValue::String(v) => Dynamic::from(v.clone()),
+    }
+}
+
+fn bind_params(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
+    let state = Rc::clone(host);
+    engine.register_fn("has_param", move |name: &str| -> bool {
+        state.borrow().params.contains_key(name)
+    });
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "param",
+        move |name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+            state
+                .borrow()
+                .params
+                .get(name)
+                .map(param_to_dynamic)
+                .ok_or_else(|| format!("unknown mechanic parameter {name:?}").into())
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "param_float",
+        move |name: &str| -> Result<FLOAT, Box<EvalAltResult>> {
+            match state.borrow().params.get(name) {
+                Some(MechanicParamValue::Float(v)) => Ok(*v),
+                Some(MechanicParamValue::Int(v)) => Ok(*v as FLOAT),
+                Some(other) => Err(format!(
+                    "mechanic parameter {name:?} is {}, expected float",
+                    other.kind()
+                )
+                .into()),
+                None => Err(format!("unknown mechanic parameter {name:?}").into()),
+            }
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "param_int",
+        move |name: &str| -> Result<INT, Box<EvalAltResult>> {
+            match state.borrow().params.get(name) {
+                Some(MechanicParamValue::Int(v)) => Ok(*v),
+                Some(other) => Err(format!(
+                    "mechanic parameter {name:?} is {}, expected int",
+                    other.kind()
+                )
+                .into()),
+                None => Err(format!("unknown mechanic parameter {name:?}").into()),
+            }
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "param_bool",
+        move |name: &str| -> Result<bool, Box<EvalAltResult>> {
+            match state.borrow().params.get(name) {
+                Some(MechanicParamValue::Bool(v)) => Ok(*v),
+                Some(other) => Err(format!(
+                    "mechanic parameter {name:?} is {}, expected bool",
+                    other.kind()
+                )
+                .into()),
+                None => Err(format!("unknown mechanic parameter {name:?}").into()),
+            }
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "param_string",
+        move |name: &str| -> Result<String, Box<EvalAltResult>> {
+            match state.borrow().params.get(name) {
+                Some(MechanicParamValue::String(v)) => Ok(v.clone()),
+                Some(other) => Err(format!(
+                    "mechanic parameter {name:?} is {}, expected string",
+                    other.kind()
+                )
+                .into()),
+                None => Err(format!("unknown mechanic parameter {name:?}").into()),
+            }
+        },
+    );
 }
 
 pub fn evaluate_integer(source: &str) -> Result<INT, Box<EvalAltResult>> {
