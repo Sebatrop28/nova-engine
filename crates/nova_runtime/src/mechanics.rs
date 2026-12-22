@@ -19,7 +19,7 @@ use std::{
 use std::{fs, io::ErrorKind, path::Path};
 
 #[cfg(nova_runtime_rpg)]
-type MechanicRpgCommand = (Option<EntityId>, String, RpgEventCommand);
+type MechanicRpgCommand = (u64, Option<EntityId>, String, RpgEventCommand);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechanicPhase {
@@ -220,10 +220,14 @@ impl GameMechanics {
                     self.rpg_state = instance.rpg_state().clone();
                     let label = binding_label(scene_entity_id, entity_name, &def.id);
                     self.rpg_commands.extend(
-                        instance
-                            .drain_rpg_commands()
-                            .into_iter()
-                            .map(|command| (scene_entity_id, label.clone(), command)),
+                        instance.drain_rpg_commands().into_iter().map(|command| {
+                            (
+                                crate::rpg_runtime::next_rpg_command_seq(),
+                                scene_entity_id,
+                                label.clone(),
+                                command,
+                            )
+                        }),
                     );
                     instance
                 };
@@ -360,9 +364,7 @@ impl GameMechanics {
     }
 
     #[cfg(nova_runtime_rpg)]
-    pub(super) fn drain_rpg_commands(
-        &mut self,
-    ) -> Vec<(Option<EntityId>, String, RpgEventCommand)> {
+    pub(super) fn drain_rpg_commands(&mut self) -> Vec<MechanicRpgCommand> {
         std::mem::take(&mut self.rpg_commands)
     }
 }
@@ -484,7 +486,14 @@ fn run_hook(
                 .instance
                 .drain_rpg_commands()
                 .into_iter()
-                .map(|command| (binding.scene_entity_id, label.clone(), command)),
+                .map(|command| {
+                    (
+                        crate::rpg_runtime::next_rpg_command_seq(),
+                        binding.scene_entity_id,
+                        label.clone(),
+                        command,
+                    )
+                }),
         );
     }
     let mut transform_result = Ok(());

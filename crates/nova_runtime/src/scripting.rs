@@ -59,7 +59,7 @@ pub struct GameScripts {
     #[cfg(nova_runtime_rpg)]
     rpg_state: RpgState,
     #[cfg(nova_runtime_rpg)]
-    rpg_commands: Vec<(EntityId, RpgEventCommand)>,
+    rpg_commands: Vec<(u64, EntityId, RpgEventCommand)>,
 }
 
 impl GameScripts {
@@ -104,10 +104,13 @@ impl GameScripts {
                         let mut instance = instance;
                         self.rpg_state = instance.rpg_state().clone();
                         self.rpg_commands.extend(
-                            instance
-                                .drain_rpg_commands()
-                                .into_iter()
-                                .map(|command| (entity.id(), command)),
+                            instance.drain_rpg_commands().into_iter().map(|command| {
+                                (
+                                    crate::rpg_runtime::next_rpg_command_seq(),
+                                    entity.id(),
+                                    command,
+                                )
+                            }),
                         );
                         instance
                     };
@@ -229,7 +232,7 @@ impl GameScripts {
     }
 
     #[cfg(nova_runtime_rpg)]
-    pub(super) fn drain_rpg_commands(&mut self) -> Vec<(EntityId, RpgEventCommand)> {
+    pub(super) fn drain_rpg_commands(&mut self) -> Vec<(u64, EntityId, RpgEventCommand)> {
         std::mem::take(&mut self.rpg_commands)
     }
 }
@@ -286,7 +289,7 @@ fn run_hook(
     transforms: &mut Query<&mut Transform>,
     health: &mut Query<&mut Vitality>,
     errors: &mut Vec<ScriptRuntimeError>,
-    #[cfg(nova_runtime_rpg)] rpg: (&mut RpgState, &mut Vec<(EntityId, RpgEventCommand)>),
+    #[cfg(nova_runtime_rpg)] rpg: (&mut RpgState, &mut Vec<(u64, EntityId, RpgEventCommand)>),
 ) {
     if binding.failed {
         return;
@@ -340,7 +343,13 @@ fn run_hook(
                 .instance
                 .drain_rpg_commands()
                 .into_iter()
-                .map(|command| (binding.scene_entity_id, command)),
+                .map(|command| {
+                    (
+                        crate::rpg_runtime::next_rpg_command_seq(),
+                        binding.scene_entity_id,
+                        command,
+                    )
+                }),
         );
     }
     if let (Some(next_health), Ok(mut target)) =

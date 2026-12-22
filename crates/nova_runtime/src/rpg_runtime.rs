@@ -194,19 +194,28 @@ fn show_rpg_overlay(
     }
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_RPG_COMMAND_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn next_rpg_command_seq() -> u64 {
+    NEXT_RPG_COMMAND_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 fn apply_event_commands(world: &mut World) {
-    let script_commands = world
+    let mut commands: Vec<(u64, Option<EntityId>, String, RpgEventCommand)> = world
         .non_send_resource_mut::<GameScripts>()
-        .drain_rpg_commands();
-    for (sender, command) in script_commands {
-        if let Err(error) = apply_event(world, Some(sender), command) {
-            warn!("RPG event on entity {sender}: {error}");
-        }
-    }
-    let mechanic_commands = world
-        .non_send_resource_mut::<GameMechanics>()
-        .drain_rpg_commands();
-    for (sender, label, command) in mechanic_commands {
+        .drain_rpg_commands()
+        .into_iter()
+        .map(|(seq, sender, command)| (seq, Some(sender), format!("entity {sender}"), command))
+        .collect();
+    commands.extend(
+        world
+            .non_send_resource_mut::<GameMechanics>()
+            .drain_rpg_commands(),
+    );
+    commands.sort_by_key(|(seq, _, _, _)| *seq);
+    for (_, sender, label, command) in commands {
         if let Err(error) = apply_event(world, sender, command) {
             warn!("RPG event on {label}: {error}");
         }
