@@ -1091,10 +1091,15 @@ impl Editor {
 
     fn has_unsaved_changes(&self, document: &Document) -> bool {
         document.dirty()
+            || self.has_unapplied_panel_drafts(document)
             || self.studio.has_pending_character_name(document)
             || self.animation_studio.has_unsaved_draft()
             || self.tilemap.dirty()
             || self.database.dirty()
+    }
+
+    fn has_unapplied_panel_drafts(&self, document: &Document) -> bool {
+        self.mechanics.has_unapplied_draft(document) || self.level3d.has_unapplied_draft(document)
     }
 
     fn save_project_mechanics(&mut self, document: &mut Document) -> bool {
@@ -1172,6 +1177,11 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
+                if self.has_unapplied_panel_drafts(document) {
+                    self.report(message!(ApplyPanelDraftsBeforeQuit));
+                    self.dialog = Some(FileDialog::Quit);
+                    return false;
+                }
                 let scene_dirty = document.scene_dirty()
                     || self.studio.has_pending_character_name(document)
                     || self.tilemap.embedded_map().is_some();
@@ -1279,11 +1289,21 @@ impl Editor {
             let modal = egui::Modal::new(egui::Id::new("scene_quit")).show(ctx, |ui| {
                 ui.heading(t(TextKey::QuitEditor));
                 ui.label(t(TextKey::SaveBeforeQuit));
+                let unapplied = self.has_unapplied_panel_drafts(document);
+                if unapplied {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        t(TextKey::ApplyPanelDraftsBeforeQuit),
+                    );
+                }
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(t(TextKey::Save)).clicked() {
+                    if ui
+                        .add_enabled(!unapplied, Button::new(t(TextKey::Save)))
+                        .clicked()
+                    {
                         Some(QuitDecision::Save)
                     } else if ui.button(t(TextKey::Discard)).clicked() {
                         Some(QuitDecision::Discard)

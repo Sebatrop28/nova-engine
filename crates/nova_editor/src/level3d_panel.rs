@@ -25,6 +25,10 @@ const SHAPES: [(Shape3d, TextKey); 6] = [
 ];
 
 impl Level3dPanel {
+    pub(crate) fn has_unapplied_draft(&self, doc: &Document) -> bool {
+        self.original == doc.scene().level_3d && self.draft != self.original
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
@@ -864,6 +868,23 @@ fn ring_faces(rings: &[Vec<Vec3>], caps: bool) -> Vec<Vec<Vec3>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unapplied_level_changes_are_distinct_from_saved_scene_data() {
+        let mut scene = nova_core::Scene::new("test");
+        let level = Level3d::default();
+        scene.level_3d = Some(level.clone());
+        let doc = Document::new(scene, None);
+        let mut panel = Level3dPanel {
+            original: Some(level.clone()),
+            draft: Some(level),
+            ..Default::default()
+        };
+        assert!(!panel.has_unapplied_draft(&doc));
+        panel.draft.as_mut().unwrap().terrain.elevation = 1.0;
+        assert!(panel.has_unapplied_draft(&doc));
+        assert!(!doc.dirty());
+    }
 
     #[test]
     fn camera_presets_project_their_target_to_the_center() {

@@ -161,6 +161,7 @@ catalog! {
     DiscardAndOpen => ("Discard and Open", "Descartar y abrir", "Descartar e abrir", "Ignorer et ouvrir", "Verwerfen und öffnen"),
     DiscardAndCreate => ("Discard and Create", "Descartar y crear", "Descartar e criar", "Ignorer et créer", "Verwerfen und erstellen"),
     QuitEditor => ("Quit NOVA Editor?", "¿Salir de NOVA Editor?", "Sair do NOVA Editor?", "Quitter NOVA Editor ?", "NOVA Editor beenden?"),
+    ApplyPanelDraftsBeforeQuit => ("Cancel and apply your Mechanics or 3D Levels drafts before saving and quitting.", "Cancela y aplica los borradores de Mecánicas o Niveles 3D antes de guardar y salir.", "Cancele e aplique os rascunhos de Mecânicas ou Níveis 3D antes de salvar e sair.", "Annulez et appliquez les brouillons des onglets Mécaniques ou Niveaux 3D avant d’enregistrer et de quitter.", "Brich ab und übernimm die Entwürfe in Mechaniken oder 3D-Level, bevor du speicherst und beendest."),
     SaveBeforeQuit => (
         "Save changes to the current scene before quitting?",
         "¿Guardar los cambios de la escena actual antes de salir?",

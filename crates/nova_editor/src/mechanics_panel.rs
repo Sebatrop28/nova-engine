@@ -85,6 +85,18 @@ fn template_key(id: &str) -> TextKey {
 }
 
 impl MechanicsPanel {
+    pub(crate) fn has_unapplied_draft(&self, doc: &Document) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            let current = self.editing.as_ref().and_then(|id| {
+                self.storage
+                    .definitions(doc)
+                    .iter()
+                    .find(|def| &def.id == id)
+            });
+            (self.editing.is_none() || current.is_some()) && current != Some(draft)
+        })
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
@@ -729,6 +741,21 @@ pub(crate) fn attachments(
 mod tests {
     use super::*;
     use nova_scripting::mechanics::find_mechanic_template;
+
+    #[test]
+    fn new_mechanic_draft_is_unapplied() {
+        let doc = Document::new(Scene::new("test"), None);
+        let panel = MechanicsPanel {
+            draft: Some(
+                find_mechanic_template("player_dash")
+                    .unwrap()
+                    .to_mechanic_def(),
+            ),
+            ..Default::default()
+        };
+        assert!(!MechanicsPanel::default().has_unapplied_draft(&doc));
+        assert!(panel.has_unapplied_draft(&doc));
+    }
 
     #[cfg(unix)]
     #[test]
