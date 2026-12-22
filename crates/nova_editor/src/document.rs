@@ -594,6 +594,7 @@ mod tests {
             )]
             .into(),
             initial_clip: "idle".into(),
+            triggers: Vec::new(),
         });
         doc.edit(draft.clone()).unwrap();
         let added = doc.scene().clone();

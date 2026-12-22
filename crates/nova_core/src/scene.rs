@@ -60,6 +60,56 @@ pub struct SpriteAnimation {
     pub frames: SpriteFrames,
     pub clips: BTreeMap<String, SpriteClip>,
     pub initial_clip: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<AnimationTrigger>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct AnimationTrigger {
+    pub condition: AnimationTriggerCondition,
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to_clip: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub priority: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum AnimationTriggerCondition {
+    OnStart,
+    OnTimer {
+        interval_secs: f32,
+        #[serde(default = "default_true")]
+        repeating: bool,
+    },
+    OnTriggerEnter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other_name: Option<String>,
+    },
+    OnCollisionEnter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other_name: Option<String>,
+    },
+    OnIdle,
+    OnMove,
+    OnInteract,
+    OnAttack,
+    OnInputAction {
+        action: String,
+        #[serde(default)]
+        just_pressed: bool,
+    },
+    OnCustomEvent {
+        name: String,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -115,7 +165,7 @@ impl SpriteFrames {
 }
 
 impl SpriteAnimation {
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+    pub fn validate(&self) -> Result<(), &'static str> {
         if !self.clips.contains_key(&self.initial_clip) {
             return Err("initial clip must name a defined clip");
         }
@@ -129,6 +179,50 @@ impl SpriteAnimation {
                 .any(|&index| self.frames.rect(index).is_none())
             {
                 return Err("clip references an invalid frame rectangle");
+            }
+        }
+        for trigger in &self.triggers {
+            if !self.clips.contains_key(&trigger.clip) {
+                return Err("animation trigger clip must name a defined clip");
+            }
+            if let Some(return_clip) = &trigger.return_to_clip {
+                if !self.clips.contains_key(return_clip) {
+                    return Err("animation trigger return_to_clip must name a defined clip");
+                }
+            }
+            match &trigger.condition {
+                AnimationTriggerCondition::OnTimer { interval_secs, .. } => {
+                    if !interval_secs.is_finite() || *interval_secs <= 0.0 {
+                        return Err("timer animation trigger requires a positive finite interval");
+                    }
+                }
+                AnimationTriggerCondition::OnTriggerEnter {
+                    other_name: Some(name),
+                }
+                | AnimationTriggerCondition::OnCollisionEnter {
+                    other_name: Some(name),
+                } => {
+                    if name.trim().is_empty() {
+                        return Err("trigger/collision filter name must not be blank");
+                    }
+                }
+                AnimationTriggerCondition::OnInputAction { action, .. } => {
+                    if action.trim().is_empty() {
+                        return Err("input action animation trigger requires a non-empty action");
+                    }
+                }
+                AnimationTriggerCondition::OnCustomEvent { name } => {
+                    if name.trim().is_empty() {
+                        return Err("custom event animation trigger requires a non-empty name");
+                    }
+                }
+                AnimationTriggerCondition::OnStart
+                | AnimationTriggerCondition::OnTriggerEnter { other_name: None }
+                | AnimationTriggerCondition::OnCollisionEnter { other_name: None }
+                | AnimationTriggerCondition::OnIdle
+                | AnimationTriggerCondition::OnMove
+                | AnimationTriggerCondition::OnInteract
+                | AnimationTriggerCondition::OnAttack => {}
             }
         }
         Ok(())
@@ -1381,5 +1475,100 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn sprite_animation_triggers_are_backwards_compatible_and_validated() {
+        let legacy = Scene::from_ron(
+            r#"(
+                version: 2,
+                name: "Anim",
+                next_entity_id: 2,
+                entities: [(
+                    id: 1,
+                    name: "Hero",
+                    transform: (translation: (0.0, 0.0), rotation: 0.0, scale: (1.0, 1.0)),
+                    sprite: Some((asset_path: Some("hero.png"), color: (1.0, 1.0, 1.0, 1.0), size: (16.0, 16.0))),
+                    sprite_animation: Some((
+                        frames: Grid(frame_size: (16, 16), columns: 2, rows: 1),
+                        clips: {"idle": (frames: [0, 1], fps: 6, looping: true)},
+                        initial_clip: "idle",
+                    )),
+                )],
+            )"#,
+        )
+        .unwrap();
+        let anim = legacy.entities()[0].sprite_animation.as_ref().unwrap();
+        assert!(anim.triggers.is_empty());
+        assert!(!legacy.to_ron().unwrap().contains("triggers"));
+
+        let mut scene = legacy;
+        let id = scene.entities()[0].id();
+        let anim = scene.sprite_animation_mut(id).unwrap().as_mut().unwrap();
+        anim.clips.insert(
+            "attack".into(),
+            SpriteClip {
+                frames: vec![1, 0],
+                fps: 10,
+                looping: false,
+            },
+        );
+        anim.triggers = vec![
+            AnimationTrigger {
+                condition: AnimationTriggerCondition::OnStart,
+                clip: "idle".into(),
+                return_to_clip: None,
+                priority: 0,
+            },
+            AnimationTrigger {
+                condition: AnimationTriggerCondition::OnTimer {
+                    interval_secs: 2.5,
+                    repeating: true,
+                },
+                clip: "attack".into(),
+                return_to_clip: Some("idle".into()),
+                priority: 5,
+            },
+            AnimationTrigger {
+                condition: AnimationTriggerCondition::OnInputAction {
+                    action: "jump".into(),
+                    just_pressed: true,
+                },
+                clip: "attack".into(),
+                return_to_clip: Some("idle".into()),
+                priority: 10,
+            },
+            AnimationTrigger {
+                condition: AnimationTriggerCondition::OnCustomEvent {
+                    name: "celebrate".into(),
+                },
+                clip: "attack".into(),
+                return_to_clip: Some("idle".into()),
+                priority: 8,
+            },
+        ];
+        let valid_anim = anim.clone();
+        let encoded = scene.to_ron().unwrap();
+        assert!(encoded.contains("triggers"));
+        assert_eq!(Scene::from_ron(&encoded).unwrap(), scene);
+
+        // Invalid trigger clip is rejected
+        let mut bad = valid_anim.clone();
+        bad.triggers[0].clip = "missing".into();
+        assert!(bad.validate().is_err());
+
+        // Invalid timer interval is rejected
+        let mut bad_timer = valid_anim.clone();
+        bad_timer.triggers[1].condition = AnimationTriggerCondition::OnTimer {
+            interval_secs: 0.0,
+            repeating: false,
+        };
+        assert!(bad_timer.validate().is_err());
+
+        // Blank custom event is rejected
+        let mut bad_event = valid_anim;
+        bad_event.triggers[3].condition =
+            AnimationTriggerCondition::OnCustomEvent { name: "   ".into() };
+        assert!(bad_event.validate().is_err());
     }
 }

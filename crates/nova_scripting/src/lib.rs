@@ -84,6 +84,7 @@ pub struct LogEntry {
 pub enum ScriptCommand {
     PlayAnimation { clip: String },
     StopAnimation,
+    TriggerAnimationEvent { event: String },
     PlayAudio,
     StopAudio,
     SetAudioVolume { volume: f64 },
@@ -656,6 +657,21 @@ fn bind_host(engine: &mut Engine, host: &Rc<RefCell<HostState>>) {
             state
                 .borrow_mut()
                 .queue_command(ScriptCommand::PlayAnimation { clip: clip.into() });
+            Ok(())
+        },
+    );
+    let state = Rc::clone(host);
+    engine.register_fn(
+        "trigger_animation_event",
+        move |event: &str| -> Result<(), Box<EvalAltResult>> {
+            if event.trim().is_empty() || event.len() > MAX_STRING_BYTES {
+                return Err("invalid animation event name".into());
+            }
+            state
+                .borrow_mut()
+                .queue_command(ScriptCommand::TriggerAnimationEvent {
+                    event: event.into(),
+                });
             Ok(())
         },
     );

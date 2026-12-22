@@ -289,6 +289,10 @@ impl VisualScriptEditor {
                     ui.label(t(TextKey::Message));
                     ui.add(egui::TextEdit::singleline(message).desired_width(170.0));
                 }
+                RpgNodeKind::Base(NodeKind::TriggerAnimationEvent { event }) => {
+                    ui.label(t(TextKey::AnimCustomEventName));
+                    ui.add(egui::TextEdit::singleline(event).desired_width(150.0));
+                }
                 RpgNodeKind::Bool(value) => {
                     ui.checkbox(value, t(TextKey::Value));
                 }
@@ -326,8 +330,13 @@ impl VisualScriptEditor {
                 _ => return,
             }
             let changed = *draft != original;
+            let valid = !matches!(
+                draft,
+                RpgNodeKind::Base(NodeKind::TriggerAnimationEvent { event })
+                    if event.trim().is_empty() || event.len() > 4096
+            );
             if ui
-                .add_enabled(changed, Button::new(t(TextKey::Apply)))
+                .add_enabled(changed && valid, Button::new(t(TextKey::Apply)))
                 .clicked()
             {
                 self.document.set_parameters(index, draft.clone());
@@ -859,6 +868,9 @@ fn palette(locale: Locale) -> impl Iterator<Item = RpgNodeKind> {
         NodeKind::Log {
             message: tr(locale, TextKey::DefaultLogMessage).into(),
         },
+        NodeKind::TriggerAnimationEvent {
+            event: "custom".into(),
+        },
     ]
     .into_iter()
     .map(RpgNodeKind::from)
@@ -944,6 +956,7 @@ fn base_node_name(kind: &NodeKind, locale: Locale) -> &'static str {
             NodeKind::Log { .. } => TextKey::NodeLog,
             NodeKind::PlayAnimation { .. } => TextKey::NodePlayAnimation,
             NodeKind::StopAnimation => TextKey::NodeStopAnimation,
+            NodeKind::TriggerAnimationEvent { .. } => TextKey::NodeTriggerAnimationEvent,
             NodeKind::PlayAudio => TextKey::NodePlayAudio,
             NodeKind::StopAudio => TextKey::NodeStopAudio,
             NodeKind::SetAudioVolume => TextKey::NodeSetAudioVolume,

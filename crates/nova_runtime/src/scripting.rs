@@ -1,4 +1,4 @@
-use crate::animation::SpritePlayback;
+use crate::animation::{AnimationRuntimeEvent, SpritePlayback};
 use crate::audio::AudioPlayback;
 use crate::input::ActionFrame;
 use crate::Vitality;
@@ -248,6 +248,11 @@ pub(crate) fn apply_playback_commands(
                 ScriptCommand::StopAnimation => {
                     if let Ok((mut playback, _)) = sprites.get_mut(binding.entity) {
                         playback.stop();
+                    }
+                }
+                ScriptCommand::TriggerAnimationEvent { event } => {
+                    if let Ok((mut playback, _)) = sprites.get_mut(binding.entity) {
+                        playback.push_event(AnimationRuntimeEvent::CustomEvent(event));
                     }
                 }
                 ScriptCommand::PlayAudio => {

@@ -24,8 +24,9 @@ pub use mechanics::{
     MechanicParamValue, MechanicScope, MechanicScriptSource,
 };
 pub use scene::{
-    AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,
-    Sprite, SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
+    AnimationTrigger, AnimationTriggerCondition, AudioSource, Camera2D, Collider, EntityId,
+    RigidBody, Scene, SceneEntity, SceneError, Script, Sprite, SpriteAnimation, SpriteClip,
+    SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,
 };
 pub use tilemap::{
     TileCell, TileCells, TileDirection, TileFlags, TileLayer, TileLayerKind, TilePassability,

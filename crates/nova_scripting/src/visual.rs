@@ -42,6 +42,7 @@ pub enum NodeKind {
     Log { message: String },
     PlayAnimation { clip: String },
     StopAnimation,
+    TriggerAnimationEvent { event: String },
     PlayAudio,
     StopAudio,
     SetAudioVolume,
@@ -165,6 +166,7 @@ impl NodeKind {
             Self::Log { .. }
             | Self::PlayAnimation { .. }
             | Self::StopAnimation
+            | Self::TriggerAnimationEvent { .. }
             | Self::PlayAudio
             | Self::StopAudio => const { &[port("in", Flow)] },
             _ => &[],
@@ -180,6 +182,7 @@ impl NodeKind {
             | Self::Log { .. }
             | Self::PlayAnimation { .. }
             | Self::StopAnimation
+            | Self::TriggerAnimationEvent { .. }
             | Self::PlayAudio
             | Self::StopAudio
             | Self::SetAudioVolume => const { &[port("out", Flow)] },
