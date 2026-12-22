@@ -535,6 +535,14 @@ fn maintain_attachments(
     for id in ids {
         edit(scene.mechanics_mut(id).unwrap(), false);
     }
+    for template in scene.characters_3d.values_mut() {
+        edit(&mut template.mechanics, false);
+    }
+    if let Some(level) = &mut scene.level_3d {
+        for character in level.character.iter_mut().chain(&mut level.npcs) {
+            edit(&mut character.mechanics, false);
+        }
+    }
 }
 
 fn delete_definition(storage: Storage, doc: &mut Document, id: &str) -> Result<(), UiMessage> {
@@ -891,6 +899,62 @@ mod tests {
                 .params
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn mechanic_edit_and_delete_maintain_3d_character_and_template_attachments() {
+        use nova_core::{Character3d, CharacterRole3d, CharacterTemplate3d, Level3d};
+
+        let mut scene = Scene::new("3D mechanics");
+        let mut def = find_mechanic_template("player_dash")
+            .unwrap()
+            .to_mechanic_def();
+        let changed = def.params[0].name.clone();
+        let kept = def.params[1].name.clone();
+        let mut attachment = MechanicAttachment::new(&def.id);
+        for param in &def.params[..2] {
+            attachment
+                .params
+                .insert(param.name.clone(), param.default.clone());
+        }
+        scene.mechanics.push(def.clone());
+        let mut player = Character3d::mannequin("player", CharacterRole3d::Player);
+        player.mechanics.push(attachment);
+        let mut npc = player.clone();
+        npc.role = CharacterRole3d::Npc;
+        npc.mechanics.push(MechanicAttachment::new("unrelated"));
+        scene.characters_3d.insert(
+            "player".into(),
+            CharacterTemplate3d::from_character(&player),
+        );
+        let level = scene.level_3d.insert(Level3d::default());
+        level.character = Some(player);
+        level.npcs = vec![
+            npc,
+            Character3d::mannequin("no mechanic", CharacterRole3d::Npc),
+        ];
+        let mut doc = Document::new(scene, None);
+
+        def.params[0].default = MechanicParamValue::String(String::new());
+        store_definition(Storage::Scene, &mut doc, Some("player_dash"), def).unwrap();
+        let level = doc.scene().level_3d.as_ref().unwrap();
+        for attachments in [
+            &doc.scene().characters_3d["player"].mechanics,
+            &level.character.as_ref().unwrap().mechanics,
+            &level.npcs[0].mechanics,
+        ] {
+            assert!(!attachments[0].params.contains_key(&changed));
+            assert!(attachments[0].params.contains_key(&kept));
+        }
+        assert!(level.npcs[1].mechanics.is_empty());
+        delete_definition(Storage::Scene, &mut doc, "player_dash").unwrap();
+        let level = doc.scene().level_3d.as_ref().unwrap();
+        assert!(doc.scene().characters_3d["player"].mechanics.is_empty());
+        assert!(level.character.as_ref().unwrap().mechanics.is_empty());
+        assert_eq!(
+            level.npcs[0].mechanics,
+            [MechanicAttachment::new("unrelated")]
         );
     }
 
