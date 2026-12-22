@@ -487,19 +487,37 @@ impl AnimationStudio {
             ui.painter()
                 .rect_filled(rect, 4.0, Color32::from_rgb(28, 32, 42));
             if let Some((tex_id, tex_size)) = viewport.sprite_preview(ui, doc, sprite, logs) {
-                if tex_size.x > 0.0 && tex_size.y > 0.0 {
+                let sheet_size = sprite
+                    .asset_id
+                    .as_ref()
+                    .and_then(|id| {
+                        nova_assets::AssetRegistry::load_imported_dir(&doc.asset_root())
+                            .ok()
+                            .and_then(|reg| match reg.get(id).map(|rec| &rec.metadata) {
+                                Some(nova_assets::AssetMetadata::Texture2d {
+                                    width,
+                                    height,
+                                    ..
+                                }) if *width > 0 && *height > 0 => {
+                                    Some(Vec2::new(*width as f32, *height as f32))
+                                }
+                                _ => None,
+                            })
+                    })
+                    .unwrap_or(tex_size);
+                if sheet_size.x > 0.0 && sheet_size.y > 0.0 {
                     let frame_idx = clip.frames.get(self.preview_frame).copied().unwrap_or(0);
                     let uv = anim.frames.rect(frame_idx).map_or(
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         |r| {
                             Rect::from_min_max(
                                 Pos2::new(
-                                    r.origin[0] as f32 / tex_size.x,
-                                    r.origin[1] as f32 / tex_size.y,
+                                    r.origin[0] as f32 / sheet_size.x,
+                                    r.origin[1] as f32 / sheet_size.y,
                                 ),
                                 Pos2::new(
-                                    (r.origin[0] + r.size[0]) as f32 / tex_size.x,
-                                    (r.origin[1] + r.size[1]) as f32 / tex_size.y,
+                                    (r.origin[0] + r.size[0]) as f32 / sheet_size.x,
+                                    (r.origin[1] + r.size[1]) as f32 / sheet_size.y,
                                 ),
                             )
                         },
