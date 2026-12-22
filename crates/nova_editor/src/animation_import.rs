@@ -449,14 +449,25 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
         let fps = (100.0 / min_cs as f32).round().clamp(1.0, 60.0) as u32;
         (fps, (0..frames.len() as u32).collect())
     } else {
-        let fps = (100.0 / min_cs as f32).round().clamp(1.0, 30.0) as u32;
+        const MAX_CLIP_ENTRIES: usize = 512;
+        let total_cs: f32 = normalized_delays.iter().map(|&d| d as f32).sum();
+        let min_step_cs = (100.0 / 30.0_f32).max(min_cs as f32);
+        let budget_step_cs =
+            total_cs / (MAX_CLIP_ENTRIES.saturating_sub(frames.len()).max(1) as f32);
+        let step_cs = min_step_cs.max(budget_step_cs);
+        let fps = (100.0 / step_cs).round().clamp(1.0, 30.0) as u32;
+        let effective_step_cs = 100.0 / (fps as f32);
         let mut sequence = Vec::new();
         for (idx, &delay) in normalized_delays.iter().enumerate() {
-            let repeats = ((delay as f32) / (min_cs as f32)).round().clamp(1.0, 32.0) as usize;
-            for _ in 0..repeats {
-                if sequence.len() >= 512 {
-                    break;
-                }
+            let repeats = ((delay as f32) / effective_step_cs)
+                .round()
+                .clamp(1.0, 32.0) as usize;
+            let remaining_frames = normalized_delays.len() - idx - 1;
+            let allowed = MAX_CLIP_ENTRIES
+                .saturating_sub(sequence.len())
+                .saturating_sub(remaining_frames)
+                .max(1);
+            for _ in 0..repeats.min(allowed) {
                 sequence.push(idx as u32);
             }
         }
