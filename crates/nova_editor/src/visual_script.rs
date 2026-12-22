@@ -289,6 +289,10 @@ impl VisualScriptEditor {
                     ui.label(t(TextKey::Message));
                     ui.add(egui::TextEdit::singleline(message).desired_width(170.0));
                 }
+                RpgNodeKind::Base(NodeKind::TriggerAnimationEvent { event }) => {
+                    ui.label(t(TextKey::AnimCustomEventName));
+                    ui.add(egui::TextEdit::singleline(event).desired_width(150.0));
+                }
                 RpgNodeKind::Bool(value) => {
                     ui.checkbox(value, t(TextKey::Value));
                 }
@@ -858,6 +862,9 @@ fn palette(locale: Locale) -> impl Iterator<Item = RpgNodeKind> {
         NodeKind::SetPosition,
         NodeKind::Log {
             message: tr(locale, TextKey::DefaultLogMessage).into(),
+        },
+        NodeKind::TriggerAnimationEvent {
+            event: "custom".into(),
         },
     ]
     .into_iter()
