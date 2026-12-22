@@ -132,11 +132,7 @@ impl SpritePlayback {
         if current_pos.is_some() {
             self.last_position = current_pos;
         }
-        let moved_by_input = input.pressed("move_left")
-            || input.pressed("move_right")
-            || input.pressed("move_up")
-            || input.pressed("move_down");
-        let is_moving = moved_by_pos || moved_by_input;
+        let is_moving = moved_by_pos;
 
         let events = std::mem::take(&mut self.pending_events);
         let interacted = input.just_pressed("action") || input.just_pressed("interact");
