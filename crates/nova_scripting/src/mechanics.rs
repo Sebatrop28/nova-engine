@@ -549,7 +549,7 @@ pub fn mechanic_templates() -> Vec<MechanicTemplate> {
                 MechanicParamDef {
                     name: "action".into(),
                     label: "Input Action".into(),
-                    default: MechanicParamValue::String("confirm".into()),
+                    default: MechanicParamValue::String("action".into()),
                     description: "InputMap action name that activates the dash.".into(),
                 },
             ],
