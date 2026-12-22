@@ -151,10 +151,7 @@ impl Level3dPanel {
                     }
                     ImportRole::Model(target) => {
                         with_character(level, &mut self.library, &target, |character| {
-                            character.model = Some(model.clone());
-                            character.animations.retain(|_, animation| {
-                                !matches!(animation.source, AnimationSource3d::EmbeddedClip(_))
-                            });
+                            set_character_model(character, Some(model.clone()));
                             if character.name.trim().is_empty() {
                                 character.name = name.clone();
                             }
@@ -402,6 +399,24 @@ fn with_character<R>(
             result
         }),
     }
+}
+
+fn supports_character_clips(model: Option<&ModelAsset3d>) -> bool {
+    model
+        .and_then(|model| model.format().ok())
+        .is_some_and(ModelFormat3d::supports_animation)
+}
+
+fn set_character_model(character: &mut Character3d, model: Option<ModelAsset3d>) {
+    let supports_clips = supports_character_clips(model.as_ref());
+    character.model = model;
+    character
+        .animations
+        .retain(|_, animation| match animation.source {
+            AnimationSource3d::EmbeddedClip(_) => false,
+            AnimationSource3d::ExternalClip { .. } => supports_clips,
+            AnimationSource3d::Preset(_) => true,
+        });
 }
 
 fn new_template(library: &mut Library3d, template: CharacterTemplate3d) -> String {
@@ -741,10 +756,7 @@ impl CharacterPreviewUi {
                     if let Some(model) = &character.model {
                         ui.label(&model.path);
                         if ui.small_button(t(TextKey::CharacterMannequin3d)).clicked() {
-                            character.model = None;
-                            character.animations.retain(|_, animation| {
-                                !matches!(animation.source, AnimationSource3d::EmbeddedClip(_))
-                            });
+                            set_character_model(character, None);
                         }
                     } else {
                         ui.label(t(TextKey::CharacterMannequin3d));
@@ -858,11 +870,7 @@ impl CharacterPreviewUi {
     ) {
         let locale = options.locale;
         let t = |key| tr(locale, key);
-        let custom_allowed = character
-            .model
-            .as_ref()
-            .and_then(|model| model.format().ok())
-            .is_some_and(ModelFormat3d::supports_animation);
+        let custom_allowed = supports_character_clips(character.model.as_ref());
         ui.label(t(TextKey::CharacterActionClips));
         ui.weak(t(if custom_allowed {
             TextKey::CharacterAnimationCompatibility3d
@@ -1993,6 +2001,37 @@ mod tests {
         assert!(
             selected_template(&level, &library, &CharacterTarget::Npc(1), "fallback").is_none()
         );
+    }
+
+    #[test]
+    fn changing_character_models_keeps_only_compatible_animations() {
+        let asset = |path: &str| ModelAsset3d { path: path.into() };
+        let mut character = Character3d::mannequin("test", CharacterRole3d::Player);
+        assign_source(
+            &mut character,
+            CharacterAction3d::Jump,
+            Some(AnimationSource3d::EmbeddedClip(0)),
+        );
+        assign_source(
+            &mut character,
+            CharacterAction3d::Wave,
+            Some(AnimationSource3d::ExternalClip {
+                asset: asset("models/wave.gltf"),
+                clip: 0,
+            }),
+        );
+        set_character_model(&mut character, Some(asset("models/hero.glb")));
+        assert!(!character.animations.contains_key(&CharacterAction3d::Jump));
+        assert!(character.animations.contains_key(&CharacterAction3d::Wave));
+        for model in [None, Some(asset("models/hero.obj"))] {
+            let mut character = character.clone();
+            set_character_model(&mut character, model);
+            assert!(!character.animations.contains_key(&CharacterAction3d::Wave));
+            assert!(character.animations.contains_key(&CharacterAction3d::Idle));
+            character.animations.clear();
+            set_character_model(&mut character, None);
+            assert!(character.animations.is_empty());
+        }
     }
 
     #[test]
