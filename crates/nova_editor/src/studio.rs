@@ -160,18 +160,7 @@ impl Studio {
         );
         match sprite_action {
             ImageAction::Import => {
-                let (asset_id, size) = import_png(&doc.asset_root(), self.sprite.path())?;
-                let sprite = template.sprite.get_or_insert(Sprite {
-                    asset_id: None,
-                    asset_path: None,
-                    color: [1.0; 4],
-                    size,
-                });
-                if sprite.asset_id.as_ref() != Some(&asset_id) {
-                    template.sprite_animation = None;
-                }
-                sprite.asset_id = Some(asset_id);
-                sprite.asset_path = None;
+                import_sprite(doc, &mut template, self.sprite.path())?;
                 viewport.clear_assets();
                 self.assets_changed = true;
                 self.sprite = PathField::default();
@@ -641,6 +630,37 @@ fn import_png(root: &Path, source: &Path) -> Result<(nova_assets::AssetId, [f32;
     Ok((import_asset(root, source)?.id, size))
 }
 
+fn import_sprite(
+    doc: &Document,
+    template: &mut CharacterTemplate,
+    source: &Path,
+) -> Result<(), UiMessage> {
+    let (asset_id, size) = import_png(&doc.asset_root(), source)?;
+    let sprite = template.sprite.get_or_insert(Sprite {
+        asset_id: None,
+        asset_path: None,
+        color: [1.0; 4],
+        size,
+    });
+    let same_sprite = match &sprite.asset_id {
+        Some(previous) => previous == &asset_id,
+        None => sprite
+            .asset_path
+            .as_deref()
+            .and_then(|relative| {
+                nova_assets::resolve_legacy_texture_path(&doc.scene_dir(), relative).ok()
+            })
+            .and_then(|path| path.canonicalize().ok())
+            .is_some_and(|previous| source.canonicalize().is_ok_and(|path| path == previous)),
+    };
+    if !same_sprite {
+        template.sprite_animation = None;
+    }
+    sprite.asset_id = Some(asset_id);
+    sprite.asset_path = None;
+    Ok(())
+}
+
 fn relative_script(root: &Path, input: &Path) -> Result<String, UiMessage> {
     let full = root.join(input);
     let root = root
@@ -696,7 +716,62 @@ fn save_rhai(doc: &mut Document, draft: &RhaiDraft) -> Result<(), UiMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nova_core::Scene;
+    use nova_core::{Scene, SpriteAnimation, SpriteClip, SpriteFrames};
+
+    #[test]
+    fn reimporting_the_same_sprite_preserves_inherited_animation() {
+        let temp = tempfile::tempdir().unwrap();
+        let sheet = temp.path().join("sheet.png");
+        let replacement = temp.path().join("replacement.png");
+        let png = include_bytes!("../../../assets/scenes/signal-sheet.png");
+        fs::write(&sheet, png).unwrap();
+        fs::write(&replacement, png).unwrap();
+        let mut doc = Document::new(Scene::new("Studio"), Some(temp.path().join("studio.ron")));
+        let animation = SpriteAnimation {
+            frames: SpriteFrames::Grid {
+                frame_size: [8, 8],
+                columns: 2,
+                rows: 1,
+            },
+            clips: [(
+                "idle".into(),
+                SpriteClip {
+                    frames: vec![0, 1],
+                    fps: 2,
+                    looping: true,
+                },
+            )]
+            .into(),
+            initial_clip: "idle".into(),
+        };
+        let mut template = CharacterTemplate {
+            name: "Hero".into(),
+            sprite: Some(Sprite {
+                asset_id: None,
+                asset_path: Some("sheet.png".into()),
+                color: [1.0; 4],
+                size: [8.0; 2],
+            }),
+            sprite_animation: Some(animation.clone()),
+            stats: Default::default(),
+            properties: Default::default(),
+            script: None,
+        };
+
+        import_sprite(&doc, &mut template, &sheet).unwrap();
+        assert_eq!(template.sprite_animation.as_ref(), Some(&animation));
+        assert!(template.sprite.as_ref().unwrap().asset_id.is_some());
+        import_sprite(&doc, &mut template, &sheet).unwrap();
+        doc.set_character("hero", template.clone()).unwrap();
+        doc.spawn_character("hero", None).unwrap();
+        assert_eq!(
+            doc.scene().entity_animation(doc.selected().unwrap()),
+            Some(&animation)
+        );
+
+        import_sprite(&doc, &mut template, &replacement).unwrap();
+        assert!(template.sprite_animation.is_none());
+    }
 
     #[test]
     fn implicit_rhai_dismissal_keeps_unsaved_source() {
