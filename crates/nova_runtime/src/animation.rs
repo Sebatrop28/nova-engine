@@ -27,6 +27,7 @@ pub(crate) struct SpritePlayback {
     timer_elapsed: Vec<f32>,
     timer_fired: Vec<bool>,
     last_position: Option<Vec2>,
+    idle_grace_secs: f32,
     pending_events: Vec<AnimationRuntimeEvent>,
 }
 
@@ -43,6 +44,7 @@ impl SpritePlayback {
             timer_elapsed: vec![0.0; trigger_count],
             timer_fired: vec![false; trigger_count],
             last_position: None,
+            idle_grace_secs: 0.0,
             pending_events: vec![AnimationRuntimeEvent::Start],
         };
         playback.play(&animation.initial_clip).then_some(playback)
@@ -129,10 +131,16 @@ impl SpritePlayback {
             (Some(prev), Some(curr)) => prev.distance_squared(curr) > MOVE_EPSILON_SQ,
             _ => false,
         };
+        const IDLE_GRACE_SECS: f32 = 0.035;
         if current_pos.is_some() {
             self.last_position = current_pos;
         }
-        let is_moving = moved_by_pos;
+        if moved_by_pos {
+            self.idle_grace_secs = IDLE_GRACE_SECS;
+        } else if dt_secs > 0.0 {
+            self.idle_grace_secs = (self.idle_grace_secs - dt_secs).max(0.0);
+        }
+        let is_moving = moved_by_pos || self.idle_grace_secs > 0.0;
 
         let events = std::mem::take(&mut self.pending_events);
         let interacted = input.just_pressed("action") || input.just_pressed("interact");
