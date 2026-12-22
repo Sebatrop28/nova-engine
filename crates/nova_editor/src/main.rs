@@ -35,7 +35,9 @@ use std::{
 use bevy::ecs::system::NonSendMarker;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use bevy::window::{PrimaryWindow, RawHandleWrapper, WindowCloseRequested};
+use bevy::window::{
+    PrimaryWindow, RawHandleWrapper, WindowCloseRequested, WindowTheme, WindowThemeChanged,
+};
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
@@ -99,14 +101,21 @@ fn main() -> AppExit {
         .run()
 }
 
+type PrimaryEditorWindow<'w, 's> =
+    Query<'w, 's, (Entity, &'static Window, &'static RawHandleWrapper), With<PrimaryWindow>>;
+
 fn editor_ui(
     mut contexts: EguiContexts,
     (mut document, mut projects): (ResMut<Document>, ResMut<ProjectManager>),
     (mut layout, mut preferences): (ResMut<EditorLayout>, ResMut<EditorPreferences>),
     logs: Res<LogBuffer>,
-    mut editor: Local<Editor>,
-    (mut close, mut exit): (MessageReader<WindowCloseRequested>, MessageWriter<AppExit>),
-    (window, _main_thread): (Query<&RawHandleWrapper, With<PrimaryWindow>>, NonSendMarker),
+    (mut editor, mut system_theme): (Local<Editor>, Local<Option<WindowTheme>>),
+    (mut close, mut theme_changes, mut exit): (
+        MessageReader<WindowCloseRequested>,
+        MessageReader<WindowThemeChanged>,
+        MessageWriter<AppExit>,
+    ),
+    (window, _main_thread): (PrimaryEditorWindow, NonSendMarker),
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.logs = logs.clone();
@@ -122,11 +131,16 @@ fn editor_ui(
 
     let locale = preferences.locale();
     let t = |key| tr(locale, key);
-    ctx.set_theme(match preferences.theme() {
-        EditorTheme::System => egui::ThemePreference::System,
-        EditorTheme::Dark => egui::ThemePreference::Dark,
-        EditorTheme::Light => egui::ThemePreference::Light,
-    });
+    let primary = window.single().ok();
+    let changed_theme = theme_changes
+        .read()
+        .filter(|event| primary.is_some_and(|(entity, _, _)| event.window == entity))
+        .last()
+        .map(|event| event.theme);
+    *system_theme = changed_theme
+        .or(*system_theme)
+        .or_else(|| primary.and_then(|(_, window, _)| window.window_theme));
+    ctx.set_theme(editor_theme(preferences.theme(), *system_theme));
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t(TextKey::MenuFile), |ui| {
@@ -244,7 +258,7 @@ fn editor_ui(
         });
     }
 
-    path_picker::set_owner(ctx, window.single().ok());
+    path_picker::set_owner(ctx, primary.map(|(_, _, handle)| handle));
     let mut studio_action = None;
     DockArea::new(&mut layout.dock)
         .style(Style::from_egui(&ctx.style()))
@@ -358,6 +372,18 @@ fn history_menu<T>(ui: &mut egui::Ui, history: &CommandStack<T>, locale: Locale)
         return Some(true);
     }
     None
+}
+
+fn editor_theme(preference: EditorTheme, system: Option<WindowTheme>) -> egui::ThemePreference {
+    match preference {
+        EditorTheme::System => match system {
+            Some(WindowTheme::Dark) => egui::ThemePreference::Dark,
+            Some(WindowTheme::Light) => egui::ThemePreference::Light,
+            None => egui::ThemePreference::System,
+        },
+        EditorTheme::Dark => egui::ThemePreference::Dark,
+        EditorTheme::Light => egui::ThemePreference::Light,
+    }
 }
 
 struct Panels<'a> {
@@ -1393,6 +1419,28 @@ impl Editor {
 mod tests {
     use super::*;
     use document::HISTORY_LIMIT;
+
+    #[test]
+    fn system_editor_theme_uses_the_window_theme_when_available() {
+        use egui::ThemePreference::{Dark, Light, System};
+        assert_eq!(
+            editor_theme(EditorTheme::System, Some(WindowTheme::Light)),
+            Light
+        );
+        assert_eq!(
+            editor_theme(EditorTheme::System, Some(WindowTheme::Dark)),
+            Dark
+        );
+        assert_eq!(editor_theme(EditorTheme::System, None), System);
+        assert_eq!(
+            editor_theme(EditorTheme::Dark, Some(WindowTheme::Light)),
+            Dark
+        );
+        assert_eq!(
+            editor_theme(EditorTheme::Light, Some(WindowTheme::Dark)),
+            Light
+        );
+    }
 
     #[test]
     fn studio_regression_idle_panel_does_not_erase_a_queued_action() {
