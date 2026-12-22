@@ -1,4 +1,5 @@
 use nova_core::{Scene, Script};
+use nova_scripting::{RpgEventCommand, RpgState, ScriptInstance, Transform2d};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -92,6 +93,30 @@ fn lantern_trail_replay_transfers_to_ruins_and_lights_beacon() {
             .unwrap_or_else(|| panic!("missing or out-of-order milestone {milestone:?}:\n{logs}"));
         remaining = after;
     }
+}
+
+#[test]
+fn lantern_trail_gate_does_not_apply_ruins_state_before_transfer() {
+    let mut state = RpgState::default();
+    state.set_switch("has_lantern", true).unwrap();
+    let mut gate = ScriptInstance::from_source_with_rpg_state(
+        "gate.rhai",
+        include_str!("../../../examples/lantern_trail/scenes/gate.rhai"),
+        Transform2d::default(),
+        state,
+    )
+    .unwrap();
+    gate.on_trigger("Player").unwrap();
+
+    assert_eq!(
+        gate.drain_rpg_commands(),
+        [RpgEventCommand::TransferMap {
+            scene_path: "ruins.ron".into(),
+            x: 72.0,
+            y: -168.0,
+        }]
+    );
+    assert!(!gate.rpg_state().get_switch("in_ruins"));
 }
 
 #[test]

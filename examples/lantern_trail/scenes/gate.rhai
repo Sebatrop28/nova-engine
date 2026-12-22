@@ -7,6 +7,5 @@ fn on_trigger(other) {
         log_info("Gate requires the lantern");
         return;
     }
-    set_switch("in_ruins", true);
     transfer_map("ruins.ron", 72, -168);
 }
