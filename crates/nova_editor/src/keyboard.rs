@@ -60,10 +60,7 @@ impl KeyboardState {
     }
 
     fn is_alt_gr(&self, modifiers: egui::Modifiers) -> bool {
-        self.alt_graph
-            || (cfg!(target_os = "windows")
-                && modifiers.ctrl
-                && self.pressed.pressed(KeyCode::AltRight))
+        self.alt_graph || (!cfg!(target_os = "macos") && modifiers.ctrl && modifiers.alt)
     }
 }
 
@@ -170,6 +167,11 @@ mod tests {
                 KeyCode::KeyC,
                 ButtonState::Pressed,
             ),
+            (
+                Key::Character("v".into()),
+                KeyCode::KeyV,
+                ButtonState::Pressed,
+            ),
             (command, command_code, ButtonState::Released),
             (
                 Key::Character("t".into()),
@@ -212,5 +214,25 @@ mod tests {
             })
             .collect();
         assert_eq!(text, ["t", "@"]);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn ctrl_with_either_alt_key_is_alt_gr() {
+        let window = Entity::PLACEHOLDER;
+        for alt in [KeyCode::AltLeft, KeyCode::AltRight] {
+            let mut state = KeyboardState::default();
+            for (key_code, logical_key) in [(KeyCode::ControlLeft, Key::Control), (alt, Key::Alt)] {
+                state.update(&KeyboardInput {
+                    key_code,
+                    logical_key,
+                    state: ButtonState::Pressed,
+                    text: None,
+                    repeat: false,
+                    window,
+                });
+            }
+            assert!(state.is_alt_gr(state.modifiers()));
+        }
     }
 }
