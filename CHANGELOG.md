@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Author characters, attach and edit Rhai or Visual Scripts, and place
+  characters at stage spawn points from Character Studio. Import stage PNGs
+  and preview stages, atmosphere, and lighting in the editor viewport.
+- Customize the editor theme and workspace independently from scene lighting.
 - Browse for project folders and manifests, scenes, assets, and export paths
   in native Windows and Linux dialogs. Text fields remain editable and
   support clipboard paste.

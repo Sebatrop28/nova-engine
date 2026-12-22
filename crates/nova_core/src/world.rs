@@ -100,6 +100,7 @@ pub enum AtmospherePreset {
     Night,
     Fog,
     Rain,
+    Dusk,
 }
 
 impl AtmospherePreset {
@@ -110,6 +111,7 @@ impl AtmospherePreset {
             Self::Night => ([0.03, 0.04, 0.10], [0.56, 0.67, 1.0], 0.65),
             Self::Fog => ([0.61, 0.66, 0.68], [0.87, 0.92, 0.94], 0.90),
             Self::Rain => ([0.22, 0.28, 0.35], [0.70, 0.83, 0.96], 0.80),
+            Self::Dusk => ([0.39, 0.22, 0.36], [1.0, 0.76, 0.63], 0.82),
         };
         AtmospherePalette {
             background_color,

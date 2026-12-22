@@ -11,13 +11,16 @@ use bevy::{
 };
 use egui::{pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Ui};
 use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
-use nova_core::{Collider, EntityId, Scene, Sprite};
+use nova_core::{
+    AtmospherePreset, Collider, EntityId, Environment, Scene, Sprite, StageBackground,
+};
 use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::console::LogBuffer;
 use crate::document::Document;
 
 const GRID_STEP: f32 = 32.0;
+const MIN_ZOOM: f32 = 0.01;
 
 pub(crate) struct Viewport {
     pan: egui::Vec2,
@@ -28,6 +31,7 @@ pub(crate) struct Viewport {
     snap_to_grid: bool,
     show_grid: bool,
     drag: Option<MoveDrag>,
+    fit_stage: bool,
 }
 
 struct MoveDrag {
@@ -77,21 +81,37 @@ impl Default for Viewport {
             snap_to_grid: false,
             show_grid: true,
             drag: None,
+            fit_stage: false,
         }
     }
 }
 
 impl Viewport {
+    pub(crate) fn preview_stage(&mut self) {
+        self.fit_stage = true;
+    }
+
+    pub(crate) fn sprite_preview(
+        &mut self,
+        ui: &Ui,
+        doc: &Document,
+        sprite: &Sprite,
+        logs: &LogBuffer,
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.texture(ui.ctx(), &doc.scene_dir(), &doc.asset_root(), sprite, logs)
+            .map(|texture| (texture.id(), texture.size_vec2()))
+    }
+
     pub(crate) fn zoom(&self) -> f32 {
         self.zoom
     }
 
     pub(crate) fn zoom_in(&mut self) {
-        self.zoom = (self.zoom * 1.25).clamp(0.10, 16.0);
+        self.zoom = (self.zoom * 1.25).clamp(MIN_ZOOM, 16.0);
     }
 
     pub(crate) fn zoom_out(&mut self) {
-        self.zoom = (self.zoom / 1.25).clamp(0.10, 16.0);
+        self.zoom = (self.zoom / 1.25).clamp(MIN_ZOOM, 16.0);
     }
 
     pub(crate) fn set_show_grid(&mut self, show: bool) {
@@ -140,17 +160,83 @@ impl Viewport {
             if let Some(cursor) = response.hover_pos() {
                 let scroll = ui.input(|input| input.smooth_scroll_delta.y);
                 let old = self.zoom;
-                self.zoom = (old * (scroll * 0.005).exp()).clamp(0.10, 16.0);
+                self.zoom = (old * (scroll * 0.005).exp()).clamp(MIN_ZOOM, 16.0);
                 self.pan += (cursor - rect.center() - self.pan) * (1.0 - self.zoom / old);
             }
         }
 
+        if std::mem::take(&mut self.fit_stage) {
+            if let Some(stage) = &doc.scene().stage {
+                self.reset_view();
+                let fit = (rect.width() / stage.size[0]).min(rect.height() / stage.size[1]);
+                self.zoom = (fit * 0.9).clamp(MIN_ZOOM, 16.0);
+            }
+        }
         let origin = rect.center() + self.pan;
         let mut grid = GRID_STEP * self.zoom;
         while grid < 16.0 {
             grid *= 2.0;
         }
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(17, 22, 32));
+        let scene = doc.scene();
+        let scene_dir = doc.scene_dir();
+        let asset_root = doc.asset_root();
+        let palette = scene
+            .environment
+            .as_ref()
+            .map_or_else(|| AtmospherePreset::Default.palette(), Environment::palette);
+        let ambient = palette
+            .ambient_tint
+            .map(|channel| channel * palette.light_intensity);
+        let [r, g, b] = palette.background_color;
+        let clear = Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8);
+        painter.rect_filled(rect, 0.0, clear);
+        if let Some(stage) = &scene.stage {
+            let size = vec2(stage.size[0], stage.size[1]) * self.zoom;
+            if size.is_finite() {
+                let bounds = Rect::from_center_size(origin, size);
+                if let Some(background) = &stage.background {
+                    let mut sprite = Sprite {
+                        asset_id: None,
+                        asset_path: None,
+                        color: [ambient[0], ambient[1], ambient[2], 1.0],
+                        size: stage.size,
+                    };
+                    match background {
+                        StageBackground::Asset(id) => sprite.asset_id = Some(id.clone()),
+                        StageBackground::Path(path) => sprite.asset_path = Some(path.clone()),
+                    }
+                    if let Some(texture) =
+                        self.texture(ui.ctx(), &scene_dir, &asset_root, &sprite, logs)
+                    {
+                        painter.image(
+                            texture.id(),
+                            bounds,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            sprite_tint(sprite.color),
+                        );
+                    }
+                }
+                painter.rect_stroke(
+                    bounds,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::LIGHT_GRAY),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            for (name, &[x, y]) in &stage.spawn_points {
+                let point = origin + vec2(x, -y) * self.zoom;
+                if rect.expand(12.0).contains(point) {
+                    painter.circle_filled(point, 5.0, Color32::LIGHT_GREEN);
+                    painter.text(
+                        point + vec2(8.0, -8.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        name,
+                        egui::FontId::proportional(12.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
         if self.show_grid {
             paint_grid(&painter, rect, origin, grid);
         }
@@ -179,8 +265,6 @@ impl Viewport {
         }
 
         let scene = doc.scene();
-        let scene_dir = doc.scene_dir();
-        let asset_root = doc.asset_root();
         let click = response
             .interact_pointer_pos()
             .filter(|_| response.clicked_by(primary));
@@ -202,14 +286,15 @@ impl Viewport {
             let center = project(Vec2::ZERO);
             let mut outlines = Vec::new();
             let mut collider_hit = false;
-            if let Some(sprite) = &entity.sprite {
+            if let Some(sprite) = scene.entity_sprite(entity) {
                 let points = quad(Vec2::from_array(sprite.size)).map(project);
                 if points.iter().all(|point| point.is_finite()) {
-                    let tint = sprite_tint(sprite.color);
+                    let [r, g, b, a] = sprite.color;
+                    let tint = sprite_tint([r * ambient[0], g * ambient[1], b * ambient[2], a]);
                     if let Some(texture) =
                         self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, logs)
                     {
-                        paint_sprite(&painter, points, tint, texture);
+                        paint_sprite(&painter, points, tint, texture.id());
                     } else {
                         let mut fill = points.to_vec();
                         if cross(points[1] - points[0], points[2] - points[0]) < 0.0 {
@@ -302,14 +387,14 @@ impl Viewport {
         Ok(())
     }
 
-    fn texture(
-        &mut self,
+    fn texture<'a>(
+        &'a mut self,
         ctx: &egui::Context,
         scene_dir: &Path,
         asset_root: &Path,
         sprite: &Sprite,
         logs: &LogBuffer,
-    ) -> Option<egui::TextureId> {
+    ) -> Option<&'a TextureHandle> {
         let path = if let Some(id) = &sprite.asset_id {
             if !self.loaded_registry {
                 self.assets = AssetRegistry::load_imported_dir(asset_root)
@@ -334,7 +419,6 @@ impl Viewport {
                 }
             })
             .as_ref()
-            .map(TextureHandle::id)
     }
 }
 
@@ -342,15 +426,7 @@ fn load_texture(
     ctx: &egui::Context,
     path: &Path,
 ) -> Result<TextureHandle, Box<dyn std::error::Error>> {
-    let image = Image::from_buffer(
-        &fs::read(path)?,
-        ImageType::Format(ImageFormat::Png),
-        CompressedImageFormats::NONE,
-        true,
-        ImageSampler::Default,
-        RenderAssetUsages::MAIN_WORLD,
-    )?
-    .try_into_dynamic()?;
+    let image = decode_png(path)?.try_into_dynamic()?;
     let max_side = u32::try_from(ctx.input(|input| input.max_texture_side)).unwrap_or(u32::MAX);
     if max_side == 0 {
         return Err(std::io::Error::other("viewport texture limit is zero").into());
@@ -367,6 +443,21 @@ fn load_texture(
         egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
         egui::TextureOptions::LINEAR,
     ))
+}
+
+pub(crate) fn validate_png(path: &Path) -> Result<[f32; 2], Box<dyn std::error::Error>> {
+    Ok(decode_png(path)?.size().as_vec2().to_array())
+}
+
+fn decode_png(path: &Path) -> Result<Image, Box<dyn std::error::Error>> {
+    Ok(Image::from_buffer(
+        &fs::read(path)?,
+        ImageType::Format(ImageFormat::Png),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::MAIN_WORLD,
+    )?)
 }
 
 fn paint_grid(painter: &egui::Painter, rect: Rect, origin: Pos2, step: f32) {
@@ -481,7 +572,7 @@ fn cross(a: egui::Vec2, b: egui::Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
 
-fn sprite_tint([red, green, blue, alpha]: [f32; 4]) -> Color32 {
+pub(crate) fn sprite_tint([red, green, blue, alpha]: [f32; 4]) -> Color32 {
     let alpha = alpha.clamp(0.0, 1.0);
     // bevy_egui decodes the vertex RGB to linear before premultiplied blending.
     let [red, green, blue] = [red, green, blue].map(|channel| {

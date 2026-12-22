@@ -2,7 +2,7 @@
 
 | ID | Priority | Gap and follow-up |
 | --- | --- | --- |
-| TD-01 | P0 | The Linux virtual-display smoke test covers editor startup and window close, not panel rendering, editor interactions, or hardware GPU behavior. Add Windows graphical smoke coverage. |
+| TD-01 | P0 | The automated Linux virtual-display smoke test covers editor startup and window close, not panel rendering, editor interactions, or hardware GPU behavior. Add automated interaction coverage and Windows graphical smoke coverage. |
 | TD-02 | P1 | Scene RON is versioned and v1 migration is tested. Legacy sprite paths remain supported; converting them to asset IDs requires an import root and is not automatic. |
 | TD-03 | P3 | Rhai has a bounded in-process host API, not OS-level isolation. Define the project trust policy before enabling scripts in the runtime. |
 | TD-04 | P5 | CI covers Linux and Windows workspace tests and headless desktop packaging, not Windows windowed execution. Android bundle generation is tested without an SDK/NDK; APK assembly, on-device startup/graphics, touch input, and native Wayland remain unvalidated. |

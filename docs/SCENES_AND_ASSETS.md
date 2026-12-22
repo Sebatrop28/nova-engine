@@ -55,6 +55,31 @@ Loading a scene validates all of the following and returns a `SceneError` on fai
 - Every `parent` references an existing entity and the hierarchy has no cycles.
 - Component-specific invariants listed below.
 
+## Authoring characters, stages, and atmosphere
+
+Open these dockable panels from the editor's **View** menu. Keep the
+**Viewport** visible to see scene edits as you make them.
+
+- **Character Studio:** Choose **New Character**, name the template, and
+  browse for a PNG. **Set Sprite PNG** imports or selects the image and
+  displays its preview. Attach a scene-relative `.rhai` or `.vscript.ron`
+  file, or create a script with **New Rhai script**. **Edit script** opens
+  Rhai source in the studio or the graph in the Visual Script editor.
+  Select the scene origin or a named spawn point and choose **Place
+  Character**. Placed entities link to the template rather than copying it.
+- **Stage / Scenario:** Create an empty stage or set a background PNG to
+  create one from an image. Set the stage dimensions and add named spawn
+  points using coordinates relative to the stage's center. Use **Fit Stage
+  in View** to see the whole stage, or **Open Another Stage…** to open
+  another scene file. Each scene stores one stage.
+- **Environment & Workspace:** Pick an atmosphere preset, then optionally
+  change the background, ambient tint, or light level. These settings are
+  saved to the scene. The editor theme and dock layout are local preferences
+  and do not affect the exported game.
+
+Save the scene in its project or intended directory before adding local assets
+or scripts so the saved scene can resolve their paths.
+
 ## Component Reference
 
 `transform` is required on every entity. All other components are optional (`Option<T>`). Optional fields added in v2 (`rigid_body`, `collider`, `script`, `sprite_animation`, `audio_source`) default to `None` when omitted and are skipped during serialization when `None`.

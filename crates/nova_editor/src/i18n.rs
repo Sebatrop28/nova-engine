@@ -739,11 +739,69 @@ catalog! {
     LoadRecentProjectsFailed => ("Could not load recent projects at {0}: {1}", "No se pudieron cargar los proyectos recientes desde {0}: {1}", "Não foi possível carregar os projetos recentes de {0}: {1}", "Impossible de charger les projets récents depuis {0} : {1}", "Zuletzt verwendete Projekte konnten nicht aus {0} geladen werden: {1}"),
     LoadPreferencesFailed => ("Could not load editor preferences at {0}: {1}", "No se pudieron cargar las preferencias del editor desde {0}: {1}", "Não foi possível carregar as preferências do editor de {0}: {1}", "Impossible de charger les préférences de l’éditeur depuis {0} : {1}", "Die Editoreinstellungen konnten nicht aus {0} geladen werden: {1}"),
     SavePreferencesFailed => ("Could not save editor preferences at {0}: {1}", "No se pudieron guardar las preferencias del editor en {0}: {1}", "Não foi possível salvar as preferências do editor em {0}: {1}", "Impossible d’enregistrer les préférences de l’éditeur dans {0} : {1}", "Die Editoreinstellungen konnten nicht in {0} gespeichert werden: {1}"),
+    CharacterStudio => ("Character Studio", "Estudio de personajes", "Estúdio de personagens", "Studio de personnages", "Charakterstudio"),
+    CharacterStudioHelp => ("Create a reusable template. Placed characters inherit its sprite and functions.", "Crea una plantilla reutilizable. Los personajes colocados heredan su sprite y sus funciones.", "Crie um modelo reutilizável. Os personagens posicionados herdam seu sprite e suas funções.", "Créez un modèle réutilisable. Les personnages placés héritent de son sprite et de ses fonctions.", "Erstelle eine wiederverwendbare Vorlage. Platzierte Charaktere übernehmen ihr Sprite und ihre Funktionen."),
+    NoCharacters => ("No templates yet", "Aún no hay plantillas", "Nenhum modelo ainda", "Aucun modèle pour le moment", "Noch keine Vorlagen"),
+    NewCharacter => ("New Character", "Nuevo personaje", "Novo personagem", "Nouveau personnage", "Neuer Charakter"),
+    SpritePreview => ("Sprite preview", "Vista previa del sprite", "Prévia do sprite", "Aperçu du sprite", "Sprite-Vorschau"),
+    NoSpriteImage => ("No sprite image", "Sin imagen de sprite", "Sem imagem de sprite", "Aucune image de sprite", "Kein Sprite-Bild"),
+    UseSpritePng => ("Set Sprite PNG", "Asignar PNG al sprite", "Definir PNG do sprite", "Définir le PNG du sprite", "Sprite-PNG festlegen"),
+    CharacterFunctions => ("Custom functions", "Funciones personalizadas", "Funções personalizadas", "Fonctions personnalisées", "Eigene Funktionen"),
+    CharacterFunctionsHelp => ("Attach a Rhai or Visual Script file from the scene folder.", "Vincula un archivo Rhai o Visual Script de la carpeta de la escena.", "Vincule um arquivo Rhai ou Visual Script da pasta da cena.", "Joignez un fichier Rhai ou Visual Script du dossier de la scène.", "Verknüpfe eine Rhai- oder Visual-Script-Datei aus dem Szenenordner."),
+    AttachFunction => ("Attach script", "Vincular script", "Vincular script", "Joindre un script", "Skript verknüpfen"),
+    EditFunction => ("Edit script", "Editar script", "Editar script", "Modifier le script", "Skript bearbeiten"),
+    NewRhaiFunction => ("New Rhai script", "Nuevo script Rhai", "Novo script Rhai", "Nouveau script Rhai", "Neues Rhai-Skript"),
+    CharacterPlacement => ("Placement", "Colocación", "Posicionamento", "Placement", "Platzierung"),
+    SceneOrigin => ("Scene origin", "Origen de la escena", "Origem da cena", "Origine de la scène", "Szenenursprung"),
+    PlaceCharacter => ("Place Character", "Colocar personaje", "Posicionar personagem", "Placer le personnage", "Charakter platzieren"),
+    CharacterEditFailed => ("Could not update the character: {0}", "No se pudo actualizar el personaje: {0}", "Não foi possível atualizar o personagem: {0}", "Impossible de mettre à jour le personnage : {0}", "Der Charakter konnte nicht aktualisiert werden: {0}"),
+    StageStudio => ("Stage / Scenario", "Escenario", "Cenário", "Décor", "Spielschauplatz"),
+    StageStudioHelp => ("Each scene has its own stage. Open another scene to switch stages.", "Cada escena tiene su propio escenario. Abre otra escena para cambiar de escenario.", "Cada cena tem seu próprio cenário. Abra outra cena para trocar de cenário.", "Chaque scène a son propre décor. Ouvrez une autre scène pour changer de décor.", "Jede Szene hat ihren eigenen Schauplatz. Öffne zum Wechseln eine andere Szene."),
+    CreateStage => ("Create Stage", "Crear escenario", "Criar cenário", "Créer un décor", "Schauplatz erstellen"),
+    PreviewStage => ("Fit Stage in View", "Encuadrar escenario", "Enquadrar cenário", "Cadrer le décor", "Schauplatz einpassen"),
+    SwitchStage => ("Open Another Stage…", "Abrir otro escenario…", "Abrir outro cenário…", "Ouvrir un autre décor…", "Anderen Schauplatz öffnen…"),
+    StageBackground => ("Stage background", "Fondo del escenario", "Fundo do cenário", "Arrière-plan du décor", "Schauplatz-Hintergrund"),
+    UseStagePng => ("Set Background PNG", "Asignar PNG de fondo", "Definir PNG de fundo", "Définir le PNG d’arrière-plan", "Hintergrund-PNG festlegen"),
+    StageSpawnPoints => ("Spawn points", "Puntos de aparición", "Pontos de surgimento", "Points d’apparition", "Spawnpunkte"),
+    StageSpawnHelp => ("Coordinates are relative to the stage center.", "Las coordenadas son relativas al centro del escenario.", "As coordenadas são relativas ao centro do cenário.", "Les coordonnées sont relatives au centre du décor.", "Die Koordinaten beziehen sich auf die Mitte des Schauplatzes."),
+    AddSpawnPoint => ("Add spawn point", "Añadir punto de aparición", "Adicionar ponto de surgimento", "Ajouter un point d’apparition", "Spawnpunkt hinzufügen"),
+    StageEditFailed => ("Could not update the stage: {0}", "No se pudo actualizar el escenario: {0}", "Não foi possível atualizar o cenário: {0}", "Impossible de mettre à jour le décor : {0}", "Der Schauplatz konnte nicht aktualisiert werden: {0}"),
+    PngRequired => ("Choose a PNG image.", "Elige una imagen PNG.", "Escolha uma imagem PNG.", "Choisissez une image PNG.", "Wähle ein PNG-Bild."),
+    EnvironmentWorkspace => ("Environment & Workspace", "Entorno y espacio de trabajo", "Ambiente e espaço de trabalho", "Environnement et espace de travail", "Umgebung und Arbeitsbereich"),
+    EnvironmentHelp => ("Choose a preset or adjust its colors and light. Changes appear in the viewport.", "Elige un ajuste preestablecido o modifica sus colores y luz. Los cambios se ven en el visor.", "Escolha uma predefinição ou ajuste suas cores e luz. As mudanças aparecem na janela de visualização.", "Choisissez un préréglage ou ajustez ses couleurs et sa lumière. Les changements s’affichent dans la vue.", "Wähle eine Voreinstellung oder passe Farben und Licht an. Änderungen erscheinen im Ansichtsfenster."),
+    Atmosphere => ("Atmosphere", "Atmósfera", "Atmosfera", "Atmosphère", "Atmosphäre"),
+    AtmosphereDefault => ("Default", "Predeterminada", "Padrão", "Par défaut", "Standard"),
+    AtmosphereDay => ("Day", "Día", "Dia", "Jour", "Tag"),
+    AtmosphereDusk => ("Dusk", "Atardecer", "Anoitecer", "Crépuscule", "Abenddämmerung"),
+    AtmosphereNight => ("Night", "Noche", "Noite", "Nuit", "Nacht"),
+    AtmosphereFog => ("Fog", "Niebla", "Neblina", "Brouillard", "Nebel"),
+    AtmosphereRain => ("Rain", "Lluvia", "Chuva", "Pluie", "Regen"),
+    BackgroundColor => ("Background color", "Color de fondo", "Cor de fundo", "Couleur d’arrière-plan", "Hintergrundfarbe"),
+    AmbientTint => ("Ambient tint", "Tinte ambiental", "Tonalidade ambiente", "Teinte ambiante", "Umgebungsfarbton"),
+    LightLevel => ("Light level", "Nivel de luz", "Nível de luz", "Niveau d’éclairage", "Lichtstärke"),
+    ResetAtmosphere => ("Reset to preset values", "Restablecer los valores preestablecidos", "Restaurar valores predefinidos", "Rétablir les valeurs préréglées", "Voreingestellte Werte wiederherstellen"),
+    EnvironmentEditFailed => ("Could not update the environment: {0}", "No se pudo actualizar el entorno: {0}", "Não foi possível atualizar o ambiente: {0}", "Impossible de mettre à jour l’environnement : {0}", "Die Umgebung konnte nicht aktualisiert werden: {0}"),
+    Workspace => ("Workspace", "Espacio de trabajo", "Espaço de trabalho", "Espace de travail", "Arbeitsbereich"),
+    WorkspaceHelp => ("Drag panel tabs to rearrange the workspace. Editor settings do not affect your game.", "Arrastra las pestañas para reorganizar el espacio de trabajo. Los ajustes del editor no afectan al juego.", "Arraste as abas dos painéis para reorganizar o espaço de trabalho. As configurações do editor não afetam o jogo.", "Glissez les onglets pour réorganiser l’espace de travail. Les réglages de l’éditeur n’affectent pas votre jeu.", "Ziehe die Panel-Tabs, um den Arbeitsbereich neu anzuordnen. Die Editoreinstellungen wirken sich nicht auf dein Spiel aus."),
+    EditorTheme => ("Editor theme", "Tema del editor", "Tema do editor", "Thème de l’éditeur", "Editor-Design"),
+    ThemeSystem => ("System", "Sistema", "Sistema", "Système", "System"),
+    ThemeDark => ("Dark", "Oscuro", "Escuro", "Sombre", "Dunkel"),
+    ThemeLight => ("Light", "Claro", "Claro", "Clair", "Hell"),
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum EditorTheme {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 #[derive(Deserialize, Serialize)]
 struct PreferencesData {
     locale: Locale,
+    #[serde(default)]
+    theme: EditorTheme,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -754,6 +812,7 @@ enum SavedPreferences {
 #[derive(Default, Resource)]
 pub struct EditorPreferences {
     locale: Locale,
+    theme: EditorTheme,
     path: Option<PathBuf>,
 }
 
@@ -765,21 +824,22 @@ impl EditorPreferences {
     }
 
     pub fn load_from(path: &Path, warn: impl FnOnce(UiMessage)) -> Self {
-        let locale = match fs::read_to_string(path)
+        let (locale, theme) = match fs::read_to_string(path)
             .and_then(|text| ron::from_str(&text).map_err(io::Error::other))
         {
-            Ok(SavedPreferences::V1(data)) => data.locale,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Locale::default(),
+            Ok(SavedPreferences::V1(data)) => (data.locale, data.theme),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
             Err(error) => {
                 warn(UiMessage::new(
                     TextKey::LoadPreferencesFailed,
                     [path.display().to_string(), error.to_string()],
                 ));
-                Locale::default()
+                Default::default()
             }
         };
         Self {
             locale,
+            theme,
             path: Some(path.to_owned()),
         }
     }
@@ -787,6 +847,7 @@ impl EditorPreferences {
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let text = ron::ser::to_string(&SavedPreferences::V1(PreferencesData {
             locale: self.locale,
+            theme: self.theme,
         }))
         .map_err(io::Error::other)?;
         let parent = path
@@ -807,6 +868,19 @@ impl EditorPreferences {
 
     pub fn set_locale(&mut self, locale: Locale, warn: impl FnOnce(UiMessage)) {
         self.locale = locale;
+        self.save(warn);
+    }
+
+    pub fn theme(&self) -> EditorTheme {
+        self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: EditorTheme, warn: impl FnOnce(UiMessage)) {
+        self.theme = theme;
+        self.save(warn);
+    }
+
+    fn save(&self, warn: impl FnOnce(UiMessage)) {
         if let Some(path) = &self.path {
             if let Err(error) = self.save_to(path) {
                 warn(UiMessage::new(
@@ -838,6 +912,20 @@ pub fn config_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_preferences_keep_locale_and_default_to_the_system_theme() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preferences.ron");
+        fs::write(&path, "V1((locale:Es))").unwrap();
+        let mut preferences = EditorPreferences::load_from(&path, |message| panic!("{message}"));
+        assert_eq!(preferences.locale(), Locale::Es);
+        assert_eq!(preferences.theme(), EditorTheme::System);
+        preferences.set_theme(EditorTheme::Light, |message| panic!("{message}"));
+        let restored = EditorPreferences::load_from(&path, |message| panic!("{message}"));
+        assert_eq!(restored.locale(), Locale::Es);
+        assert_eq!(restored.theme(), EditorTheme::Light);
+    }
     use std::collections::HashSet;
 
     #[test]

@@ -20,6 +20,7 @@ mod keyboard;
 mod layout;
 mod path_picker;
 mod project;
+mod studio;
 mod tilemap;
 mod viewport;
 mod visual_script;
@@ -40,7 +41,7 @@ use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
 use nova_core::Scene;
 use nova_editor::command::CommandStack;
-use nova_editor::i18n::{tr, EditorPreferences, Locale, TextKey, UiMessage};
+use nova_editor::i18n::{tr, EditorPreferences, EditorTheme, Locale, TextKey, UiMessage};
 
 use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
@@ -52,6 +53,7 @@ use inspector::Inspector;
 use layout::{EditorLayout, Panel};
 use path_picker::{PathField, Pick};
 use project::{ProjectManager, ProjectSection};
+use studio::{Studio, StudioAction};
 use tilemap::{layer_label, TileBrushTool, TilemapEditor, LAYERS};
 use viewport::Viewport;
 use visual_script::VisualScriptEditor;
@@ -110,7 +112,7 @@ fn editor_ui(
     editor.logs = logs.clone();
     editor.poll_playback(ctx);
     editor.poll_export(ctx);
-    if close.read().last().is_some() {
+    if close.read().last().is_some() && !editor.studio.editing_rhai() {
         projects.close();
         if editor.request_quit(&document) && editor.visual_script.confirm_quit() {
             exit.write(AppExit::Success);
@@ -120,6 +122,11 @@ fn editor_ui(
 
     let locale = preferences.locale();
     let t = |key| tr(locale, key);
+    ctx.set_theme(match preferences.theme() {
+        EditorTheme::System => egui::ThemePreference::System,
+        EditorTheme::Dark => egui::ThemePreference::Dark,
+        EditorTheme::Light => egui::ThemePreference::Light,
+    });
     egui::TopBottomPanel::top("menu").show(ctx, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t(TextKey::MenuFile), |ui| {
@@ -155,6 +162,17 @@ fn editor_ui(
                 }
             });
             ui.menu_button(t(TextKey::MenuView), |ui| {
+                for (panel, key) in [
+                    (Panel::CharacterStudio, TextKey::CharacterStudio),
+                    (Panel::StageStudio, TextKey::StageStudio),
+                    (Panel::EnvironmentWorkspace, TextKey::EnvironmentWorkspace),
+                ] {
+                    if ui.button(t(key)).clicked() {
+                        layout.show_panel(panel);
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 if ui.button(t(TextKey::TilemapEditor)).clicked() {
                     layout.show_panel(Panel::Tilemap);
                     editor.mode = EditorMode::Map;
@@ -226,6 +244,8 @@ fn editor_ui(
         });
     }
 
+    path_picker::set_owner(ctx, window.single().ok());
+    let mut studio_action = None;
     DockArea::new(&mut layout.dock)
         .style(Style::from_egui(&ctx.style()))
         .show_close_buttons(false)
@@ -237,13 +257,31 @@ fn editor_ui(
                 document: &mut document,
                 logs: &logs,
                 locale: preferences.locale(),
+                preferences: &mut preferences,
+                studio_action: &mut studio_action,
             },
         );
 
+    if editor.studio.take_assets_changed() {
+        editor.assets.invalidate();
+    }
+    match studio_action {
+        Some(StudioAction::Viewport) => layout.show_panel(Panel::Viewport),
+        Some(StudioAction::OpenStage) => {
+            layout.show_panel(Panel::Viewport);
+            editor.dialog = Some(FileDialog::OpenStage(PathField::default()));
+        }
+        Some(StudioAction::Graph(path)) => match editor.visual_script.open_attached(&path) {
+            Ok(()) => layout.show_visual_script(),
+            Err(error) => editor.report(error),
+        },
+        Some(StudioAction::ResetLayout) => layout.reset(),
+        None => {}
+    }
     if editor.visual_script.take_drag_focus_request() {
         layout.focus_visual_script();
     }
-    path_picker::set_owner(ctx, window.single().ok());
+    editor.studio.rhai_dialog(ctx, &mut document, locale);
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
         let unsaved = editor.has_unsaved_changes(&document);
@@ -268,6 +306,7 @@ fn editor_ui(
         && !projects.is_open()
         && !editor.visual_script.has_dialog()
         && !editor.assets.has_dialog()
+        && !editor.studio.editing_rhai()
         && !editing_text
     {
         if layout.visual_script_focused() {
@@ -326,6 +365,8 @@ struct Panels<'a> {
     document: &'a mut Document,
     logs: &'a LogBuffer,
     locale: Locale,
+    preferences: &'a mut EditorPreferences,
+    studio_action: &'a mut Option<StudioAction>,
 }
 
 impl TabViewer for Panels<'_> {
@@ -343,6 +384,9 @@ impl TabViewer for Panels<'_> {
                 Panel::VisualScript => TextKey::VisualScript,
                 Panel::Tilemap => TextKey::TilemapEditor,
                 Panel::RpgDatabase => TextKey::RpgDatabase,
+                Panel::CharacterStudio => TextKey::CharacterStudio,
+                Panel::StageStudio => TextKey::StageStudio,
+                Panel::EnvironmentWorkspace => TextKey::EnvironmentWorkspace,
             },
         )
         .into()
@@ -400,6 +444,27 @@ impl TabViewer for Panels<'_> {
                     .unwrap_or_else(|| self.document.scene_dir());
                 self.editor.database.show(ui, &root, self.locale)
             }
+            Panel::CharacterStudio => self
+                .editor
+                .studio
+                .characters(
+                    ui,
+                    self.document,
+                    &mut self.editor.viewport,
+                    self.logs,
+                    self.locale,
+                )
+                .map(|action| *self.studio_action = action),
+            Panel::StageStudio => self
+                .editor
+                .studio
+                .stage(ui, self.document, &mut self.editor.viewport, self.locale)
+                .map(|action| *self.studio_action = action),
+            Panel::EnvironmentWorkspace => {
+                let result = studio::environment(ui, self.document, self.locale);
+                self.workspace(ui);
+                result
+            }
         };
         if let Err(error) = result {
             self.editor.report(error);
@@ -415,9 +480,53 @@ impl TabViewer for Panels<'_> {
             false,
             matches!(
                 tab,
-                Panel::Hierarchy | Panel::Inspector | Panel::AssetBrowser
+                Panel::Hierarchy
+                    | Panel::Inspector
+                    | Panel::AssetBrowser
+                    | Panel::CharacterStudio
+                    | Panel::StageStudio
+                    | Panel::EnvironmentWorkspace
             ),
         ]
+    }
+}
+
+impl Panels<'_> {
+    fn workspace(&mut self, ui: &mut egui::Ui) {
+        let t = |key| tr(self.locale, key);
+        ui.separator();
+        ui.heading(t(TextKey::Workspace));
+        ui.label(t(TextKey::WorkspaceHelp));
+        ui.label(t(TextKey::EditorTheme));
+        ui.horizontal_wrapped(|ui| {
+            for (choice, label) in [
+                (EditorTheme::System, TextKey::ThemeSystem),
+                (EditorTheme::Dark, TextKey::ThemeDark),
+                (EditorTheme::Light, TextKey::ThemeLight),
+            ] {
+                if ui
+                    .selectable_label(self.preferences.theme() == choice, t(label))
+                    .clicked()
+                {
+                    self.preferences
+                        .set_theme(choice, |message| self.logs.warn(message));
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        let mut show = self.editor.show_grid;
+        if ui.checkbox(&mut show, t(TextKey::ToggleGrid)).changed() {
+            self.editor.set_grid(show);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t(TextKey::ResetView)).clicked() {
+                self.editor.viewport.reset_view();
+                *self.studio_action = Some(StudioAction::Viewport);
+            }
+            if ui.button(t(TextKey::ResetLayout)).clicked() {
+                *self.studio_action = Some(StudioAction::ResetLayout);
+            }
+        });
     }
 }
 
@@ -447,6 +556,7 @@ struct Editor {
     database: DatabaseEditor,
     hierarchy: Hierarchy,
     inspector: Inspector,
+    studio: Studio,
     tilemap: TilemapEditor,
     viewport: Viewport,
     visual_script: VisualScriptEditor,
@@ -467,6 +577,7 @@ impl Default for Editor {
             database: DatabaseEditor::default(),
             hierarchy: Hierarchy::default(),
             inspector: Inspector::default(),
+            studio: Studio::default(),
             tilemap: TilemapEditor::default(),
             viewport: Viewport::default(),
             visual_script: VisualScriptEditor::default(),
@@ -484,6 +595,7 @@ impl Default for Editor {
 enum FileDialog {
     New,
     Open(PathField),
+    OpenStage(PathField),
     Save { path: PathField, quit: bool },
     Export { output: PathField, target: Target },
     Quit,
@@ -496,6 +608,12 @@ enum QuitDecision {
 }
 
 impl Editor {
+    fn set_grid(&mut self, show: bool) {
+        self.show_grid = show;
+        self.viewport.set_show_grid(show);
+        self.tilemap.show_grid = show;
+    }
+
     fn report(&mut self, error: impl Into<UiMessage>) {
         let error = error.into();
         self.logs.warn(error.clone());
@@ -515,6 +633,7 @@ impl Editor {
         self.viewport = Viewport::default();
         self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
+        self.studio = Studio::default();
         self.error = None;
     }
 
@@ -738,9 +857,7 @@ impl Editor {
                 .selectable_label(self.show_grid, t(TextKey::ToggleGrid))
                 .clicked()
             {
-                self.show_grid = !self.show_grid;
-                self.viewport.set_show_grid(self.show_grid);
-                self.tilemap.show_grid = self.show_grid;
+                self.set_grid(!self.show_grid);
             }
 
             ui.separator();
@@ -1090,6 +1207,7 @@ impl Editor {
             let (title, path, saving) = match &mut dialog {
                 FileDialog::New => (TextKey::NewScene, None, false),
                 FileDialog::Open(path) => (TextKey::OpenScene, Some(path), false),
+                FileDialog::OpenStage(path) => (TextKey::SwitchStage, Some(path), false),
                 FileDialog::Save { path, .. } => (TextKey::SaveScene, Some(path), true),
                 FileDialog::Quit | FileDialog::Export { .. } => unreachable!(),
             };
@@ -1141,12 +1259,15 @@ impl Editor {
                     );
                     return;
                 }
-                FileDialog::Open(path) => {
+                FileDialog::Open(path) | FileDialog::OpenStage(path) => {
                     let path = path.path();
                     match Document::open(path) {
                         Ok(scene) => {
                             self.logs.info(message!(OpenedFile, path.display()));
                             self.replace(document, scene);
+                            if matches!(dialog, FileDialog::OpenStage(_)) {
+                                self.viewport.preview_stage();
+                            }
                             return;
                         }
                         Err(error) => {

@@ -44,6 +44,18 @@ enum GraphDialog {
 }
 
 impl VisualScriptEditor {
+    pub(crate) fn open_attached(&mut self, path: &Path) -> Result<(), UiMessage> {
+        if self.document.path.as_deref() == Some(path) {
+            return Ok(());
+        }
+        if self.document.dirty() {
+            self.open_dialog(GraphDialog::Open(path.to_path_buf().into()));
+        } else {
+            self.replace(GraphDocument::open(path)?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn show(&mut self, ui: &mut Ui, scene_dir: &Path, locale: Locale) {
         let t = |key| tr(locale, key);
         let mut add = None;

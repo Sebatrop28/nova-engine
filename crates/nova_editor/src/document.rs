@@ -89,6 +89,61 @@ impl Document {
         &self.scene
     }
 
+    pub(crate) fn set_character(
+        &mut self,
+        key: &str,
+        template: nova_core::CharacterTemplate,
+    ) -> Result<(), SceneError> {
+        if key.trim().is_empty() {
+            return Err(SceneError::InvalidCharacter(
+                key.into(),
+                "template key must not be blank",
+            ));
+        }
+        template
+            .validate()
+            .map_err(|reason| SceneError::InvalidCharacter(key.into(), reason))?;
+        let mut next = self.scene.clone();
+        next.characters.insert(key.into(), template);
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn spawn_character(
+        &mut self,
+        key: &str,
+        spawn: Option<&str>,
+    ) -> Result<(), SceneError> {
+        let mut next = self.scene.clone();
+        let id = next.spawn_character(key, spawn)?;
+        self.commit(next);
+        self.selection = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn set_stage(&mut self, stage: nova_core::Stage) -> Result<(), SceneError> {
+        stage.validate().map_err(SceneError::InvalidStage)?;
+        let mut next = self.scene.clone();
+        next.stage = Some(stage);
+        self.commit(next);
+        Ok(())
+    }
+
+    pub(crate) fn set_environment(
+        &mut self,
+        environment: Option<nova_core::Environment>,
+    ) -> Result<(), SceneError> {
+        if let Some(environment) = &environment {
+            environment
+                .validate()
+                .map_err(SceneError::InvalidEnvironment)?;
+        }
+        let mut next = self.scene.clone();
+        next.environment = environment;
+        self.commit(next);
+        Ok(())
+    }
+
     pub(crate) fn replace_tilemap(
         &mut self,
         map: Option<nova_core::Tilemap>,

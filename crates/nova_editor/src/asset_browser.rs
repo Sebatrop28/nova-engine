@@ -4,7 +4,7 @@ use std::{
 };
 
 use egui::{Button, Ui};
-use nova_assets::{AssetKind, AssetRegistry};
+use nova_assets::{AssetKind, AssetRecord, AssetRegistry};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 use crate::console::LogBuffer;
@@ -21,7 +21,7 @@ pub(crate) struct AssetBrowser {
     import_path: Option<PathField>,
 }
 
-fn import_asset(root: &Path, source: &Path) -> Result<(), UiMessage> {
+pub(crate) fn import_asset(root: &Path, source: &Path) -> Result<AssetRecord, UiMessage> {
     let source = source
         .canonicalize()
         .map_err(|error| message!(CouldNotResolvePath, source.display(), error))?;
@@ -68,7 +68,7 @@ fn import_asset(root: &Path, source: &Path) -> Result<(), UiMessage> {
         }
     };
     match AssetRegistry::import_file(&root, &relative) {
-        Ok(_) => Ok(()),
+        Ok(record) => Ok(record),
         Err(error) => {
             if !source.starts_with(&root) {
                 let path = root.join(&relative);
@@ -81,6 +81,10 @@ fn import_asset(root: &Path, source: &Path) -> Result<(), UiMessage> {
 }
 
 impl AssetBrowser {
+    pub(crate) fn invalidate(&mut self) {
+        self.root = None;
+    }
+
     fn reload(&mut self, root: &Path, import: bool, logs: &LogBuffer) {
         self.root = Some(root.into());
         let result = if import {
@@ -150,7 +154,7 @@ impl AssetBrowser {
         }
         if import {
             match import_asset(root, path.path()) {
-                Ok(()) => {
+                Ok(_) => {
                     self.reload(root, false, logs);
                     return true;
                 }
