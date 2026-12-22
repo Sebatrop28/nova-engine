@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Translate remaining editor labels, generated defaults, and editor-owned
+  feedback in English, Spanish, Portuguese, French, and German.
+
 ## v0.3.0-alpha (prerelease)
 
 - Use core tilemap, tileset, and RPG database models in the editor.

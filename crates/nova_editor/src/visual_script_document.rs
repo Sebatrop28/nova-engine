@@ -6,6 +6,7 @@ use std::{
 };
 
 use nova_editor::command::{Command, CommandStack};
+use nova_editor::i18n::UiMessage;
 use nova_scripting::visual::{
     Connection, NodeId, PortRef, PortType, RpgNodeKind, RpgVisualNode, RpgVisualScriptGraph,
     VisualNode, VISUAL_SCRIPT_VERSION,
@@ -85,26 +86,26 @@ impl GraphDocument {
         }
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path) -> Result<Self, UiMessage> {
         #[derive(Deserialize)]
         struct Layout {
             #[serde(default)]
             editor_positions: BTreeMap<NodeId, [f32; 2]>,
         }
         check_extension(path, ".vscript.ron")?;
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let path = std::path::absolute(path).map_err(|error| UiMessage::from(error.to_string()))?;
+        let text = fs::read_to_string(&path).map_err(|error| UiMessage::from(error.to_string()))?;
         let Layout { editor_positions } =
-            ron::from_str(&text).map_err(|error| error.to_string())?;
-        let graph =
-            RpgVisualScriptGraph::from_ron_draft(&text).map_err(|error| error.to_string())?;
+            ron::from_str(&text).map_err(|error| UiMessage::from(error.to_string()))?;
+        let graph = RpgVisualScriptGraph::from_ron_draft(&text)
+            .map_err(|error| UiMessage::from(error.to_string()))?;
         if graph.version != VISUAL_SCRIPT_VERSION {
-            return Err(format!("unsupported graph version {}", graph.version));
+            return Err(message!(UnsupportedGraphVersion, graph.version));
         }
         Ok(Self::new(graph, editor_positions, Some(path)))
     }
 
-    pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn save(&mut self, path: &Path) -> Result<(), UiMessage> {
         #[derive(Serialize)]
         struct GraphFile<'a, T> {
             version: u32,
@@ -113,7 +114,7 @@ impl GraphDocument {
             editor_positions: &'a BTreeMap<NodeId, [f32; 2]>,
         }
         check_extension(path, ".vscript.ron")?;
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let path = std::path::absolute(path).map_err(|error| UiMessage::from(error.to_string()))?;
         let graph = &self.state.graph;
         let base_nodes: Option<Vec<_>> = graph
             .nodes
@@ -147,21 +148,21 @@ impl GraphDocument {
                 ron::ser::PrettyConfig::default(),
             )
         }
-        .map_err(|error| error.to_string())?;
-        write_file(&path, &text).map_err(|error| error.to_string())?;
+        .map_err(|error| UiMessage::from(error.to_string()))?;
+        write_file(&path, &text).map_err(|error| UiMessage::from(error.to_string()))?;
         self.path = Some(path);
         self.saved = self.state.clone();
         Ok(())
     }
 
-    pub(crate) fn export(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn export(&self, path: &Path) -> Result<(), UiMessage> {
         check_extension(path, ".rhai")?;
         let source = self
             .state
             .graph
             .compile_rhai()
-            .map_err(|error| error.to_string())?;
-        write_file(path, &source).map_err(|error| error.to_string())
+            .map_err(|error| UiMessage::from(error.to_string()))?;
+        write_file(path, &source).map_err(|error| UiMessage::from(error.to_string()))
     }
 
     pub(crate) fn dirty(&self) -> bool {
@@ -180,7 +181,7 @@ impl GraphDocument {
         &mut self,
         kind: impl Into<RpgNodeKind>,
         position: [f32; 2],
-    ) -> Result<NodeId, String> {
+    ) -> Result<NodeId, UiMessage> {
         let graph = &self.state.graph;
         let reserved: BTreeSet<_> = graph
             .nodes
@@ -195,7 +196,7 @@ impl GraphDocument {
             .collect();
         let id = (1..=NodeId::MAX)
             .find(|id| !reserved.contains(id))
-            .ok_or("No free node IDs")?;
+            .ok_or(message!(NoFreeNodeIds))?;
         self.edit(|state| {
             state.graph.nodes.push(RpgVisualNode {
                 id,
@@ -245,7 +246,7 @@ impl GraphDocument {
         });
     }
 
-    pub(crate) fn connect(&mut self, from: PortRef, to: PortRef) -> Result<(), String> {
+    pub(crate) fn connect(&mut self, from: PortRef, to: PortRef) -> Result<(), UiMessage> {
         let port_type = |port: &PortRef, output: bool| {
             let node = self
                 .state
@@ -263,15 +264,13 @@ impl GraphDocument {
                 .find(|spec| spec.name == port.port)
                 .map(|spec| spec.ty)
         };
-        let output = port_type(&from, true).ok_or_else(|| format!("Unknown output {from}"))?;
-        let input = port_type(&to, false).ok_or_else(|| format!("Unknown input {to}"))?;
+        let output = port_type(&from, true).ok_or_else(|| message!(UnknownGraphOutput, from))?;
+        let input = port_type(&to, false).ok_or_else(|| message!(UnknownGraphInput, to))?;
         if output != input {
-            return Err(format!(
-                "Cannot connect {from} ({output:?}) to {to} ({input:?})"
-            ));
+            return Err(message!(IncompatibleGraphPorts, from, to));
         }
         if from.node == to.node {
-            return Err("Cannot connect a node to itself".into());
+            return Err(message!(ConnectNodeToSelf));
         }
         let connections = &self.state.graph.connections;
         let edge = Connection { from, to };
@@ -282,7 +281,7 @@ impl GraphDocument {
             (output == PortType::Flow && other.from == edge.from)
                 || (input != PortType::Flow && other.to == edge.to)
         }) {
-            return Err("Disconnect the existing wire from the occupied port first".into());
+            return Err(message!(DisconnectOccupiedPort));
         }
         self.edit(|state| state.graph.connections.push(edge));
         Ok(())
@@ -309,7 +308,7 @@ impl GraphDocument {
     }
 }
 
-fn check_extension(path: &Path, suffix: &str) -> Result<(), String> {
+fn check_extension(path: &Path, suffix: &str) -> Result<(), UiMessage> {
     if path
         .file_name()
         .and_then(|name| name.to_str())
@@ -317,7 +316,7 @@ fn check_extension(path: &Path, suffix: &str) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err(format!("Expected a file name ending in {suffix}"))
+        Err(message!(GraphFileExtension, suffix))
     }
 }
 

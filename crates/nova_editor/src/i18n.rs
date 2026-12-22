@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -70,6 +70,58 @@ pub fn tr(locale: Locale, key: TextKey) -> &'static str {
     lookup(locale, key)
         .or_else(|| lookup(Locale::En, key))
         .expect("English catalog covers all text keys")
+}
+
+#[derive(Clone, Debug)]
+pub enum UiMessage {
+    Raw(String),
+    Catalog(TextKey, Vec<String>),
+    Context(TextKey, Box<Self>),
+}
+
+impl UiMessage {
+    pub fn new(key: TextKey, args: impl Into<Vec<String>>) -> Self {
+        Self::Catalog(key, args.into())
+    }
+
+    pub fn with_context(self, key: TextKey) -> Self {
+        Self::Context(key, Box::new(self))
+    }
+
+    pub fn render(&self, locale: Locale) -> String {
+        match self {
+            Self::Raw(text) => text.clone(),
+            Self::Context(key, detail) => {
+                format!("{}: {}", tr(locale, *key), detail.render(locale))
+            }
+            Self::Catalog(key, args) => {
+                let template = tr(locale, *key);
+                let mut rendered = String::with_capacity(template.len());
+                let mut rest = template;
+                while let Some((before, placeholder)) = rest.split_once('{') {
+                    rendered.push_str(before);
+                    let (index, after) = placeholder.split_once('}').expect("closed placeholder");
+                    let index: usize = index.parse().expect("numeric placeholder");
+                    rendered.push_str(&args[index]);
+                    rest = after;
+                }
+                rendered.push_str(rest);
+                rendered
+            }
+        }
+    }
+}
+
+impl From<String> for UiMessage {
+    fn from(text: String) -> Self {
+        Self::Raw(text)
+    }
+}
+
+impl fmt::Display for UiMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.render(Locale::En))
+    }
 }
 
 catalog! {
@@ -575,6 +627,98 @@ catalog! {
     DbAddChoice => ("+ Choice", "+ Opción", "+ Escolha", "+ Choix", "+ Option"),
     DbChoiceText => ("Choice Text", "Texto de opción", "Texto da escolha", "Texte du choix", "Optionstext"),
     DbNextDialogue => ("Next Dialogue ID", "ID del siguiente diálogo", "ID do próximo diálogo", "ID du dialogue suivant", "Nächste Dialog-ID"),
+    AddAudioFirst => ("Add an AudioSource first.", "Añade primero una fuente de audio.", "Adicione uma fonte de áudio primeiro.", "Ajoutez d’abord une source audio.", "Fügen Sie zuerst eine Audioquelle hinzu."),
+    AddSpriteFirst => ("Add a Sprite first.", "Añade primero un sprite.", "Adicione um sprite primeiro.", "Ajoutez d’abord un sprite.", "Fügen Sie zuerst ein Sprite hinzu."),
+    AssetIndexFailed => ("Could not index assets in {0}: {1}", "No se pudieron indexar los recursos en {0}: {1}", "Não foi possível indexar os recursos em {0}: {1}", "Impossible d’indexer les ressources dans {0} : {1}", "Ressourcen in {0} konnten nicht indiziert werden: {1}"),
+    BlankProjectName => ("Project name cannot be blank.", "El nombre del proyecto no puede estar vacío.", "O nome do projeto não pode ficar em branco.", "Le nom du projet ne peut pas être vide.", "Der Projektname darf nicht leer sein."),
+    CaptureRuntimeStderrFailed => ("Could not capture nova_runtime stderr.", "No se pudo capturar la salida de error de nova_runtime.", "Não foi possível capturar a saída de erro do nova_runtime.", "Impossible de capturer la sortie d’erreur de nova_runtime.", "Die Fehlerausgabe von nova_runtime konnte nicht erfasst werden."),
+    CaptureRuntimeStdoutFailed => ("Could not capture nova_runtime stdout.", "No se pudo capturar la salida estándar de nova_runtime.", "Não foi possível capturar a saída padrão do nova_runtime.", "Impossible de capturer la sortie standard de nova_runtime.", "Die Standardausgabe von nova_runtime konnte nicht erfasst werden."),
+    ConnectNodeToSelf => ("Cannot connect a node to itself", "No se puede conectar un nodo consigo mismo", "Não é possível conectar um nó a si mesmo", "Impossible de relier un nœud à lui-même", "Ein Knoten kann nicht mit sich selbst verbunden werden"),
+    CouldNotCheckPath => ("Could not check {0}: {1}", "No se pudo comprobar {0}: {1}", "Não foi possível verificar {0}: {1}", "Impossible de vérifier {0} : {1}", "{0} konnte nicht geprüft werden: {1}"),
+    CouldNotCreatePath => ("Could not create {0}: {1}", "No se pudo crear {0}: {1}", "Não foi possível criar {0}: {1}", "Impossible de créer {0} : {1}", "{0} konnte nicht erstellt werden: {1}"),
+    CouldNotLoadPath => ("Could not load {0}: {1}", "No se pudo cargar {0}: {1}", "Não foi possível carregar {0}: {1}", "Impossible de charger {0} : {1}", "{0} konnte nicht geladen werden: {1}"),
+    CouldNotOpenPath => ("Could not open {0}: {1}", "No se pudo abrir {0}: {1}", "Não foi possível abrir {0}: {1}", "Impossible d’ouvrir {0} : {1}", "{0} konnte nicht geöffnet werden: {1}"),
+    CouldNotReadPath => ("Could not read {0}: {1}", "No se pudo leer {0}: {1}", "Não foi possível ler {0}: {1}", "Impossible de lire {0} : {1}", "{0} konnte nicht gelesen werden: {1}"),
+    CouldNotResolvePath => ("Could not resolve {0}: {1}", "No se pudo resolver la ruta {0}: {1}", "Não foi possível resolver o caminho {0}: {1}", "Impossible de résoudre le chemin {0} : {1}", "Der Pfad {0} konnte nicht aufgelöst werden: {1}"),
+    CouldNotSavePath => ("Could not save {0}: {1}", "No se pudo guardar {0}: {1}", "Não foi possível salvar {0}: {1}", "Impossible d’enregistrer {0} : {1}", "{0} konnte nicht gespeichert werden: {1}"),
+    CouldNotWritePath => ("Could not write {0}: {1}", "No se pudo escribir en {0}: {1}", "Não foi possível gravar em {0}: {1}", "Impossible d’écrire dans {0} : {1}", "In {0} konnte nicht geschrieben werden: {1}"),
+    DisconnectOccupiedPort => ("Disconnect the existing wire from the occupied port first", "Desconecta primero el cable del puerto ocupado", "Desconecte primeiro o fio da porta ocupada", "Déconnectez d’abord le fil du port occupé", "Trennen Sie zuerst die Verbindung am belegten Anschluss"),
+    EnterProjectDirectory => ("Enter a directory for the project.", "Introduce una carpeta para el proyecto.", "Informe uma pasta para o projeto.", "Saisissez un dossier pour le projet.", "Geben Sie einen Ordner für das Projekt ein."),
+    EnterProjectPath => ("Enter a project directory or project.ron path.", "Introduce la carpeta del proyecto o la ruta a project.ron.", "Informe a pasta do projeto ou o caminho para project.ron.", "Saisissez le dossier du projet ou le chemin vers project.ron.", "Geben Sie den Projektordner oder den Pfad zu project.ron ein."),
+    EntrySceneNotFound => ("Entry scene not found: {0}", "No se encontró la escena inicial: {0}", "Cena inicial não encontrada: {0}", "Scène de démarrage introuvable : {0}", "Startszene nicht gefunden: {0}"),
+    EntrySceneOutsideScenes => ("Entry scene must stay under scenes/: {0}", "La escena inicial debe estar dentro de scenes/: {0}", "A cena inicial deve ficar dentro de scenes/: {0}", "La scène de démarrage doit rester dans scenes/ : {0}", "Die Startszene muss unter scenes/ liegen: {0}"),
+    ExportProjectMissing => ("No project.ron found. Save the scene under a project’s scenes/ directory.", "No se encontró project.ron. Guarda la escena en la carpeta scenes/ de un proyecto.", "O arquivo project.ron não foi encontrado. Salve a cena na pasta scenes/ de um projeto.", "Fichier project.ron introuvable. Enregistrez la scène dans le dossier scenes/ d’un projet.", "project.ron wurde nicht gefunden. Speichern Sie die Szene im Ordner scenes/ eines Projekts."),
+    ExportSceneChanged => ("The scene changed on disk. Reopen or save it before exporting.", "La escena cambió en el disco. Vuelve a abrirla o guárdala antes de exportar.", "A cena foi alterada no disco. Reabra ou salve a cena antes de exportar.", "La scène a changé sur le disque. Rouvrez-la ou enregistrez-la avant l’exportation.", "Die Szene wurde auf dem Datenträger geändert. Öffnen oder speichern Sie sie vor dem Export erneut."),
+    ExportScenePath => ("{0} must be a .ron scene under {1}/scenes/.", "{0} debe ser una escena .ron dentro de {1}/scenes/.", "{0} deve ser uma cena .ron em {1}/scenes/.", "{0} doit être une scène .ron dans {1}/scenes/.", "{0} muss eine .ron-Szene unter {1}/scenes/ sein."),
+    ExportStarted => ("Starting export to {0}", "Iniciando la exportación a {0}", "Iniciando a exportação para {0}", "Début de l’exportation vers {0}", "Export nach {0} wird gestartet"),
+    ExporterExited => ("nova_export exited with {0}: {1}", "nova_export terminó con {0}: {1}", "nova_export foi encerrado com {0}: {1}", "nova_export s’est arrêté avec le statut {0} : {1}", "nova_export wurde mit Status {0} beendet: {1}"),
+    GraphFileExtension => ("Expected a file name ending in {0}", "Se esperaba un nombre de archivo que terminara en {0}", "Esperava-se um nome de arquivo terminado em {0}", "Le nom du fichier doit se terminer par {0}", "Der Dateiname muss auf {0} enden"),
+    IncompatibleGraphPorts => ("Cannot connect {0} to {1}: the port types do not match", "No se puede conectar {0} a {1}: los tipos de puerto no coinciden", "Não é possível conectar {0} a {1}: os tipos de porta não correspondem", "Impossible de relier {0} à {1} : les types de port diffèrent", "{0} kann nicht mit {1} verbunden werden: Die Anschlusstypen stimmen nicht überein"),
+    InvalidAudioClip => ("AudioSource clip: {0}", "Clip de la fuente de audio: {0}", "Clipe da fonte de áudio: {0}", "Clip de la source audio : {0}", "Clip der Audioquelle: {0}"),
+    InvalidEntryScene => ("Invalid entry scene {0}: expected a .ron scene under scenes/ with a portable ASCII path.", "Escena inicial no válida {0}: se esperaba una escena .ron dentro de scenes/ con una ruta ASCII portátil.", "Cena inicial inválida {0}: esperava-se uma cena .ron em scenes/ com um caminho ASCII portátil.", "Scène de démarrage non valide {0} : une scène .ron dans scenes/ avec un chemin ASCII portable est attendue.", "Ungültige Startszene {0}: Erwartet wird eine .ron-Szene unter scenes/ mit einem portablen ASCII-Pfad."),
+    InvalidLegacySpritePath => ("Legacy sprite path {0} must be relative to the scene directory and cannot contain parent traversal (..).", "La ruta antigua del sprite {0} debe ser relativa a la carpeta de la escena y no puede incluir referencias a la carpeta superior (..).", "O caminho antigo do sprite {0} deve ser relativo à pasta da cena e não pode conter referências à pasta superior (..).", "L’ancien chemin du sprite {0} doit être relatif au dossier de la scène et ne peut pas remonter au dossier parent (..).", "Der alte Sprite-Pfad {0} muss relativ zum Szenenordner sein und darf keine Verweise auf übergeordnete Ordner (..) enthalten."),
+    InvalidScriptPath => ("Script path must be a scene-relative .rhai or .vscript.ron file (use /).", "La ruta del script debe apuntar a un archivo .rhai o .vscript.ron y ser relativa a la escena (usa /).", "O caminho do script deve apontar para um arquivo .rhai ou .vscript.ron e ser relativo à cena (use /).", "Le chemin du script doit désigner un fichier .rhai ou .vscript.ron, être relatif à la scène et utiliser /.", "Der Skriptpfad muss auf eine .rhai- oder .vscript.ron-Datei zeigen, relativ zur Szene sein und / verwenden."),
+    InvalidProjectManifest => ("Invalid project manifest {0}: {1}", "Manifiesto del proyecto no válido {0}: {1}", "Manifesto do projeto inválido {0}: {1}", "Manifeste de projet non valide {0} : {1}", "Ungültiges Projektmanifest {0}: {1}"),
+    LaunchRuntimeFailed => ("Could not launch {0}: {1}", "No se pudo iniciar {0}: {1}", "Não foi possível iniciar {0}: {1}", "Impossible de lancer {0} : {1}", "{0} konnte nicht gestartet werden: {1}"),
+    NoFreeNodeIds => ("No free node IDs", "No quedan ID de nodo disponibles", "Não há IDs de nós disponíveis", "Aucun identifiant de nœud disponible", "Keine freien Knoten-IDs verfügbar"),
+    OpenedProject => ("Opened project {0} at {1}", "Se abrió el proyecto {0} en {1}", "Projeto {0} aberto em {1}", "Projet {0} ouvert dans {1}", "Projekt {0} unter {1} geöffnet"),
+    PathAlreadyExists => ("{0} already exists.", "{0} ya existe.", "{0} já existe.", "{0} existe déjà.", "{0} ist bereits vorhanden."),
+    PlayingScene => ("Playing scene: {0}", "Reproduciendo escena: {0}", "Executando a cena: {0}", "Lecture de la scène : {0}", "Szene wird abgespielt: {0}"),
+    ProjectDirectoryNotFound => ("Project directory not found: {0}", "No se encontró la carpeta del proyecto: {0}", "Pasta do projeto não encontrada: {0}", "Dossier du projet introuvable : {0}", "Projektordner nicht gefunden: {0}"),
+    ReadRuntimeStreamFailed => ("Could not read nova_runtime {0}: {1}", "No se pudo leer el flujo {0} de nova_runtime: {1}", "Não foi possível ler o fluxo {0} de nova_runtime: {1}", "Impossible de lire le flux {0} de nova_runtime : {1}", "Der Ausgabestrom {0} von nova_runtime konnte nicht gelesen werden: {1}"),
+    RunToolFailed => ("Could not run {0}: {1}", "No se pudo ejecutar {0}: {1}", "Não foi possível executar {0}: {1}", "Impossible d’exécuter {0} : {1}", "{0} konnte nicht ausgeführt werden: {1}"),
+    RuntimeExited => ("nova_runtime exited with {0}; see the Console.", "nova_runtime terminó con {0}; consulta la consola.", "nova_runtime foi encerrado com {0}; consulte o console.", "nova_runtime s’est arrêté avec le statut {0} ; consultez la console.", "nova_runtime wurde mit Status {0} beendet. Weitere Informationen stehen in der Konsole."),
+    RuntimeStatusCheckFailed => ("Could not check nova_runtime: {0}", "No se pudo consultar el estado de nova_runtime: {0}", "Não foi possível verificar o estado do nova_runtime: {0}", "Impossible de vérifier l’état de nova_runtime : {0}", "Der Status von nova_runtime konnte nicht geprüft werden: {0}"),
+    SaveRecentProjectsFailed => ("Could not save recent projects at {0}: {1}", "No se pudieron guardar los proyectos recientes en {0}: {1}", "Não foi possível salvar os projetos recentes em {0}: {1}", "Impossible d’enregistrer les projets récents dans {0} : {1}", "Zuletzt verwendete Projekte konnten nicht in {0} gespeichert werden: {1}"),
+    SaveSceneBeforeExport => ("Save the current scene before exporting.", "Guarda la escena actual antes de exportar.", "Salve a cena atual antes de exportar.", "Enregistrez la scène actuelle avant l’exportation.", "Speichern Sie die aktuelle Szene vor dem Export."),
+    SelectEntityFirst => ("Select an entity first.", "Selecciona primero una entidad.", "Selecione uma entidade primeiro.", "Sélectionnez d’abord une entité.", "Wählen Sie zuerst eine Entität aus."),
+    StartExportWorkerFailed => ("Could not start the export worker: {0}", "No se pudo iniciar el proceso de exportación: {0}", "Não foi possível iniciar a tarefa de exportação: {0}", "Impossible de démarrer la tâche d’exportation : {0}", "Der Export-Thread konnte nicht gestartet werden: {0}"),
+    StartRuntimeLogReaderFailed => ("Could not start a nova_runtime log reader: {0}", "No se pudo iniciar el lector de registros de nova_runtime: {0}", "Não foi possível iniciar o leitor de logs do nova_runtime: {0}", "Impossible de démarrer le lecteur de journaux de nova_runtime : {0}", "Das Lesen der nova_runtime-Protokolle konnte nicht gestartet werden: {0}"),
+    StopPlayBeforeExport => ("Stop Play before exporting. Its temporary scene is inside this project.", "Detén la reproducción antes de exportar. Su escena temporal está dentro de este proyecto.", "Pare a execução antes de exportar. A cena temporária está dentro deste projeto.", "Arrêtez la lecture avant l’exportation. Sa scène temporaire se trouve dans ce projet.", "Stoppen Sie die Wiedergabe vor dem Export. Die temporäre Szene liegt in diesem Projekt."),
+    ToolNotFound => ("Could not find {0}. Place it next to nova_editor or on PATH.", "No se encontró {0}. Colócalo junto a nova_editor o en una carpeta de PATH.", "Não foi possível encontrar {0}. Coloque-o ao lado de nova_editor ou em uma pasta do PATH.", "Impossible de trouver {0}. Placez-le à côté de nova_editor ou dans un dossier du PATH.", "{0} wurde nicht gefunden. Legen Sie die Datei neben nova_editor oder in einen Ordner im PATH."),
+    UnknownGraphInput => ("Unknown input {0}", "Entrada desconocida {0}", "Entrada desconhecida {0}", "Entrée inconnue {0}", "Unbekannter Eingang {0}"),
+    UnknownGraphOutput => ("Unknown output {0}", "Salida desconocida {0}", "Saída desconhecida {0}", "Sortie inconnue {0}", "Unbekannter Ausgang {0}"),
+    UnsupportedGraphVersion => ("Unsupported graph version {0}", "Versión de grafo no compatible: {0}", "Versão do grafo incompatível: {0}", "Version du graphe non prise en charge : {0}", "Nicht unterstützte Graphversion: {0}"),
+    UnsupportedProjectVersion => ("Unsupported project version {0}; expected {1}.", "Versión de proyecto no compatible: {0}; se esperaba la {1}.", "Versão do projeto incompatível: {0}; esperava-se a versão {1}.", "Version de projet non prise en charge : {0} ; version {1} attendue.", "Nicht unterstützte Projektversion {0}; erwartet wird {1}."),
+    WriteAdjacentSnapshotFailed => ("Could not write the Play snapshot beside the scene in {0}: {1}. Relative scripts and textures require a writable scene directory when Play cannot reuse the saved file.", "No se pudo guardar la copia de reproducción junto a la escena en {0}: {1}. Los scripts y texturas con rutas relativas requieren permiso de escritura en la carpeta de la escena cuando no se puede reutilizar el archivo guardado.", "Não foi possível gravar a cópia de execução ao lado da cena em {0}: {1}. Scripts e texturas com caminhos relativos exigem permissão de gravação na pasta da cena quando o arquivo salvo não pode ser reutilizado.", "Impossible d’enregistrer la copie de lecture à côté de la scène dans {0} : {1}. Les scripts et textures à chemin relatif nécessitent un dossier de scène accessible en écriture si le fichier enregistré ne peut pas être réutilisé.", "Die Wiedergabekopie konnte nicht neben der Szene in {0} gespeichert werden: {1}. Skripte und Texturen mit relativen Pfaden benötigen einen beschreibbaren Szenenordner, wenn die gespeicherte Datei nicht wiederverwendet werden kann."),
+    WriteExportManifestFailed => ("Could not write a temporary export manifest: {0}", "No se pudo escribir un manifiesto temporal para la exportación: {0}", "Não foi possível gravar um manifesto temporário para exportação: {0}", "Impossible d’écrire un manifeste d’exportation temporaire : {0}", "Ein temporäres Exportmanifest konnte nicht geschrieben werden: {0}"),
+    WritePlaySnapshotFailed => ("Could not write the temporary Play snapshot: {0}", "No se pudo escribir la copia temporal de reproducción: {0}", "Não foi possível gravar a cópia temporária de execução: {0}", "Impossible d’écrire la copie de lecture temporaire : {0}", "Die temporäre Wiedergabekopie konnte nicht geschrieben werden: {0}"),
+    PlaybackStopped => ("Stopped scene playback", "Reproducción de la escena detenida", "Execução da cena interrompida", "Lecture de la scène arrêtée", "Szenenwiedergabe gestoppt"),
+    PlaybackEnded => ("Scene playback ended", "Finalizó la reproducción de la escena", "Execução da cena concluída", "Lecture de la scène terminée", "Szenenwiedergabe beendet"),
+    UntitledScene => ("Untitled", "Sin título", "Sem título", "Sans titre", "Unbenannt"),
+    PortQuantity => ("qty", "cant.", "qtd.", "qté", "Anz."),
+    PortAmount => ("amount", "cantidad", "quantidade", "quantité", "Menge"),
+    PortSlot => ("slot", "ranura", "slot", "emplacement", "Speicherplatz"),
+    TargetUser => ("User", "Usuario", "Usuário", "Utilisateur", "Anwender"),
+    TargetOneAlly => ("One ally", "Un aliado", "Um aliado", "Un allié", "Ein Verbündeter"),
+    TargetAllAllies => ("All allies", "Todos los aliados", "Todos os aliados", "Tous les alliés", "Alle Verbündeten"),
+    TargetOneEnemy => ("One enemy", "Un enemigo", "Um inimigo", "Un ennemi", "Ein Gegner"),
+    TargetAllEnemies => ("All enemies", "Todos los enemigos", "Todos os inimigos", "Tous les ennemis", "Alle Gegner"),
+    TilemapSaveOverScene => ("Cannot save tilemap: {0} is the active scene file", "No se puede guardar el mapa de teselas: {0} es el archivo de la escena activa", "Não é possível salvar o mapa de tiles: {0} é o arquivo da cena ativa", "Impossible d’enregistrer la carte de tuiles : {0} est le fichier de la scène active", "Die Kachelkarte kann nicht gespeichert werden: {0} ist die Datei der aktiven Szene"),
+    DatabaseSaveOverScene => ("Cannot save RPG database: {0} is the active scene file", "No se puede guardar la base de datos RPG: {0} es el archivo de la escena activa", "Não é possível salvar o banco de dados de RPG: {0} é o arquivo da cena ativa", "Impossible d’enregistrer la base de données RPG : {0} est le fichier de la scène active", "Die RPG-Datenbank kann nicht gespeichert werden: {0} ist die Datei der aktiven Szene"),
+    SavedFile => ("Saved {0}", "Guardado: {0}", "Salvo: {0}", "Fichier enregistré : {0}", "Gespeichert: {0}"),
+    OpenedFile => ("Opened {0}", "Abierto: {0}", "Aberto: {0}", "Fichier ouvert : {0}", "Geöffnet: {0}"),
+    EditorStarted => ("NOVA Editor started", "Se inició NOVA Editor", "NOVA Editor iniciado", "NOVA Editor a démarré", "NOVA Editor gestartet"),
+    DefaultActorName => ("Actor {0}", "Personaje {0}", "Personagem {0}", "Personnage {0}", "Charakter {0}"),
+    DefaultClassName => ("Class {0}", "Clase {0}", "Classe {0}", "Classe {0}", "Klasse {0}"),
+    DefaultSkillName => ("Skill {0}", "Habilidad {0}", "Habilidade {0}", "Compétence {0}", "Fähigkeit {0}"),
+    DefaultItemName => ("Item {0}", "Objeto {0}", "Item {0}", "Objet {0}", "Gegenstand {0}"),
+    DefaultEnemyName => ("Enemy {0}", "Enemigo {0}", "Inimigo {0}", "Ennemi {0}", "Gegner {0}"),
+    DefaultQuestName => ("Quest {0}", "Misión {0}", "Missão {0}", "Quête {0}", "Auftrag {0}"),
+    DefaultSwitchName => ("Switch {0}", "Interruptor {0}", "Interruptor {0}", "Interrupteur {0}", "Schalter {0}"),
+    DefaultVariableName => ("Variable {0}", "Variable {0}", "Variável {0}", "Variable {0}", "Variable {0}"),
+    DefaultDialogueName => ("Dialogue {0}", "Diálogo {0}", "Diálogo {0}", "Dialogue {0}", "Dialog {0}"),
+    DefaultLogMessage => ("Hello from NOVA", "Hola desde NOVA", "Olá da NOVA", "Bonjour de NOVA", "Hallo von NOVA"),
+    DefaultDialogueText => ("Hello!", "¡Hola!", "Olá!", "Bonjour !", "Hallo!"),
+    DefaultChoiceText => ("OK", "Aceptar", "Confirmar", "D’accord", "OK"),
+    BundledSampleFallback => ("Could not open {0}: {1}; using the bundled sample", "No se pudo abrir {0}: {1}; se usará el ejemplo incluido", "Não foi possível abrir {0}: {1}; usando o exemplo incluído", "Impossible d’ouvrir {0} : {1} ; l’exemple fourni sera utilisé", "{0} konnte nicht geöffnet werden: {1}; das mitgelieferte Beispiel wird verwendet"),
+    LoadViewportAssetsFailed => ("Could not load viewport assets: {0}", "No se pudieron cargar los recursos de la vista de escena: {0}", "Não foi possível carregar os recursos da vista da cena: {0}", "Impossible de charger les ressources de la vue de la scène : {0}", "Die Ressourcen der Szenenansicht konnten nicht geladen werden: {0}"),
+    PreviewAssetFailed => ("Could not preview {0}: {1}", "No se pudo previsualizar {0}: {1}", "Não foi possível visualizar {0}: {1}", "Impossible d’afficher un aperçu de {0} : {1}", "Die Vorschau für {0} konnte nicht angezeigt werden: {1}"),
+    LoadLayoutFailed => ("Could not load editor layout at {0}: {1}", "No se pudo cargar el diseño del editor desde {0}: {1}", "Não foi possível carregar o layout do editor de {0}: {1}", "Impossible de charger la disposition de l’éditeur depuis {0} : {1}", "Das Editorlayout konnte nicht aus {0} geladen werden: {1}"),
+    SaveLayoutFailed => ("Could not save editor layout at {0}: {1}", "No se pudo guardar el diseño del editor en {0}: {1}", "Não foi possível salvar o layout do editor em {0}: {1}", "Impossible d’enregistrer la disposition de l’éditeur dans {0} : {1}", "Das Editorlayout konnte nicht in {0} gespeichert werden: {1}"),
+    LoadRecentProjectsFailed => ("Could not load recent projects at {0}: {1}", "No se pudieron cargar los proyectos recientes desde {0}: {1}", "Não foi possível carregar os projetos recentes de {0}: {1}", "Impossible de charger les projets récents depuis {0} : {1}", "Zuletzt verwendete Projekte konnten nicht aus {0} geladen werden: {1}"),
+    LoadPreferencesFailed => ("Could not load editor preferences at {0}: {1}", "No se pudieron cargar las preferencias del editor desde {0}: {1}", "Não foi possível carregar as preferências do editor de {0}: {1}", "Impossible de charger les préférences de l’éditeur depuis {0} : {1}", "Die Editoreinstellungen konnten nicht aus {0} geladen werden: {1}"),
+    SavePreferencesFailed => ("Could not save editor preferences at {0}: {1}", "No se pudieron guardar las preferencias del editor en {0}: {1}", "Não foi possível salvar as preferências do editor em {0}: {1}", "Impossible d’enregistrer les préférences de l’éditeur dans {0} : {1}", "Die Editoreinstellungen konnten nicht in {0} gespeichert werden: {1}"),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -608,8 +752,11 @@ impl EditorPreferences {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Locale::default(),
             Err(error) => {
                 warn!(
-                    "Could not load editor preferences at {}: {error}",
-                    path.display()
+                    "{}",
+                    UiMessage::new(
+                        TextKey::LoadPreferencesFailed,
+                        [path.display().to_string(), error.to_string()],
+                    )
                 );
                 Locale::default()
             }
@@ -646,8 +793,12 @@ impl EditorPreferences {
         if let Some(path) = &self.path {
             if let Err(error) = self.save_to(path) {
                 warn!(
-                    "Could not save editor preferences at {}: {error}",
-                    path.display()
+                    "{}",
+                    UiMessage::new(
+                        TextKey::SavePreferencesFailed,
+                        [path.display().to_string(), error.to_string()],
+                    )
+                    .render(locale)
                 );
             }
         }
@@ -686,6 +837,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn message_placeholders_match_across_locales() {
+        fn placeholders(template: &str) -> Vec<usize> {
+            let mut slots = template
+                .match_indices('{')
+                .map(|(start, _)| {
+                    template[start + 1..]
+                        .split_once('}')
+                        .unwrap()
+                        .0
+                        .parse::<usize>()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            slots.sort_unstable();
+            slots
+        }
+
+        for &key in TextKey::ALL {
+            let expected = placeholders(tr(Locale::En, key));
+            for locale in Locale::ALL {
+                assert_eq!(
+                    placeholders(tr(locale, key)),
+                    expected,
+                    "mismatched placeholders for {locale:?}/{key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contextual_messages_retranslate_without_changing_arguments() {
+        let message = UiMessage::new(
+            TextKey::CouldNotOpenPath,
+            ["scenes/{0}.ron".into(), "file not found".into()],
+        )
+        .with_context(TextKey::ExportDesktop);
+        assert_eq!(
+            message.render(Locale::Es),
+            "Exportar paquete de escritorio: No se pudo abrir scenes/{0}.ron: file not found"
+        );
+        assert_eq!(
+            message.render(Locale::De),
+            "Desktop-Paket exportieren: scenes/{0}.ron konnte nicht geöffnet werden: file not found"
+        );
     }
 
     #[test]

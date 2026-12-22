@@ -61,6 +61,7 @@ impl LogBuffer {
         stream: impl Read + Send + 'static,
         stderr: bool,
         ctx: &egui::Context,
+        locale: Locale,
     ) -> io::Result<JoinHandle<()>> {
         let (name, level) = if stderr {
             ("stderr", Level::WARN)
@@ -89,7 +90,7 @@ impl LogBuffer {
                         }
                         Err(error) => (
                             Level::WARN,
-                            format!("Could not read nova_runtime {name}: {error}"),
+                            message!(ReadRuntimeStreamFailed, name, error).render(locale),
                             true,
                         ),
                     };
@@ -254,10 +255,20 @@ mod tests {
         let buffer = LogBuffer::new(8);
         let ctx = egui::Context::default();
         let stdout = buffer
-            .forward_runtime(&b"script says hello\r\nlast line"[..], false, &ctx)
+            .forward_runtime(
+                &b"script says hello\r\nlast line"[..],
+                false,
+                &ctx,
+                Locale::En,
+            )
             .unwrap();
         let stderr = buffer
-            .forward_runtime(&b"warning\r\n\nnon-UTF8: \xff\n"[..], true, &ctx)
+            .forward_runtime(
+                &b"warning\r\n\nnon-UTF8: \xff\n"[..],
+                true,
+                &ctx,
+                Locale::En,
+            )
             .unwrap();
         stdout.join().unwrap();
         stderr.join().unwrap();
@@ -290,13 +301,13 @@ mod tests {
         let buffer = LogBuffer::new(8);
         let ctx = egui::Context::default();
         buffer
-            .forward_runtime(io::empty(), false, &ctx)
+            .forward_runtime(io::empty(), false, &ctx, Locale::En)
             .unwrap()
             .join()
             .unwrap();
         assert!(buffer.matching(Level::TRACE).is_empty());
         buffer
-            .forward_runtime(BrokenPipe, false, &ctx)
+            .forward_runtime(BrokenPipe, false, &ctx, Locale::En)
             .unwrap()
             .join()
             .unwrap();

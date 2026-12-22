@@ -1,5 +1,12 @@
 # NOVA test report
 
+## Editor localization
+
+The editor suites check that all five locales supply every catalog entry
+and preserve message placeholders. Regression tests also verify that cached
+Visual Script feedback switches languages, and that the RPG editor uses the
+selected language for skill targets and newly generated names.
+
 ## v0.3.0-alpha RPG integration
 
 Local checks ran on Ubuntu 22.04.5 LTS (x86-64), with Rust 1.100.0.

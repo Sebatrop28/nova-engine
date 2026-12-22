@@ -4,7 +4,7 @@ use nova_core::{
     AudioSource, Camera2D, Collider, Damage, Health, RigidBody, SceneEntity, Script, Sprite,
     SpriteAnimation, SpriteClip, SpriteFrames,
 };
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 use crate::document::Document;
 
@@ -71,7 +71,7 @@ impl Draft {
             || self.audio != self.original.audio_source.as_ref().map(AudioDraft::from)
     }
 
-    fn edited_entity(&self) -> Result<SceneEntity, String> {
+    fn edited_entity(&self) -> Result<SceneEntity, UiMessage> {
         let mut entity = self.entity.clone();
         if self.original.collider.is_some() && entity.collider.is_none() {
             entity.is_trigger = false;
@@ -85,7 +85,7 @@ impl Draft {
                 (!self.asset_id.trim().is_empty())
                     .then(|| AssetId::new(self.asset_id.trim()))
                     .transpose()
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| UiMessage::from(error.to_string()))?
             };
             sprite.asset_path = if self.asset_path == original_path {
                 original_sprite.and_then(|original| original.asset_path.clone())
@@ -98,16 +98,13 @@ impl Draft {
                 .filter(|_| sprite.asset_id.is_none())
             {
                 if !is_legacy_texture_path(path) {
-                    return Err(format!("Legacy sprite path {path:?} must be relative to the scene directory and cannot contain parent traversal (..)."));
+                    return Err(message!(InvalidLegacySpritePath, format!("{path:?}")));
                 }
             }
         }
         if let Some(script) = &entity.script {
             if !Script::is_valid_path(&script.path) {
-                return Err(
-                    "Script path must be a scene-relative .rhai or .vscript.ron file (use /)."
-                        .into(),
-                );
+                return Err(message!(InvalidScriptPath));
             }
         }
         entity.audio_source = self
@@ -115,8 +112,8 @@ impl Draft {
             .as_ref()
             .map(|audio| {
                 let asset_id = AssetId::new(audio.clip.as_str())
-                    .map_err(|error| format!("AudioSource clip: {error}"))?;
-                Ok::<_, String>(AudioSource {
+                    .map_err(|error| message!(InvalidAudioClip, error))?;
+                Ok::<_, UiMessage>(AudioSource {
                     asset_id,
                     volume: audio.volume,
                     looping: audio.looping,
@@ -140,7 +137,7 @@ impl Inspector {
         ui: &mut Ui,
         doc: &mut Document,
         locale: Locale,
-    ) -> Result<(), String> {
+    ) -> Result<(), UiMessage> {
         let t = |key| tr(locale, key);
         let Some(selected) = doc.selected() else {
             self.0 = None;
@@ -352,7 +349,7 @@ impl Inspector {
             .is_ok_and(|edited| *edited == draft.original);
         let has_pending_edits = draft.has_pending_edits();
         if let Err(error) = &edited {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
         }
         let mut result = Ok(());
         ui.horizontal(|ui| {
@@ -363,8 +360,10 @@ impl Inspector {
                 )
                 .clicked()
             {
-                result =
-                    edited.and_then(|edited| doc.edit(edited).map_err(|error| error.to_string()));
+                result = edited.and_then(|edited| {
+                    doc.edit(edited)
+                        .map_err(|error| UiMessage::from(error.to_string()))
+                });
                 if result.is_ok() {
                     self.0 = None;
                 }
@@ -845,7 +844,7 @@ mod tests {
         draft.asset_path = "../atlas.png".into();
         assert!(draft.edited_entity().is_err());
         draft.asset_path = "sprites/../atlas.png".into();
-        let error = draft.edited_entity().unwrap_err();
+        let error = draft.edited_entity().unwrap_err().to_string();
         assert!(error.contains("Legacy sprite path") && error.contains("parent traversal"));
         draft.asset_path = std::path::absolute("atlas.png")
             .unwrap()

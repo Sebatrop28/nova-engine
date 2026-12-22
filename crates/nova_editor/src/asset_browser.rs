@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Button, Ui};
 use nova_assets::{AssetKind, AssetRegistry};
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 use crate::document::Document;
 
@@ -10,11 +10,11 @@ use crate::document::Document;
 pub(crate) struct AssetBrowser {
     root: Option<PathBuf>,
     registry: AssetRegistry,
-    error: Option<String>,
+    error: Option<UiMessage>,
 }
 
 impl AssetBrowser {
-    fn reload(&mut self, root: &Path, import: bool) {
+    fn reload(&mut self, root: &Path, import: bool, locale: Locale) {
         self.root = Some(root.into());
         let result = if import {
             AssetRegistry::import_dir(root)
@@ -30,8 +30,9 @@ impl AssetBrowser {
             }
             Err(error) => {
                 self.registry = AssetRegistry::default();
-                self.error = Some(error.to_string());
-                bevy::log::warn!("Could not index assets in {}: {error}", root.display());
+                let error = message!(AssetIndexFailed, root.display(), error);
+                bevy::log::warn!("{}", error.render(locale));
+                self.error = Some(error);
             }
         }
     }
@@ -42,7 +43,7 @@ impl AssetBrowser {
         doc: &mut Document,
         has_inspector_edits: bool,
         locale: Locale,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, UiMessage> {
         let t = |key| tr(locale, key);
         let root = doc.asset_root();
         ui.label(root.display().to_string());
@@ -56,10 +57,10 @@ impl AssetBrowser {
             .inner;
         let reloaded = import || refresh || self.root.as_ref() != Some(&root);
         if reloaded {
-            self.reload(&root, import);
+            self.reload(&root, import, locale);
         }
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
         } else if self.registry.is_empty() {
             ui.weak(t(TextKey::NoAssets));
         }
@@ -153,13 +154,13 @@ mod tests {
         .unwrap();
         fs::write(root.join("sound.wav"), b"RIFF\0\0\0\0WAVE").unwrap();
         let mut browser = AssetBrowser::default();
-        browser.reload(root, false);
+        browser.reload(root, false, Locale::En);
         assert!(browser.registry.is_empty());
-        browser.reload(root, true);
+        browser.reload(root, true, Locale::En);
         assert!(browser.error.is_none());
         let texture = browser.registry.id_for_path("sheet.png").unwrap().clone();
         let audio = browser.registry.id_for_path("sound.wav").unwrap().clone();
-        browser.reload(root, false);
+        browser.reload(root, false, Locale::En);
         assert_eq!(
             browser.registry.get(&texture).unwrap().kind,
             AssetKind::Texture2d

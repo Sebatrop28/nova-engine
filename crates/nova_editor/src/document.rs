@@ -9,6 +9,7 @@ use bevy::prelude::Resource;
 use nova_assets::AssetId;
 use nova_core::{EntityId, Scene, SceneEntity, SceneError};
 use nova_editor::command::{Command, CommandStack};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::console::LogBuffer;
@@ -41,7 +42,7 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn startup() -> Self {
+    pub(crate) fn startup(locale: Locale) -> Self {
         let path = Path::new(SAMPLE);
         match Self::open(path) {
             Ok(document) => document,
@@ -50,7 +51,10 @@ impl Document {
                 None,
             ),
             Err(error) => {
-                bevy::log::warn!("Could not open {SAMPLE}: {error}; using the bundled sample");
+                bevy::log::warn!(
+                    "{}",
+                    message!(BundledSampleFallback, SAMPLE, error).render(locale)
+                );
                 Self::new(
                     Scene::from_ron(SAMPLE_SOURCE).expect("checked-in scene"),
                     None,
@@ -136,9 +140,13 @@ impl Document {
         self.selection.and_then(|id| self.scene.entity(id))
     }
 
-    pub(crate) fn create(&mut self, parent: Option<EntityId>) -> Result<(), SceneError> {
+    pub(crate) fn create(
+        &mut self,
+        parent: Option<EntityId>,
+        locale: Locale,
+    ) -> Result<(), SceneError> {
         let mut next = self.scene.clone();
-        let id = next.spawn("Entity", parent)?;
+        let id = next.spawn(tr(locale, TextKey::Entity), parent)?;
         self.commit(next);
         self.selection = Some(id);
         Ok(())
@@ -190,21 +198,29 @@ impl Document {
         Ok(())
     }
 
-    pub(crate) fn assign_sprite_asset(&mut self, asset: AssetId) -> Result<(), String> {
-        let mut entity = self.selected().cloned().ok_or("Select an entity first.")?;
-        let sprite = entity.sprite.as_mut().ok_or("Add a Sprite first.")?;
+    pub(crate) fn assign_sprite_asset(&mut self, asset: AssetId) -> Result<(), UiMessage> {
+        let mut entity = self
+            .selected()
+            .cloned()
+            .ok_or(message!(SelectEntityFirst))?;
+        let sprite = entity.sprite.as_mut().ok_or(message!(AddSpriteFirst))?;
         sprite.asset_id = Some(asset);
-        self.edit(entity).map_err(|error| error.to_string())
+        self.edit(entity)
+            .map_err(|error| UiMessage::from(error.to_string()))
     }
 
-    pub(crate) fn assign_audio_asset(&mut self, asset: AssetId) -> Result<(), String> {
-        let mut entity = self.selected().cloned().ok_or("Select an entity first.")?;
+    pub(crate) fn assign_audio_asset(&mut self, asset: AssetId) -> Result<(), UiMessage> {
+        let mut entity = self
+            .selected()
+            .cloned()
+            .ok_or(message!(SelectEntityFirst))?;
         let source = entity
             .audio_source
             .as_mut()
-            .ok_or("Add an AudioSource first.")?;
+            .ok_or(message!(AddAudioFirst))?;
         source.asset_id = asset;
-        self.edit(entity).map_err(|error| error.to_string())
+        self.edit(entity)
+            .map_err(|error| UiMessage::from(error.to_string()))
     }
 
     pub(crate) fn move_entity(
@@ -261,7 +277,7 @@ impl Document {
         Ok(file)
     }
 
-    fn play_source(&self) -> Result<PlaySource, String> {
+    fn play_source(&self) -> Result<PlaySource, UiMessage> {
         if let Some(path) = self.path.as_ref().filter(|path| {
             !self.dirty() && Scene::load(path).is_ok_and(|on_disk| on_disk == self.scene)
         }) {
@@ -270,7 +286,7 @@ impl Document {
         self.play_snapshot().map(PlaySource::Snapshot)
     }
 
-    fn play_snapshot(&self) -> Result<NamedTempFile, String> {
+    fn play_snapshot(&self) -> Result<NamedTempFile, UiMessage> {
         let dir = self.scene_dir();
         let game_root = self.project_root().unwrap_or_else(|| dir.clone());
         let needs_scene_dir = game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
@@ -290,12 +306,9 @@ impl Document {
         self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
             .map_err(|error| {
                 if needs_scene_dir {
-                    format!(
-                        "Could not write the Play snapshot beside the scene in {}: {error}. Relative scripts and textures require a writable scene directory when Play cannot reuse the saved file.",
-                        dir.display()
-                    )
+                    message!(WriteAdjacentSnapshotFailed, dir.display(), error)
                 } else {
-                    format!("Could not write the temporary Play snapshot: {error}")
+                    message!(WritePlaySnapshotFailed, error)
                 }
             })
     }
@@ -331,8 +344,9 @@ impl Playback {
         document: &Document,
         logs: &LogBuffer,
         ctx: &egui::Context,
-    ) -> Result<Self, String> {
-        let editor = env::current_exe().map_err(|error| error.to_string())?;
+        locale: Locale,
+    ) -> Result<Self, UiMessage> {
+        let editor = env::current_exe().map_err(|error| UiMessage::from(error.to_string()))?;
         let search_path = env::var_os("PATH");
         let runtime = resolve_sibling_binary(&editor, "nova_runtime", search_path.as_deref())?;
         let source = document.play_source()?;
@@ -350,21 +364,21 @@ impl Playback {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("Could not launch {}: {error}", runtime.display()))?;
+            .map_err(|error| message!(LaunchRuntimeFailed, runtime.display(), error))?;
         let mut playback = Self { child, source };
         let stdout = playback
             .child
             .stdout
             .take()
-            .ok_or("Could not capture nova_runtime stdout.")?;
+            .ok_or(message!(CaptureRuntimeStdoutFailed))?;
         let stderr = playback
             .child
             .stderr
             .take()
-            .ok_or("Could not capture nova_runtime stderr.")?;
-        logs.forward_runtime(stdout, false, ctx)
-            .and_then(|_| logs.forward_runtime(stderr, true, ctx))
-            .map_err(|error| format!("Could not start a nova_runtime log reader: {error}"))?;
+            .ok_or(message!(CaptureRuntimeStderrFailed))?;
+        logs.forward_runtime(stdout, false, ctx, locale)
+            .and_then(|_| logs.forward_runtime(stderr, true, ctx, locale))
+            .map_err(|error| message!(StartRuntimeLogReaderFailed, error))?;
         Ok(playback)
     }
 
@@ -623,9 +637,9 @@ mod tests {
     #[test]
     fn hierarchy_commands_restore_ids_order_and_subtrees() {
         let mut doc = Document::new(Scene::new("Test"), None);
-        doc.create(None).unwrap();
+        doc.create(None, Locale::En).unwrap();
         let root = doc.selection.unwrap();
-        doc.create(Some(root)).unwrap();
+        doc.create(Some(root), Locale::En).unwrap();
         let child = doc.selection.unwrap();
         doc.rename(child, "Child".into()).unwrap();
         let tree = doc.scene().clone();
@@ -767,7 +781,7 @@ mod tests {
     #[test]
     fn undo_and_redo_entity_edits_preserve_the_saved_tilemap() {
         let mut doc = Document::new(Scene::new("Map"), None);
-        doc.create(None).unwrap();
+        doc.create(None, Locale::En).unwrap();
         let map = nova_core::Tilemap::new([16, 16], 2, 2);
         doc.replace_tilemap(Some(map.clone()));
         for redo in [false, true] {
@@ -788,7 +802,7 @@ mod tests {
         assert_eq!(source.path(), path);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
-        doc.create(None).unwrap();
+        doc.create(None, Locale::En).unwrap();
         assert!(matches!(
             doc.play_source().unwrap(),
             PlaySource::Snapshot(_)
@@ -797,7 +811,9 @@ mod tests {
         let Err(error) = doc.play_source() else {
             panic!("expected a sibling snapshot error")
         };
-        assert!(error.contains("Relative scripts and textures require a writable scene directory"));
+        assert!(error
+            .to_string()
+            .contains("Relative scripts and textures require a writable scene directory"));
     }
 
     #[test]
@@ -849,7 +865,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scene.ron");
         let mut doc = Document::new(Scene::new("Test"), None);
-        doc.create(None).unwrap();
+        doc.create(None, Locale::En).unwrap();
         doc.save(&path).unwrap();
         let id = doc.selection.unwrap();
         let mut sprite = doc.selected().unwrap().clone();

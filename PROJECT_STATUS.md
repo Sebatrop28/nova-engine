@@ -1,5 +1,9 @@
 # NOVA project status
 
+The editor localizes its interface and editor-owned feedback in English,
+Spanish, Portuguese, French, and German. Names and text already saved in
+projects, and diagnostics received from the runtime or exporter, are unchanged.
+
 ## v0.3.0-alpha (prerelease)
 
 The RPG integration connects the editor's map and database panels, localized
