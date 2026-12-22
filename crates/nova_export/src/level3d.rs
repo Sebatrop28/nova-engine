@@ -1,6 +1,6 @@
 use crate::{at, ExportError};
-use nova_core::Level3d;
-use std::path::Path;
+use nova_core::{AnimationSource3d, Level3d, Scene};
+use std::{collections::HashMap, path::Path};
 
 pub(super) fn validate_level_3d(path: &Path, level: Option<&Level3d>) -> Result<(), ExportError> {
     if let Some(level) = level {
@@ -16,25 +16,59 @@ pub(super) fn validate_level_3d(path: &Path, level: Option<&Level3d>) -> Result<
 
 pub(super) fn validate_models(
     path: &Path,
-    level: Option<&Level3d>,
+    scene: &Scene,
     assets: &Path,
 ) -> Result<(), ExportError> {
-    let Some(level) = level else { return Ok(()) };
-    let mut models = std::collections::HashMap::new();
-    for model in level.models() {
+    let mut models = HashMap::new();
+    let mut external = HashMap::new();
+    let level = scene.level_3d.as_ref();
+    let characters = || {
+        level
+            .into_iter()
+            .flat_map(Level3d::characters)
+            .map(|character| (character.model.as_ref(), &character.animations))
+            .chain(
+                scene
+                    .characters_3d
+                    .values()
+                    .map(|template| (template.model.as_ref(), &template.animations)),
+            )
+    };
+    let props = level.into_iter().flat_map(|level| &level.objects);
+    for model in props
+        .filter_map(|object| object.model.as_ref())
+        .chain(characters().filter_map(|(model, _)| model))
+    {
         if !models.contains_key(model) {
             let info = at(path, model.inspect(assets))?;
             models.insert(model, info.clips);
         }
     }
-    if let Some(character) = &level.character {
-        for (action, animation) in &character.animations {
-            if !models[&character.model].contains_key(&animation.clip) {
+    for (model, animations) in characters() {
+        for (action, animation) in animations {
+            let (asset, index, clips) = match &animation.source {
+                AnimationSource3d::Preset(_) => continue,
+                AnimationSource3d::EmbeddedClip(index) => {
+                    let asset = model.ok_or_else(|| {
+                        ExportError(format!(
+                            "{}: character {action:?} needs a model for an embedded clip",
+                            path.display()
+                        ))
+                    })?;
+                    (asset, *index, &models[asset])
+                }
+                AnimationSource3d::ExternalClip { asset, clip } => {
+                    if !external.contains_key(asset) {
+                        external.insert(asset, at(path, asset.inspect_animation(assets))?.clips);
+                    }
+                    (asset, *clip, &external[asset])
+                }
+            };
+            if !clips.contains_key(&index) {
                 return Err(ExportError(format!(
-                    "{}: character {action:?} refers to missing clip {} in {}",
+                    "{}: character {action:?} refers to missing clip {index} in {}",
                     path.display(),
-                    animation.clip,
-                    character.model.path
+                    asset.path
                 )));
             }
         }
@@ -46,7 +80,10 @@ pub(super) fn validate_models(
 mod tests {
     use super::*;
     use crate::{export_android, export_wasm, AndroidExportConfig, PROJECT_MANIFEST};
-    use nova_core::{ModelAsset3d, Object3d, Scene, Shape3d, SkyPreset3d};
+    use nova_core::{
+        model3d::import_animation, Character3d, CharacterAction3d, CharacterRole3d,
+        CharacterTemplate3d, ModelAsset3d, Object3d, Shape3d, SkyPreset3d,
+    };
 
     const SCENE_PATH: &str = "scenes/level.ron";
 
@@ -149,6 +186,97 @@ mod tests {
             std::fs::read_to_string(output.join("assets").join(relative)).unwrap(),
             source
         );
+    }
+
+    #[test]
+    fn bundles_custom_animation_and_its_buffer_and_checks_template_clips() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let timeline = [0.0_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        std::fs::write(root.join("motion.bin"), &timeline).unwrap();
+        crate::write_file(root, "wave.gltf", r#"{
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 32, "uri": "motion.bin"}],
+            "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+            ],
+            "nodes": [{"name": "Character"}],
+            "animations": [{"name": "Wave", "samplers": [{"input": 0, "output": 1}], "channels": [
+                {"sampler": 0, "target": {"node": 0, "path": "translation"}}
+            ]}]
+        }"#).unwrap();
+        let (asset, info) =
+            import_animation(&root.join("assets"), &root.join("wave.gltf")).unwrap();
+        assert_eq!(info.clips[&0].as_deref(), Some("Wave"));
+        let mut scene = Scene::new("Characters");
+        let mut template = CharacterTemplate3d::from_character(&Character3d::mannequin(
+            "Guide",
+            CharacterRole3d::Npc,
+        ));
+        let level = scene.level_3d.insert(Level3d::default());
+        level
+            .npcs
+            .push(template.to_character("guide", [2.0, 0.0, 0.0]));
+        template
+            .animations
+            .get_mut(&CharacterAction3d::Wave)
+            .unwrap()
+            .source = AnimationSource3d::ExternalClip {
+            asset: asset.clone(),
+            clip: 0,
+        };
+        scene.characters_3d.insert("guide".into(), template);
+        let manifest = project(root, &scene.to_ron().unwrap());
+
+        let web = root.join("web");
+        export_wasm(&manifest, &web).unwrap();
+        let animation_path = web.join("assets").join(&asset.path);
+        assert!(animation_path.is_file());
+        assert_eq!(
+            std::fs::read(animation_path.with_file_name("motion.bin")).unwrap(),
+            timeline
+        );
+        assert_eq!(Scene::load(web.join(SCENE_PATH)).unwrap(), scene);
+
+        let android = root.join("android");
+        export_android(
+            &manifest,
+            &AndroidExportConfig {
+                application_id: "com.example.characters".into(),
+                app_name: "Characters".into(),
+                version_code: 1,
+                version_name: "1.0".into(),
+                min_sdk: 24,
+                target_sdk: 35,
+            },
+            &android,
+        )
+        .unwrap();
+        assert!(android
+            .join("src/main/assets/assets")
+            .join(&asset.path)
+            .is_file());
+
+        scene
+            .characters_3d
+            .get_mut("guide")
+            .unwrap()
+            .animations
+            .get_mut(&CharacterAction3d::Wave)
+            .unwrap()
+            .source = AnimationSource3d::ExternalClip { asset, clip: 99 };
+        let output = root.join("invalid");
+        crate::write_file(root, SCENE_PATH, &scene.to_ron().unwrap()).unwrap();
+        assert!(export_wasm(&manifest, &output)
+            .unwrap_err()
+            .to_string()
+            .contains("missing clip 99"));
+        assert!(!output.exists());
     }
 
     #[test]

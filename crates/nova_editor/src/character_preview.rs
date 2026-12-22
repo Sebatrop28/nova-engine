@@ -9,7 +9,9 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 use nova_core::{ActionAnimation3d, ModelAsset3d, Transform3d};
-use nova_runtime::model3d::{model_transform, ModelPlugin, ModelVisual3d};
+use nova_runtime::model3d::{
+    load_gltf, model_transform, spawn_mannequin, ModelPlugin, ModelVisual3d, Playback3d,
+};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -23,7 +25,8 @@ pub(crate) const ASPECT: f32 = 16.0 / 9.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreviewRequest {
     pub(crate) asset_root: PathBuf,
-    pub(crate) model: ModelAsset3d,
+    pub(crate) model: Option<ModelAsset3d>,
+    pub(crate) color: [f32; 4],
     pub(crate) transform: Transform3d,
     pub(crate) bounds: [Vec3; 2],
     pub(crate) yaw: f32,
@@ -121,7 +124,7 @@ pub(crate) fn install(app: &mut App) {
 struct PreviewCamera;
 
 #[derive(Component)]
-struct PreviewModel;
+struct PreviewModel(Entity);
 
 fn setup(
     mut commands: Commands,
@@ -168,16 +171,7 @@ type PreviewEntities<'w, 's> = (
         (&'static mut Camera, &'static mut Transform),
         (With<PreviewCamera>, Without<PreviewModel>),
     >,
-    Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut Transform,
-            Option<&'static mut ModelVisual3d>,
-        ),
-        With<PreviewModel>,
-    >,
+    Query<'w, 's, (Entity, &'static mut Transform, &'static PreviewModel), With<PreviewModel>>,
 );
 
 fn sync(
@@ -185,7 +179,7 @@ fn sync(
     preview: Res<CharacterPreview>,
     source: Res<PreviewSource>,
     server: Res<AssetServer>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
     (mut cameras, mut models): PreviewEntities,
     mut previous: Local<Option<PreviewRequest>>,
 ) {
@@ -198,13 +192,12 @@ fn sync(
     camera.is_active = preview.request.is_some();
     let current = models.single_mut().ok();
     let next = preview.request.as_ref();
-    let replaced = previous
-        .as_ref()
-        .zip(next)
-        .is_none_or(|(old, new)| old.asset_root != new.asset_root || old.model != new.model);
+    let replaced = previous.as_ref().zip(next).is_none_or(|(old, new)| {
+        old.asset_root != new.asset_root || old.model != new.model || old.color != new.color
+    });
     let previous_play = previous
         .as_ref()
-        .map(|old| (old.playback, old.playback_revision));
+        .map(|old| (old.playback.clone(), old.playback_revision));
     previous.clone_from(&preview.request);
     if let Some(next) = next {
         let transform = model_transform(&next.transform);
@@ -215,41 +208,63 @@ fn sync(
         let orbit = Quat::from_rotation_y(next.yaw) * Quat::from_rotation_x(next.pitch);
         *camera_transform = Transform::from_translation(center + orbit * Vec3::Z * distance)
             .looking_at(center, Vec3::Y);
-        if let Some((entity, mut old_transform, mut visual)) = current {
+        if let Some((entity, mut old_transform, visual)) = current {
             if !replaced {
                 *old_transform = transform;
-                if previous_play != Some((next.playback, next.playback_revision)) {
-                    if let Some(visual) = &mut visual {
-                        visual.play(next.playback);
-                    }
+                if previous_play != Some((next.playback.clone(), next.playback_revision)) {
+                    play(&mut commands.entity(visual.0), next, &source, &server);
                 }
                 return;
             }
             commands.entity(entity).despawn();
         }
-        if let Ok(format) = next.model.format() {
-            let mut entity = commands.spawn((PreviewModel, transform, Visibility::default()));
-            ModelVisual3d::attach(
-                &mut entity,
-                &server,
-                source.mount(&next.asset_root, &next.model),
-                format,
-                if format.supports_animation() {
-                    Handle::default()
-                } else {
-                    materials.add(Color::srgb(0.78, 0.78, 0.82))
-                },
-                RenderLayers::layer(LAYER),
-            );
-            if let Some(animation) = next.playback {
-                entity.queue(move |mut entity: EntityWorldMut| {
-                    if let Some(mut visual) = entity.get_mut::<ModelVisual3d>() {
-                        visual.play(Some(animation));
-                    }
-                });
+        let root = commands.spawn((transform, Visibility::default())).id();
+        let mut pivot = commands.spawn((ChildOf(root), Transform::IDENTITY, Visibility::default()));
+        let layers = RenderLayers::layer(LAYER);
+        if let Some(model) = &next.model {
+            if let Ok(format) = model.format() {
+                ModelVisual3d::attach(
+                    &mut pivot,
+                    &server,
+                    source.mount(&next.asset_root, model),
+                    format,
+                    if format.supports_animation() {
+                        Handle::default()
+                    } else {
+                        materials.add(Color::srgb(0.78, 0.78, 0.82))
+                    },
+                    layers,
+                );
             }
+        } else {
+            spawn_mannequin(&mut pivot, &mut meshes, &mut materials, next.color, layers);
         }
+        play(&mut pivot, next, &source, &server);
+        let pivot = pivot.id();
+        commands.entity(root).insert(PreviewModel(pivot));
     } else if let Some((entity, _, _)) = current {
         commands.entity(entity).despawn();
     }
+}
+
+fn play(
+    entity: &mut EntityCommands,
+    next: &PreviewRequest,
+    source: &PreviewSource,
+    server: &AssetServer,
+) {
+    let playback = next.playback.as_ref().map(|animation| {
+        Playback3d::load(animation, |asset| {
+            asset
+                .format()
+                .ok()
+                .filter(|format| format.supports_animation())?;
+            Some(load_gltf(server, source.mount(&next.asset_root, asset)))
+        })
+    });
+    entity.queue(move |mut entity: EntityWorldMut| {
+        if let Some(mut visual) = entity.get_mut::<ModelVisual3d>() {
+            visual.play(playback);
+        }
+    });
 }
