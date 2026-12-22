@@ -317,6 +317,7 @@ fn read_asset(
                     let reader =
                         channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
                     nodes.contains(&channel.target().node().index())
+                        && channel.sampler().input().sparse().is_none()
                         && reader
                             .read_inputs()
                             .is_some_and(|mut inputs| inputs.next().is_some())
@@ -695,6 +696,47 @@ mod tests {
             Some("Displayed child")
         );
         assert_eq!(info.clips.get(&2), Some(&None));
+    }
+
+    #[test]
+    fn custom_clips_require_a_channel_with_dense_timestamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("animation.gltf");
+        let root = temp.path().join("assets");
+        let mut bytes = triangle();
+        bytes.extend([0.0_f32, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes));
+        bytes.extend([0, 1, 2, 0]);
+        bytes.extend([0.0_f32, 1.0, 2.0].into_iter().flat_map(f32::to_le_bytes));
+        fs::write(temp.path().join("animation.bin"), bytes).unwrap();
+        let document = r#"{
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 64, "uri": "animation.bin"}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 3},
+                {"buffer": 0, "byteOffset": 52, "byteLength": 12}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [2],
+                 "sparse": {"count": 3, "indices": {"bufferView": 2, "componentType": 5121}, "values": {"bufferView": 3}}},
+                {"bufferView": 3, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [2]}
+            ],
+            "nodes": [{"name": "Root"}],
+            "animations": [{"samplers": [{"input": 1, "output": 0}], "channels": [
+                {"sampler": 0, "target": {"node": 0, "path": "translation"}}
+            ]}]
+        }"#;
+        fs::write(&source, document).unwrap();
+        assert_eq!(
+            import_animation(&root, &source).unwrap_err(),
+            "file contains no playable glTF animation clips"
+        );
+        fs::write(&source, document.replace("\"input\": 1", "\"input\": 2")).unwrap();
+        let (asset, info) = import_animation(&root, &source).unwrap();
+        assert_eq!(info.clips.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(asset.inspect_animation(&root).unwrap().clips, info.clips);
     }
 
     #[test]
