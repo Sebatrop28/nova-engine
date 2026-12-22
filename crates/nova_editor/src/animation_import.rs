@@ -22,6 +22,7 @@ pub(crate) struct RgbaFrame {
 #[derive(Clone, Debug)]
 pub(crate) struct DecodedAnimation {
     pub(crate) frames: Vec<RgbaFrame>,
+    pub(crate) clip_frames: Vec<u32>,
     pub(crate) fps: u32,
 }
 
@@ -438,19 +439,35 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
         return Err("GIF contains no frames".into());
     }
 
-    let valid_delays: Vec<u32> = delays_cs
+    let normalized_delays: Vec<u32> = delays_cs
         .into_iter()
-        .filter(|&cs| cs > 0)
-        .map(u32::from)
+        .map(|cs| if cs == 0 { 10 } else { u32::from(cs) })
         .collect();
-    let fps = if valid_delays.is_empty() {
-        10
+    let min_cs = normalized_delays.iter().copied().min().unwrap_or(10).max(2);
+    let max_cs = normalized_delays.iter().copied().max().unwrap_or(10);
+    let (fps, clip_frames) = if min_cs == max_cs {
+        let fps = (100.0 / min_cs as f32).round().clamp(1.0, 60.0) as u32;
+        (fps, (0..frames.len() as u32).collect())
     } else {
-        let avg_cs = valid_delays.iter().sum::<u32>() as f32 / valid_delays.len() as f32;
-        (100.0 / avg_cs).round().clamp(1.0, 60.0) as u32
+        let fps = (100.0 / min_cs as f32).round().clamp(1.0, 30.0) as u32;
+        let mut sequence = Vec::new();
+        for (idx, &delay) in normalized_delays.iter().enumerate() {
+            let repeats = ((delay as f32) / (min_cs as f32)).round().clamp(1.0, 32.0) as usize;
+            for _ in 0..repeats {
+                if sequence.len() >= 512 {
+                    break;
+                }
+                sequence.push(idx as u32);
+            }
+        }
+        (fps, sequence)
     };
 
-    Ok(DecodedAnimation { frames, fps })
+    Ok(DecodedAnimation {
+        frames,
+        clip_frames,
+        fps,
+    })
 }
 
 fn skip_gif_sub_blocks(bytes: &[u8], pos: &mut usize) {
@@ -718,7 +735,12 @@ pub(crate) fn import_animated_gif(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("gif_anim");
-    save_authored_frames(asset_root, stem, &decoded.frames, decoded.fps, looping)
+    let mut imported =
+        save_authored_frames(asset_root, stem, &decoded.frames, decoded.fps, looping)?;
+    if let Some(clip) = imported.animation.clips.get_mut("default") {
+        clip.frames = decoded.clip_frames;
+    }
+    Ok(imported)
 }
 
 pub(crate) fn save_authored_frames(
