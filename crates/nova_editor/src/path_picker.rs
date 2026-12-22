@@ -40,8 +40,12 @@ pub(crate) enum Pick {
 impl Pick {
     fn select(self, dialog: rfd::FileDialog) -> Option<PathBuf> {
         match self {
-            Self::Open(exts) => dialog.add_filter(exts.join(", "), exts).pick_file(),
-            Self::Save(exts) => dialog.add_filter(exts.join(", "), exts).save_file(),
+            Self::Open(exts) => dialog
+                .add_filter(exts.join(", "), &filter_extensions(exts))
+                .pick_file(),
+            Self::Save(exts) => dialog
+                .add_filter(exts.join(", "), &filter_extensions(exts))
+                .save_file(),
             Self::Folder | Self::Parent(_) => dialog.pick_folder(),
         }
     }
@@ -58,6 +62,13 @@ impl Pick {
         }
         selected
     }
+}
+
+fn filter_extensions(extensions: &[&str]) -> Vec<String> {
+    extensions
+        .iter()
+        .flat_map(|ext| [(*ext).to_owned(), ext.to_ascii_uppercase()])
+        .collect()
 }
 
 #[derive(Default)]
@@ -230,6 +241,14 @@ impl PathField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_filters_include_uppercase_without_changing_the_default_extension() {
+        assert_eq!(
+            filter_extensions(&["png", "ron", "vscript.ron"]),
+            ["png", "PNG", "ron", "RON", "vscript.ron", "VSCRIPT.RON"]
+        );
+    }
 
     #[test]
     fn pasted_paths_ignore_outer_whitespace_and_one_pair_of_double_quotes() {
