@@ -491,7 +491,7 @@ impl AnimationStudio {
                     .asset_id
                     .as_ref()
                     .and_then(|id| {
-                        nova_assets::AssetRegistry::load_imported_dir(&doc.asset_root())
+                        nova_assets::AssetRegistry::load_imported_dir(doc.asset_root())
                             .ok()
                             .and_then(|reg| match reg.get(id).map(|rec| &rec.metadata) {
                                 Some(nova_assets::AssetMetadata::Texture2d {
