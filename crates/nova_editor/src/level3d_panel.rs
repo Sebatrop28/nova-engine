@@ -932,7 +932,10 @@ mod tests {
 
     #[test]
     fn preview_interprets_model_colors_as_srgb() {
-        assert_eq!(color([0.5; 3], 1.0), Color32::from_rgb(128, 128, 128));
+        assert_eq!(
+            color([128.0 / 255.0; 3], 1.0),
+            Color32::from_rgb(128, 128, 128)
+        );
         assert_eq!(
             color([1.0, 0.0, 0.0], 0.5),
             Color32::from_rgba_unmultiplied(255, 0, 0, 128)
