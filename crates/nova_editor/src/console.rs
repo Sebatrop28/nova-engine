@@ -296,6 +296,8 @@ mod tests {
         for (locale, startup) in [
             (Locale::En, "NOVA Editor started"),
             (Locale::Es, "Se inició NOVA Editor"),
+            (Locale::Zh, "NOVA Editor 已启动"),
+            (Locale::Ja, "NOVA Editor を起動しました"),
         ] {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| console.show(ui, &buffer, locale));
@@ -310,7 +312,7 @@ mod tests {
                 .collect();
             assert!(labels.contains(&startup));
             assert!(labels.contains(&"Verbatim output"));
-            if locale == Locale::Es {
+            if locale != Locale::En {
                 assert!(!labels.contains(&"NOVA Editor started"));
             }
         }

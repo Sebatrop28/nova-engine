@@ -1230,17 +1230,23 @@ mod tests {
 
     #[test]
     fn new_records_and_skill_targets_use_the_editor_locale() {
-        let mut db = RpgDatabase::from_ron("(version: 1)").unwrap();
-        let index = db.add_skill(Locale::Es);
-        let skill = &mut db.skills[index];
-        assert_eq!(skill.name, "Habilidad 1");
-        let output = egui::Context::default().run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| show_skill_editor(ui, skill, Locale::Es));
-        });
-        assert!(output.shapes.iter().any(|clipped| matches!(
-            &clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Un enemigo"
-        )));
-        assert_eq!(skill.target, TargetScope::OneEnemy);
+        for (locale, name, target) in [
+            (Locale::Es, "Habilidad 1", "Un enemigo"),
+            (Locale::Zh, "技能 1", "单个敌方"),
+            (Locale::Ja, "スキル 1", "敵単体"),
+        ] {
+            let mut db = RpgDatabase::from_ron("(version: 1)").unwrap();
+            let index = db.add_skill(locale);
+            let skill = &mut db.skills[index];
+            assert_eq!(skill.name, name);
+            let output = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| show_skill_editor(ui, skill, locale));
+            });
+            assert!(output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape, egui::Shape::Text(text) if text.galley.text() == target
+            )));
+            assert_eq!(skill.target, TargetScope::OneEnemy);
+        }
     }
 
     #[test]
@@ -1302,6 +1308,12 @@ mod tests {
 
     #[test]
     fn removing_a_quest_switch_objective_allows_deleting_its_switch() {
+        for locale in [Locale::Fr, Locale::Zh, Locale::Ja] {
+            assert_quest_switch_objective_can_be_removed(locale);
+        }
+    }
+
+    fn assert_quest_switch_objective_can_be_removed(locale: Locale) {
         let mut db = RpgDatabase::starter_defaults();
         let switch_index = db.add_switch(Locale::En);
         let switch_id = db.switches[switch_index].id;
@@ -1311,7 +1323,6 @@ mod tests {
             switch_id,
             value: true,
         });
-        let locale = Locale::Fr;
         assert!(check_delete(&db, target, locale)
             .unwrap_err()
             .contains(&db.quests[0].name));
