@@ -260,6 +260,15 @@ impl Document {
         }
     }
 
+    pub(crate) fn model_asset_root(&self) -> Result<PathBuf, UiMessage> {
+        if let Some(root) = self.project_root() {
+            if let Ok(manifest) = ProjectManifest::read(&root.join(MANIFEST)) {
+                return manifest.resolve_asset_root(&root);
+            }
+        }
+        Ok(self.asset_root())
+    }
+
     pub(crate) fn project_root(&self) -> Option<PathBuf> {
         find_project_root(&self.scene_dir())
     }
@@ -598,6 +607,11 @@ impl Playback {
         if let Some(manifest) = &project_manifest {
             command.arg("--project-manifest").arg(manifest.path());
         }
+        if document.scene().level_3d.is_some() {
+            command
+                .arg("--model-assets")
+                .arg(document.model_asset_root()?);
+        }
         let child = command
             .arg("--assets")
             .arg(document.asset_root())
@@ -722,6 +736,7 @@ mod tests {
             version: 1,
             name: "Project".into(),
             entry_scene: "scenes/test.ron".into(),
+            asset_root: None,
             mechanics: vec![def.clone()],
         }
         .save(&manifest_path)
@@ -832,6 +847,80 @@ mod tests {
         assert_eq!(doc.asset_root(), scenes);
         std::fs::write(root.join("project.ron"), "").unwrap();
         assert_eq!(doc.asset_root(), assets);
+    }
+
+    #[test]
+    fn configured_model_root_keeps_existing_sprite_assets_available_to_play() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("scenes/main.ron");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::create_dir(root.join("media")).unwrap();
+        std::fs::write(
+            root.join(MANIFEST),
+            r#"(version: 1, name: "Test", entry_scene: "scenes/main.ron", asset_root: "media")"#,
+        )
+        .unwrap();
+        std::fs::write(
+            assets.join("sprite.png"),
+            include_bytes!("../../../assets/textures/orbital-relay.png"),
+        )
+        .unwrap();
+        let record = nova_assets::AssetRegistry::import_file(&assets, "sprite.png").unwrap();
+        let mut game = Scene::new("Test");
+        let id = game.spawn("Actor", None).unwrap();
+        *game.sprite_mut(id).unwrap() = Some(Sprite {
+            asset_id: Some(record.id.clone()),
+            asset_path: None,
+            color: [1.0; 4],
+            size: [32.0; 2],
+        });
+        game.save(&scene).unwrap();
+        let doc = Document::open(&scene).unwrap();
+        let registry = nova_assets::AssetRegistry::load_imported_dir(doc.asset_root()).unwrap();
+        assert!(registry.get(&record.id).is_some());
+    }
+
+    #[test]
+    fn opens_projects_with_a_configured_asset_root_that_does_not_exist_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("scenes/main.ron");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        Scene::new("Test").save(&scene).unwrap();
+        std::fs::write(
+            root.join(MANIFEST),
+            r#"(version: 1, name: "Test", entry_scene: "scenes/main.ron", asset_root: "media/models-and-textures")"#,
+        )
+        .unwrap();
+        assert!(crate::project::open_project(root).is_ok());
+        assert!(!root.join("media").exists());
+    }
+
+    #[test]
+    fn imports_models_under_the_projects_configured_asset_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("scenes/main.ron");
+        let assets = root.join("media/models-and-textures");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, Scene::new("Test").to_ron().unwrap()).unwrap();
+        std::fs::write(
+            root.join(MANIFEST),
+            r#"(version: 1, name: "Test", entry_scene: "scenes/main.ron", asset_root: "media/models-and-textures")"#,
+        )
+        .unwrap();
+        let doc = Document::open(&scene).unwrap();
+        let source = root.join("triangle.obj");
+        std::fs::write(&source, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+
+        let (model, _) =
+            nova_core::model3d::import_model(&doc.model_asset_root().unwrap(), &source).unwrap();
+        assert!(assets.join(&model.path).is_file());
+        assert!(!root.join("assets").exists());
+        assert!(crate::project::open_project(root).is_ok());
     }
 
     #[test]

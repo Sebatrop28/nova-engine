@@ -422,6 +422,7 @@ fn validate_scene(
         packaged,
     )?;
     level3d::validate_level_3d(path, scene.level_3d.as_ref())?;
+    level3d::validate_models(path, scene.level_3d.as_ref(), assets)?;
     let directory = path.parent().expect("scene has a parent");
     if let Some(background) = scene
         .stage

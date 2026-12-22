@@ -904,6 +904,7 @@ mod tests {
             version: 1,
             name: "Shared".into(),
             entry_scene: "first.ron".into(),
+            asset_root: None,
             mechanics: Vec::new(),
         }
         .save(&manifest_path)

@@ -7,6 +7,9 @@
   them to entities or scenes and override typed parameters.
 - Customize 3D terrain, lighting, camera, and props with an interactive
   layout preview, without changing the scene’s 2D entities.
+- Import GLB, glTF, or OBJ models into 3D levels. Tune the player character's
+  transform and movement, and assign and preview GLB/glTF animation clips for
+  idle, walking, attacking, and interacting.
 
 - Author characters, attach and edit Rhai or Visual Scripts, and place
   characters at stage spawn points from Character Studio. Import stage PNGs

@@ -1,4 +1,6 @@
+use crate::model3d::ModelAsset3d;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -7,6 +9,8 @@ pub struct Level3d {
     pub lighting: SkyLighting3d,
     pub camera: Camera3dConfig,
     pub objects: Vec<Object3d>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character: Option<Character3d>,
 }
 
 impl Level3d {
@@ -68,24 +72,31 @@ impl Level3d {
             if object.name.trim().is_empty() {
                 return Err(format!("object {index} name must not be blank"));
             }
-            let transform = &object.transform;
-            if !transform
-                .position
-                .into_iter()
-                .chain(transform.rotation_degrees)
-                .all(f32::is_finite)
-                || !transform.scale.into_iter().all(positive)
-            {
-                return Err(format!(
-                    "object {index} needs finite position and rotation and positive finite scale"
-                ));
+            object
+                .transform
+                .validate()
+                .map_err(|e| format!("object {index}: {e}"))?;
+            if let Some(model) = &object.model {
+                model.format().map_err(|e| format!("object {index}: {e}"))?;
             }
             object
                 .material
                 .validate()
                 .map_err(|e| format!("object {index}: {e}"))?;
         }
+        if let Some(character) = &self.character {
+            character
+                .validate()
+                .map_err(|e| format!("character: {e}"))?;
+        }
         Ok(())
+    }
+
+    pub fn models(&self) -> impl Iterator<Item = &ModelAsset3d> {
+        self.objects
+            .iter()
+            .filter_map(|object| object.model.as_ref())
+            .chain(self.character.iter().map(|character| &character.model))
     }
 }
 
@@ -366,6 +377,8 @@ pub struct Object3d {
     pub transform: Transform3d,
     pub material: Material3d,
     pub collidable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelAsset3d>,
 }
 
 impl Default for Object3d {
@@ -376,8 +389,101 @@ impl Default for Object3d {
             transform: Transform3d::default(),
             material: Material3d::default(),
             collidable: false,
+            model: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Character3d {
+    pub model: ModelAsset3d,
+    #[serde(default)]
+    pub transform: Transform3d,
+    #[serde(default = "default_movement_speed")]
+    pub movement_speed: f32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub animations: BTreeMap<CharacterAction3d, ActionAnimation3d>,
+}
+
+impl Character3d {
+    pub fn new(model: ModelAsset3d) -> Self {
+        Self {
+            model,
+            transform: Transform3d::default(),
+            movement_speed: default_movement_speed(),
+            animations: BTreeMap::new(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let format = self.model.format()?;
+        self.transform.validate()?;
+        if !self.movement_speed.is_finite() || self.movement_speed < 0.0 {
+            return Err("movement speed must be finite and nonnegative".into());
+        }
+        if !format.supports_animation() && !self.animations.is_empty() {
+            return Err("only glTF and GLB models support animations".into());
+        }
+        if !self
+            .animations
+            .values()
+            .all(|animation| positive(animation.speed))
+        {
+            return Err("animation speeds must be positive and finite".into());
+        }
+        Ok(())
+    }
+}
+
+fn default_movement_speed() -> f32 {
+    4.0
+}
+
+#[cfg(test)]
+#[test]
+fn character_models_and_action_settings_round_trip() {
+    let mut level: Level3d = ron::from_str("()").unwrap();
+    assert!(level.character.is_none());
+    let character = level.character.insert(Character3d::new(ModelAsset3d {
+        path: "models/hero.glb".into(),
+    }));
+    character.transform.scale = [2.0; 3];
+    character.animations.insert(
+        CharacterAction3d::Walk,
+        ActionAnimation3d {
+            clip: 2,
+            repeat: true,
+            speed: 0.8,
+        },
+    );
+    level.validate().unwrap();
+    let encoded = ron::to_string(&level).unwrap();
+    assert_eq!(ron::from_str::<Level3d>(&encoded).unwrap(), level);
+    level.character.as_mut().unwrap().model.path = "models/hero.obj".into();
+    assert!(level.validate().unwrap_err().contains("support animations"));
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum CharacterAction3d {
+    Idle,
+    Walk,
+    Attack,
+    Interact,
+}
+
+impl CharacterAction3d {
+    pub const ALL: [Self; 4] = [Self::Idle, Self::Walk, Self::Attack, Self::Interact];
+
+    pub fn repeats_by_default(self) -> bool {
+        matches!(self, Self::Idle | Self::Walk)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ActionAnimation3d {
+    pub clip: usize,
+    pub repeat: bool,
+    pub speed: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -406,6 +512,21 @@ impl Default for Transform3d {
             rotation_degrees: [0.0; 3],
             scale: [1.0; 3],
         }
+    }
+}
+
+impl Transform3d {
+    fn validate(&self) -> Result<(), String> {
+        if !self
+            .position
+            .into_iter()
+            .chain(self.rotation_degrees)
+            .all(f32::is_finite)
+            || !self.scale.into_iter().all(positive)
+        {
+            return Err("needs finite position and rotation and positive finite scale".into());
+        }
+        Ok(())
     }
 }
 

@@ -4,9 +4,21 @@ use egui::{Button, Color32, ComboBox, DragValue, Pos2, Rect, Sense, Shape, Strok
 use nova_core::level3d::{
     Camera3dConfig, Camera3dPreset, Level3d, Material3d, Object3d, Shape3d, SkyPreset3d,
 };
+use nova_core::model3d::{import_model, ModelInfo3d};
+use nova_core::{
+    ActionAnimation3d, Character3d, CharacterAction3d, ModelAsset3d, ModelFormat3d, Transform3d,
+};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
+use nova_runtime::model3d::model_transform;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError},
+};
 
+use crate::character_preview::{PreviewRequest, ASPECT};
 use crate::document::Document;
+use crate::path_picker;
 
 #[derive(Default)]
 pub(crate) struct Level3dPanel {
@@ -14,6 +26,22 @@ pub(crate) struct Level3dPanel {
     draft: Option<Level3d>,
     selected: Option<usize>,
     preview: Preview,
+    models: ModelCache,
+    asset_root: PathBuf,
+    picker: ModelPicker,
+    character: CharacterPreviewUi,
+    preview_request: Option<PreviewRequest>,
+    texture: Option<egui::TextureId>,
+}
+
+type ModelCache = HashMap<ModelAsset3d, Result<ModelInfo3d, String>>;
+type ModelPicker = Option<(ImportRole, Receiver<Option<PathBuf>>)>;
+type ImportedModel = (ImportRole, String, ModelAsset3d, ModelInfo3d);
+
+#[derive(Clone, Copy)]
+enum ImportRole {
+    Prop,
+    Character,
 }
 
 const SHAPES: [(Shape3d, TextKey); 6] = [
@@ -26,6 +54,15 @@ const SHAPES: [(Shape3d, TextKey); 6] = [
 ];
 
 impl Level3dPanel {
+    pub(crate) fn begin_frame(&mut self, texture: Option<egui::TextureId>) {
+        self.texture = texture;
+        self.preview_request = None;
+    }
+
+    pub(crate) fn take_preview_request(&mut self) -> Option<PreviewRequest> {
+        self.preview_request.take()
+    }
+
     pub(crate) fn has_unapplied_draft(&self, doc: &Document) -> bool {
         self.original == doc.scene().level_3d && self.draft != self.original
     }
@@ -44,7 +81,11 @@ impl Level3dPanel {
             self.draft.clone_from(&self.original);
             self.selected = None;
             self.preview = Preview::default();
+            self.character = CharacterPreviewUi::default();
+            self.picker = None;
         }
+        let root = doc.model_asset_root()?;
+        let imported = poll_import(&mut self.picker, &root)?;
         let Some(level) = &mut self.draft else {
             ui.label(t(TextKey::Level3dHelp));
             if ui.button(t(TextKey::LevelEnable)).clicked() {
@@ -53,6 +94,36 @@ impl Level3dPanel {
             }
             return Ok(());
         };
+        if let Some((role, name, model, info)) = imported {
+            let position = [0.0, level.terrain.elevation - info.bounds[0].y, 0.0];
+            match role {
+                ImportRole::Prop => {
+                    let mut object = Object3d {
+                        name,
+                        model: Some(model.clone()),
+                        ..Object3d::default()
+                    };
+                    object.transform.position = position;
+                    self.selected = Some(level.objects.len());
+                    level.objects.push(object);
+                }
+                ImportRole::Character => {
+                    if let Some(character) = &mut level.character {
+                        character.model = model.clone();
+                        character.animations.clear();
+                    } else {
+                        let mut character = Character3d::new(model.clone());
+                        character.transform.position = position;
+                        level.character = Some(character);
+                    }
+                    self.character = CharacterPreviewUi::default();
+                }
+            }
+            sync_models(&mut self.models, &mut self.asset_root, &root, level);
+            self.models.insert(model, Ok(info));
+        } else {
+            sync_models(&mut self.models, &mut self.asset_root, &root, level);
+        }
 
         let error = level.validate().err();
         let changed = Some(&*level) != self.original.as_ref();
@@ -94,9 +165,58 @@ impl Level3dPanel {
             );
         }
         ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (role, label) in [
+                (ImportRole::Prop, TextKey::ModelImportProp),
+                (ImportRole::Character, TextKey::ModelImportCharacter),
+            ] {
+                if ui
+                    .add_enabled(self.picker.is_none(), Button::new(t(label)))
+                    .clicked()
+                {
+                    self.picker = path_picker::spawn_open_file(
+                        ui.ctx(),
+                        t(label),
+                        ModelFormat3d::EXTENSIONS,
+                        &root,
+                    )
+                    .map(|receiver| (role, receiver));
+                }
+            }
+        });
+        ui.weak(t(TextKey::ModelImportHelp));
+        egui::CollapsingHeader::new(t(TextKey::LevelObjects))
+            .default_open(true)
+            .show(ui, |ui| {
+                objects(ui, level, &mut self.selected, locale);
+                if let Some(model) = self
+                    .selected
+                    .and_then(|index| level.objects.get(index))
+                    .and_then(|object| object.model.as_ref())
+                {
+                    if let Some(Err(error)) = self.models.get(model) {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            message!(ModelImportFailed, error).render(locale),
+                        );
+                    }
+                }
+            });
+        ui.separator();
+        self.preview_request = self.character.show(
+            ui,
+            &mut level.character,
+            CharacterPreviewContext {
+                root: &root,
+                models: &self.models,
+                locale,
+                texture: self.texture,
+            },
+        );
+        ui.separator();
         if level.validate().is_ok() {
             self.preview
-                .show(ui, level, &mut self.selected, locale, 230.0);
+                .show(ui, level, &mut self.selected, locale, 230.0, &self.models);
         }
         ui.separator();
         ui.collapsing(t(TextKey::LevelTerrain), |ui| {
@@ -136,12 +256,10 @@ impl Level3dPanel {
         ui.collapsing(t(TextKey::LevelCamera), |ui| {
             camera(ui, &mut level.camera, locale)
         });
-        ui.separator();
-        objects(ui, level, &mut self.selected, locale);
         Ok(())
     }
 
-    pub(crate) fn viewport(&mut self, ui: &mut Ui, level: &Level3d, locale: Locale) {
+    pub(crate) fn viewport(&mut self, ui: &mut Ui, level: &Level3d, root: &Path, locale: Locale) {
         let height = (ui.available_height() - 48.0).max(32.0);
         let visible = if self.original.as_ref() == Some(level) {
             self.draft
@@ -151,8 +269,272 @@ impl Level3dPanel {
         } else {
             level
         };
-        self.preview
-            .show(ui, visible, &mut self.selected, locale, height);
+        sync_models(&mut self.models, &mut self.asset_root, root, visible);
+        self.preview.show(
+            ui,
+            visible,
+            &mut self.selected,
+            locale,
+            height,
+            &self.models,
+        );
+    }
+}
+
+fn sync_models(cache: &mut ModelCache, current: &mut PathBuf, root: &Path, level: &Level3d) {
+    if current != root {
+        cache.clear();
+        *current = root.to_owned();
+    }
+    for model in level.models() {
+        if !cache.contains_key(model) {
+            cache.insert(model.clone(), model.inspect(root));
+        }
+    }
+}
+
+fn poll_import(picker: &mut ModelPicker, root: &Path) -> Result<Option<ImportedModel>, UiMessage> {
+    let Some((role, receiver)) = picker else {
+        return Ok(None);
+    };
+    let result = match receiver.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return Ok(None),
+        Err(TryRecvError::Disconnected) => None,
+    };
+    let role = *role;
+    *picker = None;
+    let Some(source) = result else {
+        return Ok(None);
+    };
+    let (asset, info) =
+        import_model(root, &source).map_err(|error| message!(ModelImportFailed, error))?;
+    let name = source
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(Some((role, name, asset, info)))
+}
+
+struct CharacterPreviewContext<'a> {
+    root: &'a Path,
+    models: &'a ModelCache,
+    locale: Locale,
+    texture: Option<egui::TextureId>,
+}
+
+struct CharacterPreviewUi {
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    action: Option<CharacterAction3d>,
+    revision: u64,
+}
+
+impl Default for CharacterPreviewUi {
+    fn default() -> Self {
+        Self {
+            yaw: 0.35,
+            pitch: -0.15,
+            zoom: 0.0,
+            action: None,
+            revision: 0,
+        }
+    }
+}
+
+impl CharacterPreviewUi {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        character: &mut Option<Character3d>,
+        context: CharacterPreviewContext<'_>,
+    ) -> Option<PreviewRequest> {
+        let t = |key| tr(context.locale, key);
+        let mut remove = false;
+        let request = egui::CollapsingHeader::new(t(TextKey::Character3d))
+            .default_open(true)
+            .show(ui, |ui| {
+                let Some(character) = character else {
+                    ui.weak(t(TextKey::Character3dEmpty));
+                    return None;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&character.model.path);
+                    remove = ui.small_button(t(TextKey::Delete)).clicked();
+                });
+                transform(ui, &mut character.transform, context.locale);
+                number(
+                    ui,
+                    t(TextKey::CharacterMoveSpeed),
+                    &mut character.movement_speed,
+                    0.1,
+                    0.0..=1000.0,
+                );
+                let info = match context.models.get(&character.model)? {
+                    Ok(info) => info,
+                    Err(error) => {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            message!(ModelImportFailed, error).render(context.locale),
+                        );
+                        return None;
+                    }
+                };
+                self.viewport(ui, &context);
+                if info.clips.is_empty() {
+                    ui.weak(t(if character.model.format() == Ok(ModelFormat3d::Obj) {
+                        TextKey::CharacterObjStatic
+                    } else {
+                        TextKey::CharacterNoClips
+                    }));
+                }
+                if !info.clips.is_empty() || !character.animations.is_empty() {
+                    self.animations(ui, character, info, context.locale);
+                }
+                Some(PreviewRequest {
+                    asset_root: context.root.to_path_buf(),
+                    model: character.model.clone(),
+                    transform: character.transform.clone(),
+                    bounds: info.bounds,
+                    yaw: self.yaw,
+                    pitch: self.pitch,
+                    zoom: self.zoom,
+                    playback: self
+                        .action
+                        .and_then(|action| character.animations.get(&action).copied())
+                        .filter(|setting| info.clips.contains_key(&setting.clip)),
+                    playback_revision: self.revision,
+                })
+            })
+            .body_returned
+            .flatten();
+        if remove {
+            *character = None;
+            *self = Self::default();
+            None
+        } else {
+            request
+        }
+    }
+
+    fn viewport(&mut self, ui: &mut Ui, context: &CharacterPreviewContext<'_>) {
+        let t = |key| tr(context.locale, key);
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button(t(TextKey::ResetView)).clicked() {
+                let default = Self::default();
+                (self.yaw, self.pitch, self.zoom) = (default.yaw, default.pitch, default.zoom);
+            }
+            ui.weak(t(TextKey::CharacterPreviewHelp));
+        });
+        let Some(texture) = context.texture else {
+            return;
+        };
+        let width = ui.available_width().clamp(32.0, 512.0);
+        let response = ui.add(
+            egui::Image::new((texture, Vec2::new(width, width / ASPECT))).sense(Sense::drag()),
+        );
+        if response.dragged_by(egui::PointerButton::Primary) {
+            let delta = response.drag_delta();
+            self.yaw -= delta.x * 0.01;
+            self.pitch = (self.pitch - delta.y * 0.01).clamp(-1.5, 1.5);
+        }
+        if response.hovered() {
+            let scroll = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
+            self.zoom = (self.zoom - scroll * 0.006).clamp(-1.5, 1.5);
+        }
+    }
+
+    fn animations(
+        &mut self,
+        ui: &mut Ui,
+        character: &mut Character3d,
+        info: &ModelInfo3d,
+        locale: Locale,
+    ) {
+        let t = |key| tr(locale, key);
+        ui.label(t(TextKey::CharacterActionClips));
+        for action in CharacterAction3d::ALL {
+            let label = match action {
+                CharacterAction3d::Idle => TextKey::AnimCondOnIdle,
+                CharacterAction3d::Walk => TextKey::CharacterWalk,
+                CharacterAction3d::Attack => TextKey::AnimCondOnAttack,
+                CharacterAction3d::Interact => TextKey::AnimCondOnInteract,
+            };
+            ui.push_id(action as u8, |ui| {
+                ui.label(t(label));
+                let previous = character
+                    .animations
+                    .get(&action)
+                    .map(|setting| setting.clip);
+                let mut selected = previous;
+                ui.horizontal_wrapped(|ui| {
+                    ComboBox::from_id_salt("clip")
+                        .selected_text(selected.map_or_else(
+                            || t(TextKey::CharacterNoClip).to_owned(),
+                            |index| clip_label(info, index, locale),
+                        ))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut selected, None, t(TextKey::CharacterNoClip));
+                            for &index in info.clips.keys() {
+                                ui.selectable_value(
+                                    &mut selected,
+                                    Some(index),
+                                    clip_label(info, index, locale),
+                                );
+                            }
+                        });
+                    if selected != previous {
+                        if let Some(clip) = selected {
+                            character
+                                .animations
+                                .entry(action)
+                                .and_modify(|setting| setting.clip = clip)
+                                .or_insert(ActionAnimation3d {
+                                    clip,
+                                    repeat: action.repeats_by_default(),
+                                    speed: 1.0,
+                                });
+                        } else {
+                            character.animations.remove(&action);
+                        }
+                    }
+                    if let Some(setting) = character
+                        .animations
+                        .get_mut(&action)
+                        .filter(|setting| info.clips.contains_key(&setting.clip))
+                    {
+                        if ui.small_button(t(TextKey::AnimTriggerClip)).clicked() {
+                            self.action = Some(action);
+                            self.revision = self.revision.wrapping_add(1);
+                        }
+                        if self.action == Some(action)
+                            && ui.small_button(t(TextKey::Stop)).clicked()
+                        {
+                            self.action = None;
+                        }
+                        ui.checkbox(&mut setting.repeat, t(TextKey::Looping));
+                        number(
+                            ui,
+                            t(TextKey::CharacterClipSpeed),
+                            &mut setting.speed,
+                            0.05,
+                            0.05..=10.0,
+                        );
+                    }
+                });
+            });
+        }
+    }
+}
+
+fn clip_label(info: &ModelInfo3d, index: usize, locale: Locale) -> String {
+    let number = index.saturating_add(1);
+    match info.clips.get(&index) {
+        Some(Some(name)) => format!("{number} · {name}"),
+        Some(None) => message!(CharacterUnnamedClip, number).render(locale),
+        None => message!(CharacterMissingClip, number).render(locale),
     }
 }
 
@@ -275,7 +657,6 @@ fn camera(ui: &mut Ui, camera: &mut Camera3dConfig, locale: Locale) {
 
 fn objects(ui: &mut Ui, level: &mut Level3d, selected: &mut Option<usize>, locale: Locale) {
     let t = |key| tr(locale, key);
-    ui.heading(t(TextKey::LevelObjects));
     ui.horizontal_wrapped(|ui| {
         ui.menu_button(t(TextKey::LevelAddObject), |ui| {
             for (shape, label) in SHAPES {
@@ -325,27 +706,37 @@ fn objects(ui: &mut Ui, level: &mut Level3d, selected: &mut Option<usize>, local
         ui.label(t(TextKey::Name));
         ui.text_edit_singleline(&mut object.name);
     });
-    object.shape = choice(ui, "shape", object.shape, &SHAPES, locale);
+    if let Some(model) = &object.model {
+        ui.label(&model.path);
+    } else {
+        object.shape = choice(ui, "shape", object.shape, &SHAPES, locale);
+    }
+    transform(ui, &mut object.transform, locale);
+    ui.checkbox(&mut object.collidable, t(TextKey::LevelCollision));
+    if !object
+        .model
+        .as_ref()
+        .is_some_and(|model| model.format().is_ok_and(ModelFormat3d::supports_animation))
+    {
+        material(ui, &mut object.material, locale);
+    }
+}
+
+fn transform(ui: &mut Ui, transform: &mut Transform3d, locale: Locale) {
+    let t = |key| tr(locale, key);
     vector(
         ui,
         t(TextKey::Position),
-        &mut object.transform.position,
+        &mut transform.position,
         f32::MIN..=f32::MAX,
     );
     vector(
         ui,
         t(TextKey::Rotation),
-        &mut object.transform.rotation_degrees,
+        &mut transform.rotation_degrees,
         f32::MIN..=f32::MAX,
     );
-    vector(
-        ui,
-        t(TextKey::Scale),
-        &mut object.transform.scale,
-        0.01..=f32::MAX,
-    );
-    ui.checkbox(&mut object.collidable, t(TextKey::LevelCollision));
-    material(ui, &mut object.material, locale);
+    vector(ui, t(TextKey::Scale), &mut transform.scale, 0.01..=f32::MAX);
 }
 
 fn choice<T: Copy + PartialEq>(
@@ -480,6 +871,7 @@ impl Preview {
         selected: &mut Option<usize>,
         locale: Locale,
         height: f32,
+        models: &ModelCache,
     ) {
         let t = |key| tr(locale, key);
         ui.horizontal_wrapped(|ui| {
@@ -521,6 +913,19 @@ impl Preview {
         let mut faces = Vec::new();
         terrain_faces(level, &view, &mut faces);
         for (index, object) in level.objects.iter().enumerate() {
+            if let Some(model) = &object.model {
+                if let Some(Ok(info)) = models.get(model) {
+                    faces.extend(model_faces(
+                        info,
+                        &object.transform,
+                        &view,
+                        level,
+                        Some(index),
+                        (model.format() == Ok(ModelFormat3d::Obj)).then_some(&object.material),
+                    ));
+                }
+                continue;
+            }
             let [x, y, z] = object.transform.rotation_degrees.map(f32::to_radians);
             let rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
             let scale = Vec3::from_array(object.transform.scale);
@@ -532,6 +937,18 @@ impl Preview {
                 {
                     faces.push(face);
                 }
+            }
+        }
+        if let Some(character) = &level.character {
+            if let Some(Ok(info)) = models.get(&character.model) {
+                faces.extend(model_faces(
+                    info,
+                    &character.transform,
+                    &view,
+                    level,
+                    None,
+                    None,
+                ));
             }
         }
         faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
@@ -560,6 +977,32 @@ impl Preview {
             painter.add(Shape::convex_polygon(face.points, face.color, stroke));
         }
     }
+}
+
+fn model_faces<'a>(
+    info: &'a ModelInfo3d,
+    config: &Transform3d,
+    view: &'a View,
+    level: &'a Level3d,
+    index: Option<usize>,
+    material: Option<&'a Material3d>,
+) -> impl Iterator<Item = Face> + 'a {
+    let transform = model_transform(config);
+    info.triangles.iter().filter_map(move |triangle| {
+        let vertices = triangle
+            .vertices
+            .map(|point| transform.transform_point(point));
+        let tint = Material3d {
+            color: [
+                gamma_from_linear(triangle.color[0]),
+                gamma_from_linear(triangle.color[1]),
+                gamma_from_linear(triangle.color[2]),
+                triangle.color[3],
+            ],
+            ..Material3d::default()
+        };
+        project_face(view, &vertices, material.unwrap_or(&tint), level, index)
+    })
 }
 
 struct View {

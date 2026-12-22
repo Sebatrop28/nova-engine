@@ -16,6 +16,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | --- | --- | --- | --- |
 | MECHANICS-EDITOR | Editor | — | Localized Rhai mechanics authoring, validation, templates, and entity/world assignment with typed overrides. |
 | LEVEL3D-EDITOR | Editor | — | Localized terrain, lighting, camera, and prop authoring with interactive 3D layout previews. |
+| LEVEL3D-MODELS | Core, Runtime, Export, Editor | — | Import GLB/glTF/OBJ props and tune 3D player models and action clips. |
 | WORLD-EDITOR | Editor | — | Added localized Character Studio, Stage / Scenario, and Environment & Workspace panels for PNG import, script attachments, placement, spawn points, atmosphere, and theme settings. |
 | WORLD-CORE | Core / Runtime | — | Added scene-local character templates, stage backgrounds and spawn points, atmosphere presets, and runtime/export support. |
 | EDITOR-I18N | Editor | — | Localized remaining RPG and Visual Script labels, generated text, and editor-owned feedback in all five languages. |

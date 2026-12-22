@@ -4,7 +4,7 @@ NOVA uses a six-crate Rust 2021 Cargo workspace. Arrows show the direct
 dependencies between workspace crates.
 
 ```text
-nova_editor    -> nova_assets, nova_core, nova_scripting
+nova_editor    -> nova_assets, nova_core, nova_runtime (library), nova_scripting
 nova_runtime   -> nova_assets, nova_core, nova_scripting
 nova_export    -> nova_assets, nova_core, nova_scripting
 nova_core      -> nova_assets
@@ -18,12 +18,13 @@ nova_scripting -> nova_core
   and in-memory command history. The Console subscribes to Bevy's logging
   pipeline; it does not replace the terminal logger. Editor commands implement
   `nova_editor::command::Command<T>`; the stack operates on an explicit target
-  and has no dependency on the dock or the runtime. Neither binary imports the
-  other.
+  and has no dependency on the dock or the runtime. The editor imports the
+  runtime's shared Bevy model presentation plugin, not its binary.
   Mechanics definitions authored in the editor are scene-local; attachments
   can resolve either scene or project definitions. The 3D viewport uses an
   editor-only projection of the same camera, terrain, and prop transforms
-  consumed by the runtime, without requiring a second render pipeline.
+  consumed by the runtime. The character panel uses a separate camera that
+  renders the imported model and glTF animation graph to an egui texture.
 - **Runtime:** owns game execution and eventual platform entry points.
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently
@@ -33,6 +34,10 @@ nova_scripting -> nova_core
   nor depends on Bevy or the editor.
 - **Core:** owns platform-independent project, scene, and entity data and
   RON conversion. Neither core nor on-disk data refers to Bevy entity IDs.
+  Imported model references are asset-root-relative. A model and its glTF
+  dependencies share a project subdirectory; character action settings store
+  clip indices from that model, plus loop and speed. Exports validate model
+  references and package the whole asset tree.
 - **Assets:** independently indexes PNG textures and WAV, Ogg, MP3, and FLAC
   audio from a project's assets directory. Import checks headers and extracts
   metadata; it does not decode image or audio payloads. Keep each versioned

@@ -12,6 +12,7 @@ macro_rules! message {
 mod animation_import;
 mod animation_studio;
 mod asset_browser;
+mod character_preview;
 mod console;
 mod database;
 mod document;
@@ -42,7 +43,10 @@ use bevy::prelude::*;
 use bevy::window::{
     PrimaryWindow, RawHandleWrapper, WindowCloseRequested, WindowTheme, WindowThemeChanged,
 };
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
+use bevy_egui::{
+    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, EguiTextureHandle,
+    PrimaryEguiContext,
+};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
 use nova_core::Scene;
@@ -72,8 +76,10 @@ const REDO_ALT: KeyboardShortcut =
 
 fn main() -> AppExit {
     let mut app = App::new();
+    character_preview::register_source(&mut app);
     app.add_plugins(
         DefaultPlugins
+            .set(character_preview::asset_plugin())
             .set(WindowPlugin {
                 close_when_requested: false,
                 primary_window: Some(Window {
@@ -88,19 +94,24 @@ fn main() -> AppExit {
                 ..default()
             }),
     );
+    character_preview::install(&mut app);
     let logs = app.world().resource::<LogBuffer>().clone();
     let preferences = EditorPreferences::load(|message| logs.warn(message));
     app.insert_resource(EditorLayout::load(&logs))
         .insert_resource(preferences)
         .add_plugins(EguiPlugin::default())
         .add_plugins(keyboard::install)
-        .add_systems(Startup, |mut commands: Commands, logs: Res<LogBuffer>| {
-            commands.spawn(Camera2d);
-            let document = Document::startup(&logs);
-            commands.insert_resource(ProjectManager::load(&document, &logs));
-            commands.insert_resource(document);
-            logs.info(message!(EditorStarted));
-        })
+        .add_systems(
+            Startup,
+            |mut commands: Commands, logs: Res<LogBuffer>, mut egui: ResMut<EguiGlobalSettings>| {
+                egui.auto_create_primary_context = false;
+                commands.spawn((Camera2d, PrimaryEguiContext));
+                let document = Document::startup(&logs);
+                commands.insert_resource(ProjectManager::load(&document, &logs));
+                commands.insert_resource(document);
+                logs.info(message!(EditorStarted));
+            },
+        )
         .add_systems(EguiPrimaryContextPass, editor_ui)
         .add_systems(Last, layout::save_on_exit)
         .run()
@@ -110,7 +121,7 @@ type PrimaryEditorWindow<'w, 's> =
     Query<'w, 's, (Entity, &'static Window, &'static RawHandleWrapper), With<PrimaryWindow>>;
 
 fn editor_ui(
-    mut contexts: EguiContexts,
+    (mut contexts, mut preview): (EguiContexts, ResMut<character_preview::CharacterPreview>),
     (mut document, mut projects): (ResMut<Document>, ResMut<ProjectManager>),
     (mut layout, mut preferences): (ResMut<EditorLayout>, ResMut<EditorPreferences>),
     logs: Res<LogBuffer>,
@@ -122,6 +133,10 @@ fn editor_ui(
     ),
     (window, _main_thread): (PrimaryEditorWindow, NonSendMarker),
 ) -> Result {
+    let preview_texture = preview
+        .texture
+        .clone()
+        .map(|texture| contexts.add_image(EguiTextureHandle::Strong(texture)));
     let ctx = contexts.ctx_mut()?;
     editor.logs = logs.clone();
     editor.poll_playback(ctx);
@@ -267,6 +282,7 @@ fn editor_ui(
     }
 
     path_picker::set_owner(ctx, primary.map(|(_, _, handle)| handle));
+    editor.level3d.begin_frame(preview_texture);
     let mut studio_action = None;
     DockArea::new(&mut layout.dock)
         .style(Style::from_egui(&ctx.style()))
@@ -347,6 +363,7 @@ fn editor_ui(
             document.validate_selection();
         }
     }
+    preview.request = editor.level3d.take_preview_request();
     Ok(())
 }
 
@@ -1455,7 +1472,10 @@ impl Editor {
             }
         });
         if let Some(level) = &document.scene().level_3d {
-            self.level3d.viewport(ui, level, locale);
+            match document.model_asset_root() {
+                Ok(root) => self.level3d.viewport(ui, level, &root, locale),
+                Err(error) => self.report(error),
+            }
             return;
         }
         let pending_edits = self.inspector.has_pending_edits(document);
