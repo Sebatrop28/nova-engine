@@ -5,7 +5,7 @@ use nova_core::{
 };
 use nova_scripting::validate_mechanic_source;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -13,13 +13,14 @@ use std::{
 pub(crate) fn validate_project_mechanics(
     project_root: &Path,
     defs: &[MechanicDef],
+    copied_files: &HashSet<PathBuf>,
     packaged: Option<&PackagedPaths<'_>>,
 ) -> Result<(), ExportError> {
     validate_mechanic_defs(defs)
         .map_err(|error| ExportError(format!("project mechanics: {error}")))?;
     for def in defs {
         let context = format!("project mechanic {:?}", def.id);
-        validate_mechanic_def_source(def, None, project_root, packaged, &context)?;
+        validate_mechanic_def_source(def, None, project_root, copied_files, packaged, &context)?;
     }
     Ok(())
 }
@@ -29,6 +30,7 @@ pub(crate) fn validate_scene_mechanics(
     project_root: &Path,
     scene: &Scene,
     project_defs: &[MechanicDef],
+    copied_files: &HashSet<PathBuf>,
     packaged: Option<&PackagedPaths<'_>>,
 ) -> Result<(), ExportError> {
     let scene_dir = scene_path.parent().expect("scene has a parent");
@@ -44,7 +46,14 @@ pub(crate) fn validate_scene_mechanics(
             scene_path.display(),
             def.id
         );
-        validate_mechanic_def_source(def, Some(scene_dir), project_root, packaged, &context)?;
+        validate_mechanic_def_source(
+            def,
+            Some(scene_dir),
+            project_root,
+            copied_files,
+            packaged,
+            &context,
+        )?;
     }
 
     for attachment in &scene.world_mechanics {
@@ -123,6 +132,7 @@ fn validate_mechanic_def_source(
     def: &MechanicDef,
     scene_dir: Option<&Path>,
     project_root: &Path,
+    copied_files: &HashSet<PathBuf>,
     packaged: Option<&PackagedPaths<'_>>,
     context: &str,
 ) -> Result<(), ExportError> {
@@ -131,6 +141,12 @@ fn validate_mechanic_def_source(
         MechanicScriptSource::File(relative) => {
             let script_path = resolve_mechanic_script_path(scene_dir, project_root, relative);
             require_file(&script_path, context)?;
+            if !copied_files.contains(&script_path) {
+                return Err(ExportError(format!(
+                    "{context}: mechanic script {} must live inside mechanics/, scripts/, or scenes/ to be included in exported bundles",
+                    script_path.display()
+                )));
+            }
             if let Some(paths) = packaged {
                 paths.require_exact_path(&script_path, context)?;
             }

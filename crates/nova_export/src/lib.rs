@@ -201,11 +201,12 @@ impl ValidatedProject {
                 asset_files.directories.push(PathBuf::new());
                 AssetRegistry::default()
             };
+        let copied_files: HashSet<PathBuf> =
+            files.files.iter().map(|path| root.join(path)).collect();
         let packaged = packaged_target.map(|target| PackagedPaths {
-            files: files
-                .files
+            files: copied_files
                 .iter()
-                .map(|path| root.join(path))
+                .cloned()
                 .chain(asset_files.files.iter().map(|path| asset_root.join(path)))
                 .collect(),
             target,
@@ -213,7 +214,12 @@ impl ValidatedProject {
         if let Some(paths) = &packaged {
             paths.require_exact_path(&entry, "entry scene")?;
         }
-        mechanics::validate_project_mechanics(root, &project.mechanics, packaged.as_ref())?;
+        mechanics::validate_project_mechanics(
+            root,
+            &project.mechanics,
+            &copied_files,
+            packaged.as_ref(),
+        )?;
         for relative in files.files.iter().filter(|path| is_scene(path)) {
             validate_scene(
                 &root.join(relative),
@@ -221,6 +227,7 @@ impl ValidatedProject {
                 &asset_root,
                 &registry,
                 &project.mechanics,
+                &copied_files,
                 packaged.as_ref(),
             )?;
         }
@@ -398,10 +405,18 @@ fn validate_scene(
     assets: &Path,
     registry: &AssetRegistry,
     project_mechanics: &[MechanicDef],
+    copied_files: &HashSet<PathBuf>,
     packaged: Option<&PackagedPaths<'_>>,
 ) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
-    mechanics::validate_scene_mechanics(path, project_root, &scene, project_mechanics, packaged)?;
+    mechanics::validate_scene_mechanics(
+        path,
+        project_root,
+        &scene,
+        project_mechanics,
+        copied_files,
+        packaged,
+    )?;
     level3d::validate_level_3d(path, scene.level_3d.as_ref())?;
     let directory = path.parent().expect("scene has a parent");
     if let Some(background) = scene
@@ -800,7 +815,7 @@ mod tests {
                 size: [1.0; 2],
             });
             scene.save(&path).unwrap();
-            let result = validate_scene(&path, temp.path(), &assets, &registry, &[], None);
+            let result = validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None);
             if valid {
                 result.unwrap();
             } else {
@@ -824,7 +839,7 @@ mod tests {
         let assets = temp.path().join("assets");
         let registry = AssetRegistry::default();
 
-        let error = validate_scene(&path, temp.path(), &assets, &registry, &[], None)
+        let error = validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -835,7 +850,7 @@ mod tests {
 
         fs::create_dir(temp.path().join("scripts")).unwrap();
         fs::write(temp.path().join(script), "fn on_start() {}").unwrap();
-        validate_scene(&path, temp.path(), &assets, &registry, &[], None).unwrap();
+        validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None).unwrap();
     }
 
     #[test]
