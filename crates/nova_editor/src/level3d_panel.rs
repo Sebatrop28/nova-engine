@@ -501,7 +501,8 @@ impl Preview {
             let offset =
                 Vec3::from_array(level.camera.position) - Vec3::from_array(level.camera.look_at);
             let elevation = offset.y.atan2(offset.x.hypot(offset.z));
-            self.pitch = (self.pitch + delta.y * 0.01).clamp(-1.55 - elevation, 1.55 - elevation);
+            let limit = std::f32::consts::FRAC_PI_2;
+            self.pitch = (self.pitch + delta.y * 0.01).clamp(-limit - elevation, limit - elevation);
         }
         if response.dragged_by(egui::PointerButton::Secondary) {
             let delta = response.drag_delta();
@@ -588,23 +589,15 @@ impl View {
         } else {
             offset.length() * zoom
         };
-        let mut direction = offset.normalize_or_zero();
-        if preview.yaw != 0.0 || preview.pitch != 0.0 {
-            let yaw = direction.x.atan2(direction.z) + preview.yaw;
-            let pitch = direction.y.asin() + preview.pitch;
-            direction = Vec3::new(
-                yaw.sin() * pitch.cos(),
-                pitch.sin(),
-                yaw.cos() * pitch.cos(),
-            );
-        }
+        let elevation = offset.y.atan2(offset.x.hypot(offset.z));
+        let (sin_yaw, cos_yaw) = (offset.x.atan2(offset.z) + preview.yaw).sin_cos();
+        let (sin_pitch, cos_pitch) = (elevation + preview.pitch).sin_cos();
+        let direction = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
         let forward = -direction;
-        let vertical = if forward.y.abs() > 0.999 {
-            Vec3::Z
-        } else {
-            Vec3::Y
-        };
-        let right = forward.cross(vertical).normalize_or_zero();
+        let mut right = Vec3::new(cos_yaw, 0.0, -sin_yaw);
+        if offset.y > 0.0 && offset.x == 0.0 && offset.z == 0.0 {
+            right = -right;
+        }
         let up = right.cross(forward);
         let mut focal = rect.height() * 0.5 / (camera.fov_degrees.to_radians() * 0.5).tan();
         if orthographic {
@@ -896,6 +889,25 @@ fn ring_faces(rings: &[Vec<Vec3>], caps: bool) -> Vec<Vec<Vec3>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_down_orbit_preserves_screen_orientation_at_the_pole() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        let camera = Camera3dPreset::TopDown.settings();
+        let initial = View::new(&camera, &Preview::default(), rect);
+        for pitch in [-0.01, -0.05, -0.1] {
+            let dragged = View::new(
+                &camera,
+                &Preview {
+                    pitch,
+                    ..Default::default()
+                },
+                rect,
+            );
+            assert!(initial.up.dot(dragged.up) > 0.99);
+            assert!(initial.right.dot(dragged.right) > 0.99);
+        }
+    }
 
     #[test]
     fn orthographic_zoom_magnifies_without_moving_the_near_plane() {
