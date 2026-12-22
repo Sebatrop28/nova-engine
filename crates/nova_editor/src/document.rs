@@ -244,7 +244,10 @@ impl Document {
 
     fn asset_root_at(&self, dir: PathBuf) -> PathBuf {
         if let Some(root) = find_project_root(&dir) {
-            return root.join("assets");
+            return ProjectManifest::read(&root.join(MANIFEST))
+                .ok()
+                .and_then(|manifest| manifest.resolve_asset_root(&root).ok())
+                .unwrap_or_else(|| root.join("assets"));
         }
         if self.path.is_none() {
             let assets = dir.join("assets");
@@ -722,6 +725,7 @@ mod tests {
             version: 1,
             name: "Project".into(),
             entry_scene: "scenes/test.ron".into(),
+            asset_root: None,
             mechanics: vec![def.clone()],
         }
         .save(&manifest_path)
@@ -832,6 +836,30 @@ mod tests {
         assert_eq!(doc.asset_root(), scenes);
         std::fs::write(root.join("project.ron"), "").unwrap();
         assert_eq!(doc.asset_root(), assets);
+    }
+
+    #[test]
+    fn imports_models_under_the_projects_configured_asset_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("scenes/main.ron");
+        let assets = root.join("media/models-and-textures");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(&scene, Scene::new("Test").to_ron().unwrap()).unwrap();
+        std::fs::write(
+            root.join(MANIFEST),
+            r#"(version: 1, name: "Test", entry_scene: "scenes/main.ron", asset_root: "media/models-and-textures")"#,
+        )
+        .unwrap();
+        let doc = Document::open(&scene).unwrap();
+        let source = root.join("triangle.obj");
+        std::fs::write(&source, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+
+        let (model, _) = nova_core::model3d::import_model(&doc.asset_root(), &source).unwrap();
+        assert!(assets.join(&model.path).is_file());
+        assert!(!root.join("assets").exists());
+        assert!(crate::project::open_project(root).is_ok());
     }
 
     #[test]

@@ -29,8 +29,34 @@ pub(crate) struct ProjectManifest {
     pub(crate) version: u32,
     pub(crate) name: String,
     pub(crate) entry_scene: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "manifest_path"
+    )]
+    pub(crate) asset_root: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mechanics: Vec<MechanicDef>,
+}
+
+mod manifest_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        String::deserialize(deserializer).map(Some)
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        path: &Option<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match path {
+            Some(path) => path.serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
 }
 
 impl ProjectManifest {
@@ -46,6 +72,29 @@ impl ProjectManifest {
             .map_err(|error| message!(CouldNotWritePath, path.display(), error))?;
         write_file(path, &text, true)
             .map_err(|error| message!(CouldNotWritePath, path.display(), error))
+    }
+
+    pub(crate) fn resolve_asset_root(&self, root: &Path) -> io::Result<PathBuf> {
+        let Some(relative) = &self.asset_root else {
+            return Ok(root.join("assets"));
+        };
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidInput, "invalid asset_root directory");
+        if relative.contains(['\\', ':', '\0'])
+            || relative
+                .split('/')
+                .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
+        {
+            return Err(invalid());
+        }
+        let mut path = root.to_owned();
+        for part in relative.split('/') {
+            path.push(part);
+            if !fs::symlink_metadata(&path)?.is_dir() {
+                return Err(invalid());
+            }
+        }
+        Ok(path)
     }
 }
 
@@ -102,6 +151,7 @@ pub(crate) fn create_project(
         version: VERSION,
         name: name.into(),
         entry_scene: MAIN_SCENE.into(),
+        asset_root: None,
         mechanics: Vec::new(),
     };
     let manifest_text =
@@ -133,6 +183,13 @@ pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), UiMe
     let root = fs::canonicalize(directory)
         .map_err(|error| message!(CouldNotResolvePath, directory.display(), error))?;
     let manifest = ProjectManifest::read(&root.join(MANIFEST))?;
+    manifest.resolve_asset_root(&root).map_err(|error| {
+        message!(
+            CouldNotResolvePath,
+            manifest.asset_root.as_deref().unwrap_or("assets"),
+            error
+        )
+    })?;
     if manifest.version != VERSION {
         return Err(message!(
             UnsupportedProjectVersion,
@@ -741,6 +798,7 @@ mod tests {
                     version,
                     name: name.into(),
                     entry_scene: entry.into(),
+                    asset_root: None,
                     mechanics: Vec::new(),
                 })
                 .unwrap(),
