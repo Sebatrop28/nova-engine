@@ -1018,6 +1018,9 @@ mod tests {
         assert!(
             render(&mut editor, Locale::Es).contains(&tr(Locale::Es, TextKey::GraphEmpty).into())
         );
+        for locale in [Locale::Zh, Locale::Ja] {
+            assert!(render(&mut editor, locale).contains(&tr(locale, TextKey::GraphEmpty).into()));
+        }
         let id = editor
             .document
             .add(NodeKind::OnStart, [24.0, 24.0])
@@ -1026,6 +1029,14 @@ mod tests {
         assert!(labels.contains(&format!("Al iniciar  #{id}")));
         assert!(labels.contains(&"salida".into()));
         assert!(render(&mut editor, Locale::En).contains(&"out".into()));
+        for (locale, node, port) in [
+            (Locale::Zh, "开始时", "输出"),
+            (Locale::Ja, "開始時", "出力"),
+        ] {
+            let labels = render(&mut editor, locale);
+            assert!(labels.contains(&format!("{node}  #{id}")));
+            assert!(labels.contains(&port.into()));
+        }
         assert_eq!(
             editor.document.state.graph.nodes[0].kind.outputs()[0].name,
             "out"
@@ -1059,6 +1070,8 @@ mod tests {
                 Locale::De,
                 format!("Validierung: nicht verbundener Dateneingang {add}.a"),
             ),
+            (Locale::Zh, format!("验证: 数据输入 {add}.a 未连接")),
+            (Locale::Ja, format!("検証: データ入力 {add}.a が未接続です")),
         ] {
             assert_eq!(error.render(locale), expected);
         }
@@ -1084,6 +1097,8 @@ mod tests {
                 Locale::Fr,
                 "Le nom du fichier doit se terminer par .vscript.ron",
             ),
+            (Locale::Zh, "文件名必须以 .vscript.ron 结尾"),
+            (Locale::Ja, "ファイル名の末尾は .vscript.ron にしてください"),
         ] {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 editor.file_dialog(ctx, locale);

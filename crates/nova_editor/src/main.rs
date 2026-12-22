@@ -17,6 +17,7 @@ mod console;
 mod database;
 mod document;
 mod export;
+mod fonts;
 mod hierarchy;
 mod inspector;
 mod keyboard;
@@ -44,8 +45,8 @@ use bevy::window::{
     PrimaryWindow, RawHandleWrapper, WindowCloseRequested, WindowTheme, WindowThemeChanged,
 };
 use bevy_egui::{
-    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, EguiTextureHandle,
-    PrimaryEguiContext,
+    EguiContext, EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass,
+    EguiTextureHandle, PrimaryEguiContext,
 };
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
@@ -103,9 +104,16 @@ fn main() -> AppExit {
         .add_plugins(keyboard::install)
         .add_systems(
             Startup,
-            |mut commands: Commands, logs: Res<LogBuffer>, mut egui: ResMut<EguiGlobalSettings>| {
+            |mut commands: Commands,
+             logs: Res<LogBuffer>,
+             mut egui: ResMut<EguiGlobalSettings>,
+             preferences: Res<EditorPreferences>| {
                 egui.auto_create_primary_context = false;
-                commands.spawn((Camera2d, PrimaryEguiContext));
+                let mut context = EguiContext::default();
+                context
+                    .get_mut()
+                    .set_fonts(fonts::definitions(preferences.locale()));
+                commands.spawn((Camera2d, PrimaryEguiContext, context));
                 let document = Document::startup(&logs);
                 commands.insert_resource(ProjectManager::load(&document, &logs));
                 commands.insert_resource(document);
@@ -236,6 +244,9 @@ fn editor_ui(
                             .clicked()
                         {
                             preferences.set_locale(choice, |message| logs.warn(message));
+                            if fonts::prefers_japanese(locale) != fonts::prefers_japanese(choice) {
+                                ctx.set_fonts(fonts::definitions(choice));
+                            }
                             ctx.request_repaint();
                             ui.close();
                         }
