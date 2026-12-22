@@ -1,0 +1,2 @@
+(schema_version: 1, id: "trail-amber", kind: Texture2d,
+ metadata: Texture2d(width: 16, height: 16, bit_depth: 8, color_type: 6),)

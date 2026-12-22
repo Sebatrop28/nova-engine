@@ -9,6 +9,8 @@
   inventory, party healing, turn-based battles, map transfers, and save slots.
 - Include RPG project data in exports. Map transfers and filesystem save slots
   are not supported in browser exports.
+- Add [Lantern Trail](examples/lantern_trail/), a playable two-level RPG
+  example with tilemaps, NPC dialogue, a river crossing, and a headless replay.
 
 The [prerelease](https://github.com/Sebatrop28/nova-engine/releases/tag/v0.3.0-alpha)
 targets Windows and Linux x86-64, with standalone archives and SHA-256
