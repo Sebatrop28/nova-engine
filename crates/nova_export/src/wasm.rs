@@ -97,7 +97,11 @@ fn web_content(project: &ValidatedProject) -> Result<String, ExportError> {
     let scripts: BTreeSet<_> = scene
         .entities()
         .iter()
-        .filter_map(|entity| entity.script.as_ref().map(|script| script.path.as_str()))
+        .filter_map(|entity| {
+            scene
+                .entity_script(entity)
+                .map(|script| script.path.as_str())
+        })
         .collect();
     let mut source = format!(
         "pub(super) const SCENE: &str = include_str!({:?});\npub(super) const SCENE_DIR: &str = {directory:?};\npub(super) const SCRIPTS: &[(&str, &str)] = &[\n",

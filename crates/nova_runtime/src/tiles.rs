@@ -15,6 +15,7 @@ pub(super) fn spawn(
     map: &Tilemap,
     textures: &HashMap<u32, AssetPath<'static>>,
     asset_server: Option<&AssetServer>,
+    tint: [f32; 3],
 ) {
     let sets: HashMap<_, _> = map.tilesets.iter().map(|set| (set.id, set)).collect();
     let images: HashMap<_, Handle<Image>> = asset_server
@@ -49,7 +50,7 @@ pub(super) fn spawn(
                 Sprite {
                     image,
                     rect,
-                    color: color.with_alpha(layer.opacity),
+                    color: super::tint_color(color.with_alpha(layer.opacity), tint),
                     custom_size: Some(Vec2::new(map.tile_size[0] as f32, map.tile_size[1] as f32)),
                     ..default()
                 },

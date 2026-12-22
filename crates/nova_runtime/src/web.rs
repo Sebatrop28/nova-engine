@@ -67,7 +67,6 @@ pub fn start_game() -> Result<(), JsError> {
                     ..default()
                 }),
         )
-        .insert_resource(ClearColor(Color::srgb(0.04, 0.06, 0.12)))
         .run();
     Ok(())
 }

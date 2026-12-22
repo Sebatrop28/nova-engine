@@ -12,6 +12,17 @@ The existing smoke test ran the runtime without a display and opened and
 closed the editor under Xvfb. The smoke test does not exercise native
 dialogs or verify clipboard contents. Windows coverage is provided by CI.
 
+## Character templates, stages, and atmosphere
+
+- Core tests cover RON round-tripping in standalone and embedded scenes, named
+  spawning, preset overrides, and rejection of unsafe paths, out-of-bounds
+  spawn points, invalid light intensity, and missing character templates.
+- A headless runtime test checks background asset resolution, size and draw
+  order, palette and sprite tint, a Rhai helper called by an entity hook,
+  and an inherited Visual Script graph.
+- A browser export test checks that missing stage images fail validation,
+  scene-relative stage images are copied, and inherited scripts are embedded.
+
 ## Editor localization
 
 The editor suites check that all five locales supply every catalog entry

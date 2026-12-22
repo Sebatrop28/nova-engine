@@ -7,7 +7,7 @@ use std::{
 
 use bevy::prelude::Resource;
 use nova_assets::AssetId;
-use nova_core::{EntityId, Scene, SceneEntity, SceneError};
+use nova_core::{EntityId, Scene, SceneEntity, SceneError, StageBackground};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use tempfile::{Builder, NamedTempFile};
@@ -286,20 +286,24 @@ impl Document {
     fn play_snapshot(&self) -> Result<NamedTempFile, UiMessage> {
         let dir = self.scene_dir();
         let game_root = self.project_root().unwrap_or_else(|| dir.clone());
-        let needs_scene_dir = game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
-            || game_root.join("tilemap.ron").is_file()
-            || self
-                .scene
-                .tilemap
-                .iter()
-                .flat_map(|map| &map.tilesets)
-                .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
-            || self.scene.entities().iter().any(|entity| {
-                entity.script.is_some()
-                    || entity.sprite.as_ref().is_some_and(|sprite| {
-                        sprite.asset_id.is_none() && sprite.asset_path.is_some()
-                    })
-            });
+        let needs_scene_dir =
+            game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
+                || game_root.join("tilemap.ron").is_file()
+                || self
+                    .scene
+                    .tilemap
+                    .iter()
+                    .flat_map(|map| &map.tilesets)
+                    .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
+                || self.scene.stage.as_ref().is_some_and(|stage| {
+                    matches!(&stage.background, Some(StageBackground::Path(_)))
+                })
+                || self.scene.entities().iter().any(|entity| {
+                    self.scene.entity_script(entity).is_some()
+                        || self.scene.entity_sprite(entity).is_some_and(|sprite| {
+                            sprite.asset_id.is_none() && sprite.asset_path.is_some()
+                        })
+                });
         self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
             .map_err(|error| {
                 if needs_scene_dir {
@@ -854,6 +858,39 @@ mod tests {
         let entity = playback.entity(id).unwrap();
         assert_eq!(entity.name, "Edited scripted entity");
         assert_eq!(entity.script, script);
+    }
+
+    #[test]
+    fn unsaved_play_keeps_each_scene_relative_world_asset_beside_the_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        for (character, stage) in [
+            ("script: Some((path: \"guide.rhai\"))", ""),
+            (
+                "sprite: Some((asset_path: Some(\"guide.png\"), color: (1.0, 1.0, 1.0, 1.0), size: (8.0, 8.0)))",
+                "",
+            ),
+            (
+                "",
+                "stage: Some((size: (12.0, 12.0), background: Some(Path(\"forest.png\")))),",
+            ),
+        ] {
+            let mut scene = Scene::from_ron(&format!(
+                "(version: 2, name: \"Scene\", next_entity_id: 1, entities: [], {stage}
+                 characters: {{\"guide\": (name: \"Guide\", {character})}})"
+            ))
+            .unwrap();
+            if !character.is_empty() {
+                scene.spawn_character("guide", None).unwrap();
+            }
+            scene.save(&path).unwrap();
+            let mut doc = Document::open(&path).unwrap();
+            doc.create(None, Locale::En).unwrap();
+            let source = doc.play_source().unwrap();
+            assert!(matches!(source, PlaySource::Snapshot(_)));
+            assert_eq!(source.path().parent(), path.parent(), "{character}{stage}");
+            assert_eq!(&Scene::load(source.path()).unwrap(), doc.scene());
+        }
     }
 
     #[test]
