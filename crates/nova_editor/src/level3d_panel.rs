@@ -1,4 +1,5 @@
 use bevy::math::{EulerRot, Quat, Vec3};
+use egui::ecolor::{gamma_from_linear, linear_from_gamma};
 use egui::{Button, Color32, ComboBox, DragValue, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use nova_core::level3d::{
     Camera3dConfig, Camera3dPreset, Level3d, Material3d, Object3d, Shape3d, SkyPreset3d,
@@ -126,7 +127,7 @@ impl Level3dPanel {
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t(TextKey::LevelGridColor));
-                    ui.color_edit_button_rgba_unmultiplied(&mut terrain.grid_color);
+                    edit_srgba(ui, &mut terrain.grid_color);
                 });
             }
             material(ui, &mut terrain.material, locale);
@@ -419,15 +420,32 @@ fn number(
 fn rgb(ui: &mut Ui, label: &str, value: &mut [f32; 3]) {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
-        ui.color_edit_button_rgb(value);
+        let mut linear = value.map(linear_from_gamma);
+        if ui.color_edit_button_rgb(&mut linear).changed() {
+            *value = linear.map(gamma_from_linear);
+        }
     });
+}
+
+fn edit_srgba(ui: &mut Ui, value: &mut [f32; 4]) {
+    let [r, g, b, a] = *value;
+    let [r, g, b] = [r, g, b].map(linear_from_gamma);
+    let mut linear = [r, g, b, a];
+    if ui
+        .color_edit_button_rgba_unmultiplied(&mut linear)
+        .changed()
+    {
+        let [r, g, b, a] = linear;
+        let [r, g, b] = [r, g, b].map(gamma_from_linear);
+        *value = [r, g, b, a];
+    }
 }
 
 fn material(ui: &mut Ui, material: &mut Material3d, locale: Locale) {
     let t = |key| tr(locale, key);
     ui.horizontal_wrapped(|ui| {
         ui.label(t(TextKey::LevelColor));
-        ui.color_edit_button_rgba_unmultiplied(&mut material.color);
+        edit_srgba(ui, &mut material.color);
     });
     number(
         ui,
@@ -709,22 +727,27 @@ fn project_face(
     } else {
         0.0
     };
-    let rgb = std::array::from_fn(|i| {
-        let shade = mat.color[i]
-            * (ambient * light.ambient_color[i] + 0.65 * direct * light.sun_color[i])
-            + mat.emissive[i]
-            + specular * light.sun_color[i];
-        shade.clamp(0.0, 1.0) * (1.0 - fog_factor) + fog.color[i] * fog_factor
+    let linear_rgb = std::array::from_fn(|i| {
+        let sun_color = linear_from_gamma(light.sun_color[i]);
+        let shade = linear_from_gamma(mat.color[i])
+            * (ambient * linear_from_gamma(light.ambient_color[i]) + 0.65 * direct * sun_color)
+            + linear_from_gamma(mat.emissive[i])
+            + specular * sun_color;
+        shade.clamp(0.0, 1.0) * (1.0 - fog_factor) + linear_from_gamma(fog.color[i]) * fog_factor
     });
     Some(Face {
         points,
         depth,
-        color: color(rgb, mat.color[3]),
+        color: linear_color(linear_rgb, mat.color[3]),
         object,
     })
 }
 
 fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
+    linear_color(rgb.map(linear_from_gamma), alpha)
+}
+
+fn linear_color(rgb: [f32; 3], alpha: f32) -> Color32 {
     egui::Rgba::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha).into()
 }
 
@@ -868,6 +891,15 @@ fn ring_faces(rings: &[Vec<Vec3>], caps: bool) -> Vec<Vec<Vec3>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_interprets_model_colors_as_srgb() {
+        assert_eq!(color([0.5; 3], 1.0), Color32::from_rgb(128, 128, 128));
+        assert_eq!(
+            color([1.0, 0.0, 0.0], 0.5),
+            Color32::from_rgba_unmultiplied(255, 0, 0, 128)
+        );
+    }
 
     #[test]
     fn unapplied_level_changes_are_distinct_from_saved_scene_data() {
