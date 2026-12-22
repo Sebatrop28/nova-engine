@@ -251,7 +251,7 @@ fn attach_scenes(
 #[derive(Component)]
 struct ModelPlayers {
     roots: Vec<Entity>,
-    rest_pose: Vec<(Entity, Transform)>,
+    rest_pose: Vec<(Entity, Transform, Option<MorphWeights>)>,
     revision: Option<u64>,
     active: bool,
 }
@@ -262,7 +262,7 @@ fn scene_ready(
     visuals: Query<&ModelVisual3d>,
     children: Query<&Children>,
     players: Query<(), With<AnimationPlayer>>,
-    nodes: Query<(&Name, &Transform)>,
+    nodes: Query<(&Name, &Transform, Option<&MorphWeights>)>,
 ) {
     let Ok(visual) = visuals.get(ready.entity) else {
         return;
@@ -284,11 +284,11 @@ fn scene_ready(
             }
             let mut pending = vec![(root, Vec::new())];
             while let Some((entity, mut path)) = pending.pop() {
-                let Ok((name, transform)) = nodes.get(entity) else {
+                let Ok((name, transform, weights)) = nodes.get(entity) else {
                     continue;
                 };
                 path.push(name.clone());
-                rest_pose.push((entity, *transform));
+                rest_pose.push((entity, *transform, weights.cloned()));
                 commands.entity(entity).insert(AnimationTarget {
                     id: AnimationTargetId::from_names(path.iter()),
                     player: root,
@@ -314,6 +314,7 @@ fn update_players(
     mut models: Query<(&ModelVisual3d, &mut ModelPlayers)>,
     mut players: Query<&mut AnimationPlayer>,
     mut transforms: Query<&mut Transform>,
+    mut weights: Query<&mut MorphWeights>,
 ) {
     for (visual, mut state) in &mut models {
         if state.revision == Some(visual.revision) {
@@ -325,9 +326,12 @@ fn update_players(
             .filter(|request| !matches!(request.animation.source, AnimationSource3d::Preset(_)));
         let clip = animation.and_then(|request| request.clip(visual, &assets));
         if state.active {
-            for (entity, rest) in &state.rest_pose {
+            for (entity, rest, rest_weights) in &state.rest_pose {
                 if let Ok(mut transform) = transforms.get_mut(*entity) {
                     *transform = *rest;
+                }
+                if let (Some(rest), Ok(mut current)) = (rest_weights, weights.get_mut(*entity)) {
+                    *current = rest.clone();
                 }
             }
         }
@@ -522,7 +526,11 @@ mod tests {
                 clips.add(AnimationClip::default()),
             )
         };
-        let player = app.world_mut().spawn(AnimationPlayer::default()).id();
+        let rest_weights = MorphWeights::new(vec![0.25], None).unwrap();
+        let player = app
+            .world_mut()
+            .spawn((AnimationPlayer::default(), rest_weights.clone()))
+            .id();
         let mut visual = ModelVisual3d {
             gltf: Some(
                 app.world_mut()
@@ -545,7 +553,7 @@ mod tests {
                 visual,
                 ModelPlayers {
                     roots: vec![player],
-                    rest_pose: Vec::new(),
+                    rest_pose: vec![(player, Transform::IDENTITY, Some(rest_weights))],
                     revision: None,
                     active: false,
                 },
@@ -568,6 +576,10 @@ mod tests {
             .unwrap();
         assert!(matches!(current.repeat_mode(), RepeatAnimation::Forever));
         assert_eq!(current.speed(), 1.5);
+        app.world_mut()
+            .get_mut::<MorphWeights>(player)
+            .unwrap()
+            .weights_mut()[0] = 0.8;
         let external = app.world().resource::<Assets<Gltf>>().reserve_handle();
         app.world_mut()
             .get_mut::<ModelVisual3d>(model)
@@ -594,6 +606,10 @@ mod tests {
                 .count(),
             0
         );
+        assert_eq!(
+            app.world().get::<MorphWeights>(player).unwrap().weights(),
+            &[0.25]
+        );
         app.world_mut()
             .resource_mut::<Assets<Gltf>>()
             .insert(external.id(), gltf_with_clips(vec![second.clone()]))
@@ -614,6 +630,19 @@ mod tests {
         ));
         assert!(matches!(active.repeat_mode(), RepeatAnimation::Never));
         assert_eq!(active.speed(), 0.5);
+        app.world_mut()
+            .get_mut::<MorphWeights>(player)
+            .unwrap()
+            .weights_mut()[0] = 0.4;
+        app.world_mut()
+            .get_mut::<ModelVisual3d>(model)
+            .unwrap()
+            .play(None);
+        app.update();
+        assert_eq!(
+            app.world().get::<MorphWeights>(player).unwrap().weights(),
+            &[0.25]
+        );
     }
 
     fn gltf_with_clips(animations: Vec<Handle<AnimationClip>>) -> Gltf {
