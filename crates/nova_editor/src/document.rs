@@ -22,6 +22,12 @@ const SAMPLE: &str = "assets/scenes/sample.ron";
 const SAMPLE_SOURCE: &str = include_str!("../../../assets/scenes/sample.ron");
 pub(crate) const HISTORY_LIMIT: usize = 128;
 
+fn project_manifest_for_scene(path: Option<&Path>) -> Option<PathBuf> {
+    path.and_then(Path::parent)
+        .and_then(find_project_root)
+        .map(|root| root.join(MANIFEST))
+}
+
 struct DocumentChange {
     scene: Scene,
     project_mechanics: Option<Vec<MechanicDef>>,
@@ -82,28 +88,23 @@ impl Document {
     }
 
     pub(crate) fn new(scene: Scene, path: Option<PathBuf>) -> Self {
-        let mechanics = path
-            .as_deref()
-            .and_then(Path::parent)
-            .and_then(find_project_root)
-            .and_then(|root| {
-                let manifest = root.join(MANIFEST);
-                let editor_manifest = ProjectManifest::read(&manifest).ok();
-                let editable = editor_manifest.is_some();
-                let saved = match editor_manifest {
-                    Some(manifest) => manifest.mechanics,
-                    None => {
-                        Project::from_ron(&std::fs::read_to_string(&manifest).ok()?)
-                            .ok()?
-                            .mechanics
-                    }
-                };
-                Some(ProjectMechanics {
-                    editable,
-                    manifest,
-                    saved,
-                })
-            });
+        let mechanics = project_manifest_for_scene(path.as_deref()).and_then(|manifest| {
+            let editor_manifest = ProjectManifest::read(&manifest).ok();
+            let editable = editor_manifest.is_some();
+            let saved = match editor_manifest {
+                Some(manifest) => manifest.mechanics,
+                None => {
+                    Project::from_ron(&std::fs::read_to_string(&manifest).ok()?)
+                        .ok()?
+                        .mechanics
+                }
+            };
+            Some(ProjectMechanics {
+                editable,
+                manifest,
+                saved,
+            })
+        });
         let project_mechanics = mechanics
             .as_ref()
             .map_or_else(Vec::new, |project| project.saved.clone());
@@ -126,14 +127,14 @@ impl Document {
     }
 
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), SceneError> {
-        let old_root = self.project_root();
+        let old_manifest = project_manifest_for_scene(self.path.as_deref());
         let path = std::path::absolute(path).map_err(SceneError::Io)?;
         Self::snapshot(self.scene(), path.parent(), ".nova-save-")?
             .persist(&path)
             .map_err(|error| SceneError::Io(error.error))?;
         self.path = Some(path);
         self.saved = self.state.scene.clone();
-        if old_root != self.project_root() {
+        if old_manifest != project_manifest_for_scene(self.path.as_deref()) {
             let replacement = Self::new(self.state.scene.clone(), self.path.clone());
             self.state.project_mechanics = replacement.state.project_mechanics;
             self.mechanics = replacement.mechanics;
@@ -643,6 +644,31 @@ impl Drop for Playback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn untitled_scene_loads_project_mechanics_on_first_save() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest_path = root.path().join(MANIFEST);
+        let def = nova_scripting::mechanics::find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        ProjectManifest {
+            version: 1,
+            name: "Project".into(),
+            entry_scene: "scenes/test.ron".into(),
+            mechanics: vec![def.clone()],
+        }
+        .save(&manifest_path)
+        .unwrap();
+        assert_eq!(project_manifest_for_scene(None), None);
+        let mut doc = Document::new(Scene::new("Test"), None);
+        assert!(doc.project_mechanics().is_empty());
+        let scenes = root.path().join("scenes");
+        std::fs::create_dir(&scenes).unwrap();
+        doc.save(&scenes.join("test.ron")).unwrap();
+        assert_eq!(doc.project_mechanics(), &[def]);
+        assert!(doc.can_edit_project_mechanics());
+    }
+
     use super::*;
     use nova_core::{
         AudioSource, Camera2D, Collider, Damage, Health, RigidBody, Script, Sprite,
