@@ -25,6 +25,7 @@ pub(crate) struct MechanicsPanel {
     storage: Storage,
     draft: Option<MechanicDef>,
     editing: Option<String>,
+    baseline: Option<MechanicDef>,
     validation: Option<(MechanicDef, Option<String>, MechanicValidationReport)>,
     picker: Option<Receiver<Option<PathBuf>>>,
 }
@@ -85,6 +86,24 @@ fn template_key(id: &str) -> TextKey {
 }
 
 impl MechanicsPanel {
+    fn sync_draft(&mut self, doc: &Document) {
+        if let Some(id) = &self.editing {
+            let current = self
+                .storage
+                .definitions(doc)
+                .iter()
+                .find(|def| &def.id == id);
+            if current != self.baseline.as_ref() {
+                self.baseline = current.cloned();
+                self.draft.clone_from(&self.baseline);
+                self.picker = None;
+                if current.is_none() {
+                    self.editing = None;
+                }
+            }
+        }
+    }
+
     pub(crate) fn has_unapplied_draft(&self, doc: &Document) -> bool {
         self.draft.as_ref().is_some_and(|draft| {
             let current = self.editing.as_ref().and_then(|id| {
@@ -93,7 +112,7 @@ impl MechanicsPanel {
                     .iter()
                     .find(|def| &def.id == id)
             });
-            (self.editing.is_none() || current.is_some()) && current != Some(draft)
+            (self.editing.is_none() || current == self.baseline.as_ref()) && current != Some(draft)
         })
     }
 
@@ -107,6 +126,7 @@ impl MechanicsPanel {
         let t = |key| tr(locale, key);
         ui.heading(t(TextKey::Mechanics));
         ui.weak(t(TextKey::MechanicsHelp));
+        self.sync_draft(doc);
         let project_available = doc.can_edit_project_mechanics();
         if self.storage == Storage::Project && !project_available {
             self.storage = Storage::Scene;
@@ -151,6 +171,7 @@ impl MechanicsPanel {
                             {
                                 self.draft = Some(def.clone());
                                 self.editing = Some(def.id.clone());
+                                self.baseline = Some(def.clone());
                             }
                         }
                     });
@@ -188,17 +209,6 @@ impl MechanicsPanel {
                 });
             });
         });
-
-        if self.editing.as_ref().is_some_and(|id| {
-            !self
-                .storage
-                .definitions(doc)
-                .iter()
-                .any(|def| &def.id == id)
-        }) {
-            self.editing = None;
-            self.draft = None;
-        }
 
         if let Some(def) = &mut self.draft {
             if let Some(picker) = &self.picker {
@@ -377,6 +387,7 @@ impl MechanicsPanel {
                 let id = self.editing.as_deref();
                 store_definition(self.storage, doc, id, def.clone())?;
                 self.editing = Some(def.id.clone());
+                self.baseline = Some(def.clone());
             } else if delete {
                 if let Some(id) = self.editing.take() {
                     delete_definition(self.storage, doc, &id)?;
@@ -741,6 +752,29 @@ pub(crate) fn attachments(
 mod tests {
     use super::*;
     use nova_scripting::mechanics::find_mechanic_template;
+
+    #[test]
+    fn undo_refreshes_the_draft_for_a_mechanic_with_the_same_id() {
+        let mut scene = Scene::new("test");
+        let original = find_mechanic_template("player_dash")
+            .unwrap()
+            .to_mechanic_def();
+        scene.mechanics.push(original.clone());
+        let mut doc = Document::new(scene, None);
+        let mut edited = original.clone();
+        edited.description = "Changed".into();
+        store_definition(Storage::Scene, &mut doc, Some(&edited.id), edited.clone()).unwrap();
+        let mut panel = MechanicsPanel {
+            editing: Some(edited.id.clone()),
+            baseline: Some(edited.clone()),
+            draft: Some(edited),
+            ..Default::default()
+        };
+        doc.navigate(false);
+        assert!(!panel.has_unapplied_draft(&doc));
+        panel.sync_draft(&doc);
+        assert_eq!(panel.draft.as_ref(), Some(&original));
+    }
 
     #[test]
     fn new_mechanic_draft_is_unapplied() {
