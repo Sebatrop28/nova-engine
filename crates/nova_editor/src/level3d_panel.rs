@@ -214,7 +214,7 @@ impl Level3dPanel {
                 .clicked();
         });
         if remove_level {
-            doc.edit_world(|scene| scene.level_3d = None)
+            disable_level(doc, &self.library)
                 .map_err(|error| message!(LevelEditFailed, error))?;
             return Ok(());
         }
@@ -378,6 +378,13 @@ impl Level3dPanel {
             &self.models,
         );
     }
+}
+
+fn disable_level(doc: &mut Document, library: &Library3d) -> Result<(), nova_core::SceneError> {
+    doc.edit_world(|scene| {
+        scene.level_3d = None;
+        scene.characters_3d.clone_from(library);
+    })
 }
 
 fn with_character<R>(
@@ -1929,6 +1936,27 @@ mod tests {
         panel.draft.as_mut().unwrap().terrain.elevation = 1.0;
         assert!(panel.has_unapplied_draft(&doc));
         assert!(!doc.dirty());
+    }
+
+    #[test]
+    fn disabling_level_commits_pending_library_edits() {
+        let mut scene = nova_core::Scene::new("test");
+        scene.level_3d = Some(Level3d::default());
+        let mut doc = Document::new(scene, None);
+        let mut library = Library3d::new();
+        disable_level(&mut doc, &library).unwrap();
+        assert!(doc.scene().level_3d.is_none());
+        doc.edit_world(|scene| scene.level_3d = Some(Level3d::default()))
+            .unwrap();
+        let id = new_template(&mut library, CharacterTemplate3d::default());
+        library.get_mut(&id).unwrap().transform.scale[0] = 0.0;
+        assert!(disable_level(&mut doc, &library).is_err());
+        assert!(doc.scene().level_3d.is_some());
+        assert!(doc.scene().characters_3d.is_empty());
+        library.get_mut(&id).unwrap().transform.scale[0] = 1.0;
+        disable_level(&mut doc, &library).unwrap();
+        assert!(doc.scene().level_3d.is_none());
+        assert_eq!(doc.scene().characters_3d, library);
     }
 
     #[test]
