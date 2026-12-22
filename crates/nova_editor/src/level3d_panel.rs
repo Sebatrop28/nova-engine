@@ -214,8 +214,7 @@ impl Level3dPanel {
                 .clicked();
         });
         if remove_level {
-            disable_level(doc, &self.library)
-                .map_err(|error| message!(LevelEditFailed, error))?;
+            disable_level(doc, &self.library).map_err(|error| message!(LevelEditFailed, error))?;
             return Ok(());
         }
         if discard {
@@ -443,6 +442,25 @@ fn place_template(
     }
 }
 
+fn selected_template(
+    level: &Level3d,
+    library: &Library3d,
+    target: &CharacterTarget,
+    fallback_name: &str,
+) -> Option<CharacterTemplate3d> {
+    let placed = match target {
+        CharacterTarget::Player => level.character.as_ref(),
+        CharacterTarget::Npc(index) => level.npcs.get(*index),
+        CharacterTarget::Template(id) => return library.get(id).cloned(),
+    }?;
+    let mut template = CharacterTemplate3d::from_character(placed);
+    if template.name.trim().is_empty() {
+        template.name = fallback_name.into();
+    }
+    template.transform.position[1] -= level.terrain.elevation;
+    Some(template)
+}
+
 fn character_library(
     ui: &mut Ui,
     level: &mut Level3d,
@@ -463,10 +481,7 @@ fn character_library(
                         CharacterTemplate3d::from_character(&character),
                     ));
                 }
-                let current = match target {
-                    CharacterTarget::Npc(index) => level.npcs.get(*index),
-                    _ => level.character.as_ref(),
-                };
+                let current = selected_template(level, library, target, t(TextKey::Character3d));
                 if ui
                     .add_enabled(
                         current.is_some(),
@@ -475,15 +490,7 @@ fn character_library(
                     .clicked()
                 {
                     if let Some(current) = current {
-                        let mut character = current.clone();
-                        if character.name.trim().is_empty() {
-                            character.name = t(TextKey::Character3d).into();
-                        }
-                        character.transform.position[1] -= level.terrain.elevation;
-                        *target = CharacterTarget::Template(new_template(
-                            library,
-                            CharacterTemplate3d::from_character(&character),
-                        ));
+                        *target = CharacterTarget::Template(new_template(library, current));
                     }
                 }
             });
@@ -1957,6 +1964,35 @@ mod tests {
         disable_level(&mut doc, &library).unwrap();
         assert!(doc.scene().level_3d.is_none());
         assert_eq!(doc.scene().characters_3d, library);
+    }
+
+    #[test]
+    fn save_template_uses_the_selected_character_or_library_entry() {
+        let mut level = Level3d::default();
+        level.terrain.elevation = 3.0;
+        level.character = Some(Character3d::mannequin("player", CharacterRole3d::Player));
+        level
+            .npcs
+            .push(Character3d::mannequin("guide", CharacterRole3d::Npc));
+        let mut library = Library3d::new();
+        let mut saved = CharacterTemplate3d::default();
+        saved.transform.position[1] = 2.0;
+        let id = new_template(&mut library, saved.clone());
+        assert_eq!(
+            selected_template(&level, &library, &CharacterTarget::Template(id), "fallback"),
+            Some(saved)
+        );
+        for (target, name) in [
+            (CharacterTarget::Player, "player"),
+            (CharacterTarget::Npc(0), "guide"),
+        ] {
+            let template = selected_template(&level, &library, &target, "fallback").unwrap();
+            assert_eq!(template.name, name);
+            assert_eq!(template.transform.position[1], -3.0);
+        }
+        assert!(
+            selected_template(&level, &library, &CharacterTarget::Npc(1), "fallback").is_none()
+        );
     }
 
     #[test]
