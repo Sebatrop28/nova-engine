@@ -219,16 +219,15 @@ impl GameMechanics {
                     let mut instance = instance;
                     self.rpg_state = instance.rpg_state().clone();
                     let label = binding_label(scene_entity_id, entity_name, &def.id);
-                    self.rpg_commands.extend(
-                        instance.drain_rpg_commands().into_iter().map(|command| {
+                    self.rpg_commands
+                        .extend(instance.drain_rpg_commands().into_iter().map(|command| {
                             (
                                 crate::rpg_runtime::next_rpg_command_seq(),
                                 scene_entity_id,
                                 label.clone(),
                                 command,
                             )
-                        }),
-                    );
+                        }));
                     instance
                 };
                 let binding = MechanicBinding {

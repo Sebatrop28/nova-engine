@@ -815,7 +815,15 @@ mod tests {
                 size: [1.0; 2],
             });
             scene.save(&path).unwrap();
-            let result = validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None);
+            let result = validate_scene(
+                &path,
+                temp.path(),
+                &assets,
+                &registry,
+                &[],
+                &HashSet::new(),
+                None,
+            );
             if valid {
                 result.unwrap();
             } else {
@@ -839,9 +847,17 @@ mod tests {
         let assets = temp.path().join("assets");
         let registry = AssetRegistry::default();
 
-        let error = validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None)
-            .unwrap_err()
-            .to_string();
+        let error = validate_scene(
+            &path,
+            temp.path(),
+            &assets,
+            &registry,
+            &[],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("scene.ron") && error.contains("script on entity"),
             "{error}"
@@ -850,7 +866,16 @@ mod tests {
 
         fs::create_dir(temp.path().join("scripts")).unwrap();
         fs::write(temp.path().join(script), "fn on_start() {}").unwrap();
-        validate_scene(&path, temp.path(), &assets, &registry, &[], &HashSet::new(), None).unwrap();
+        validate_scene(
+            &path,
+            temp.path(),
+            &assets,
+            &registry,
+            &[],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
     }
 
     #[test]

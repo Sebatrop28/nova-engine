@@ -103,15 +103,14 @@ impl GameScripts {
                     let instance = {
                         let mut instance = instance;
                         self.rpg_state = instance.rpg_state().clone();
-                        self.rpg_commands.extend(
-                            instance.drain_rpg_commands().into_iter().map(|command| {
+                        self.rpg_commands
+                            .extend(instance.drain_rpg_commands().into_iter().map(|command| {
                                 (
                                     crate::rpg_runtime::next_rpg_command_seq(),
                                     entity.id(),
                                     command,
                                 )
-                            }),
-                        );
+                            }));
                         instance
                     };
                     self.by_entity
