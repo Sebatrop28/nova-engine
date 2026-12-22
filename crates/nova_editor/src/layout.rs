@@ -19,10 +19,13 @@ pub(crate) enum Panel {
     VisualScript,
     Tilemap,
     RpgDatabase,
+    CharacterStudio,
+    StageStudio,
+    EnvironmentWorkspace,
 }
 
 impl Panel {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 11] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
@@ -31,6 +34,9 @@ impl Panel {
         Self::VisualScript,
         Self::Tilemap,
         Self::RpgDatabase,
+        Self::CharacterStudio,
+        Self::StageStudio,
+        Self::EnvironmentWorkspace,
     ];
 }
 
@@ -182,7 +188,16 @@ fn default_dock() -> DockState<Panel> {
     ]);
     let tree = dock.main_surface_mut();
     let [viewport, hierarchy] = tree.split_left(NodeIndex::root(), 0.22, vec![Panel::Hierarchy]);
-    let [viewport, _] = tree.split_right(viewport, 0.62, vec![Panel::Inspector]);
+    let [viewport, _] = tree.split_right(
+        viewport,
+        0.62,
+        vec![
+            Panel::Inspector,
+            Panel::CharacterStudio,
+            Panel::StageStudio,
+            Panel::EnvironmentWorkspace,
+        ],
+    );
     tree.split_below(viewport, 0.68, vec![Panel::Console]);
     tree.split_below(hierarchy, 0.45, vec![Panel::AssetBrowser]);
     dock
@@ -206,10 +221,19 @@ fn decode(text: &str) -> io::Result<DockState<Panel>> {
         dock.main_surface_mut()
             .push_to_first_leaf(Panel::AssetBrowser);
     }
-    for panel in [Panel::VisualScript, Panel::Tilemap, Panel::RpgDatabase] {
+    for (panel, next_to) in [
+        (Panel::VisualScript, Panel::Viewport),
+        (Panel::Tilemap, Panel::Viewport),
+        (Panel::RpgDatabase, Panel::Viewport),
+        (Panel::CharacterStudio, Panel::Inspector),
+        (Panel::StageStudio, Panel::Inspector),
+        (Panel::EnvironmentWorkspace, Panel::Inspector),
+    ] {
         if !tabs.contains(&panel) {
-            let (surface, node, _) = dock.find_tab(&Panel::Viewport).expect("viewport checked");
-            let leaf = dock[surface][node].get_leaf_mut().expect("viewport leaf");
+            let (surface, node, _) = dock.find_tab(&next_to).expect("required panel checked");
+            let leaf = dock[surface][node]
+                .get_leaf_mut()
+                .expect("required panel leaf");
             let active = leaf.active;
             leaf.append_tab(panel);
             leaf.set_active_tab(active);
@@ -326,6 +350,16 @@ mod tests {
         );
         assert!(migrated.find_tab(&Panel::Tilemap).is_some());
         assert!(migrated.find_tab(&Panel::RpgDatabase).is_some());
+        let (surface, node, _) = old.find_tab(&Panel::Inspector).unwrap();
+        for panel in [
+            Panel::CharacterStudio,
+            Panel::StageStudio,
+            Panel::EnvironmentWorkspace,
+        ] {
+            assert!(
+                matches!(migrated.find_tab(&panel), Some((s, n, _)) if (s, n) == (surface, node))
+            );
+        }
     }
 
     #[test]

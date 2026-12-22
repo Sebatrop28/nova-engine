@@ -1,5 +1,13 @@
 # NOVA test report
 
+## Character Studio, Stage / Scenario, and Environment & Workspace
+
+- Studio tests cover PNG import, Rhai creation without overwriting an existing
+  file, scene-relative Rhai and Visual Script paths, named character placement,
+  undo and redo, and scene save/reopen.
+- Editor tests cover migration of existing layouts and preferences and
+  complete translation and placeholder coverage in all five locales.
+
 ## Editor path pickers and clipboard
 
 On Ubuntu 22.04.5 LTS, formatting, locked workspace build, and Clippy

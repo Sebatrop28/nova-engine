@@ -295,8 +295,12 @@ node kinds, and directional connections between named ports:
 ### Character templates, stages, and atmosphere
 
 Scene v2 optionally stores `characters`, `stage`, and `environment`. These
-fields default to absent or empty when loading earlier scenes. They can be
-authored directly in scene RON until editor panels are available:
+fields default to absent or empty when loading earlier scenes. Character
+Studio, Stage / Scenario, and Environment & Workspace edit these fields using
+the scene command history. Stage switching opens another scene because each
+scene has at most one stage. The viewport uses the same inherited sprite and
+environment palette as the runtime; workspace theme is a separate local editor
+preference. The equivalent scene RON is:
 
 ```ron
 (

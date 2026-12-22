@@ -7,7 +7,7 @@ platforms are Linux, Windows, Android, and WebAssembly where feasible.
 | Priority | Milestone | Exit criteria |
 | --- | --- | --- |
 | P0 | Working desktop editor | A Linux desktop editor opens with a menu, hierarchy, inspector, console, and viewport; the workspace builds, lints, and tests in CI. |
-| P1 | Scene management and asset importing | Create, open, edit, and save versioned scenes; import PNGs and audio, and assign them by stable ID in the editor. A dedicated project-opening UI remains open. |
+| P1 | Scene management and asset importing | Create, open, edit, and save versioned scenes; import PNGs and audio, and assign them by stable ID in the editor. Author reusable characters, stages, and atmosphere in dedicated editor panels. A dedicated project-opening UI remains open. |
 | P2 | Gameplay and animation systems | Run a small 2D gameplay example with input, collision, combat, and sprite animation. |
 | P3 | Scripting and visual programming | Scene entities run `.rhai` scripts and `.vscript.ron` visual graphs directly in `nova_runtime` through the bounded host API, `nova_export` validates and bundles both across desktop, Android, and WebAssembly, and the editor Visual Script tab authors `.vscript.ron` graphs with live validation, preview, and `.rhai` export. |
 | P4 | Independent game runtime | Load and play the sample project in the standalone runtime without editor dependencies. |
