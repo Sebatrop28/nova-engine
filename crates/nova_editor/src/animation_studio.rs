@@ -680,15 +680,18 @@ impl AnimationStudio {
                     (self.canvas_size * self.canvas_size) as usize
                 ]);
                 self.draft_active_frame = self.draft_frames.len() - 1;
+                self.draft_dirty = true;
             }
             if ui.small_button(t(TextKey::AnimDuplicateFrame)).clicked() {
                 let cloned = self.draft_frames[self.draft_active_frame].clone();
                 self.draft_frames
                     .insert(self.draft_active_frame + 1, cloned);
                 self.draft_active_frame += 1;
+                self.draft_dirty = true;
             }
             if ui.small_button(t(TextKey::AnimClearFrame)).clicked() {
                 self.draft_frames[self.draft_active_frame].fill([0, 0, 0, 0]);
+                self.draft_dirty = true;
             }
             if ui
                 .add_enabled(
@@ -701,6 +704,7 @@ impl AnimationStudio {
                 self.draft_active_frame = self
                     .draft_active_frame
                     .min(self.draft_frames.len().saturating_sub(1));
+                self.draft_dirty = true;
             }
         });
 
@@ -725,9 +729,11 @@ impl AnimationStudio {
                     if self.draw_tool == DrawTool::Fill {
                         if response.clicked() {
                             flood_fill(frame, n, gx as usize, gy as usize, color);
+                            self.draft_dirty = true;
                         }
                     } else {
                         frame[(gy as usize) * n + (gx as usize)] = color;
+                        self.draft_dirty = true;
                     }
                 }
             }
@@ -789,6 +795,7 @@ impl AnimationStudio {
                 self.draft_looping,
             )
             .map_err(UiMessage::from)?;
+            self.draft_dirty = false;
             return Ok(Some(imported));
         }
 
