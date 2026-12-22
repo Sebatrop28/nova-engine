@@ -379,12 +379,20 @@ fn dependency_path(uri: &str) -> Result<String, String> {
     let path = percent_encoding::percent_decode_str(uri)
         .decode_utf8()
         .map_err(|error| error.to_string())?;
-    if !portable_path(&path) {
+    let segments = path.split('/');
+    if segments.clone().last() == Some(".")
+        || segments
+            .clone()
+            .any(|part| part != "." && !portable_path(part))
+    {
         return Err(format!(
             "invalid model dependency {uri:?}: reference must stay beside or below the model"
         ));
     }
-    Ok(path.into_owned())
+    Ok(segments
+        .filter(|&part| part != ".")
+        .collect::<Vec<_>>()
+        .join("/"))
 }
 
 fn data_uri(uri: &str) -> Result<Option<Vec<u8>>, String> {
@@ -448,6 +456,19 @@ mod tests {
             .is_file());
         assert_ne!(import_model(&root, &source).unwrap().0, model);
         fs::remove_dir_all(sub).unwrap();
+        assert_eq!(model.inspect(&root).unwrap().triangles.len(), 1);
+    }
+
+    #[test]
+    fn imports_gltf_dependencies_with_current_directory_segments() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Level.gltf");
+        let root = temp.path().join("assets");
+        fs::write(temp.path().join("mesh.bin"), triangle()).unwrap();
+        fs::write(&source, document(r#", "uri": "./mesh.bin""#)).unwrap();
+
+        let (model, _) = import_model(&root, &source).unwrap();
+        assert!(root.join(&model.path).with_file_name("mesh.bin").is_file());
         assert_eq!(model.inspect(&root).unwrap().triangles.len(), 1);
     }
 
