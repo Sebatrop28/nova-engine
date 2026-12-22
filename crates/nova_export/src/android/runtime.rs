@@ -47,7 +47,7 @@ pub(super) fn write(
             1,
         );
     let runtime =
-        format!("extern crate self as nova_runtime;\npub mod rpg;\nmod android;\n{runtime}");
+        format!("extern crate self as nova_runtime;\npub mod model3d;\npub mod rpg;\nmod android;\n{runtime}");
     let content = format!(
         "const ENTRY_SCENE: &str = {:?};\nconst ASSETS_DIR: &str = {:?};\nconst FILES: &[&str] = &{files:#?};\n",
         manifest.entry_scene, manifest.assets_dir,

@@ -6,6 +6,7 @@ pub mod database;
 mod input;
 pub mod level3d;
 pub mod mechanics;
+pub mod model3d;
 mod scene;
 pub mod tilemap;
 mod world;
@@ -20,14 +21,15 @@ pub use database::{
 };
 pub use input::{InputKey, InputMap, InputState};
 pub use level3d::{
-    Camera3dConfig, Camera3dPreset, Fog3d, Level3d, Material3d, Object3d, Shape3d, SkyLighting3d,
-    SkyPreset3d, Terrain3d, Transform3d,
+    ActionAnimation3d, Camera3dConfig, Camera3dPreset, Character3d, CharacterAction3d, Fog3d,
+    Level3d, Material3d, Object3d, Shape3d, SkyLighting3d, SkyPreset3d, Terrain3d, Transform3d,
 };
 pub use mechanics::{
     resolve_mechanic_def, validate_attachment_against_def, validate_mechanic_defs,
     MechanicAttachment, MechanicDef, MechanicError, MechanicParamDef, MechanicParamKind,
     MechanicParamValue, MechanicScope, MechanicScriptSource,
 };
+pub use model3d::{ModelAsset3d, ModelFormat3d};
 pub use scene::{
     AnimationTrigger, AnimationTriggerCondition, AudioSource, Camera2D, Collider, EntityId,
     RigidBody, Scene, SceneEntity, SceneError, Script, Sprite, SpriteAnimation, SpriteClip,

@@ -4,6 +4,14 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+base64 = "=0.22.1"
+glam = "=0.30.10"
+gltf = { version = "=1.4.1", default-features = false, features = ["names", "utils"] }
 nova_assets.workspace = true
+percent-encoding = "=2.3.2"
 ron.workspace = true
 serde.workspace = true
+tobj = { version = "=4.0.3", default-features = false }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -67,6 +67,7 @@ pub fn start_game() -> Result<(), JsError> {
                     ..default()
                 }),
         )
+        .add_plugins(nova_runtime::model3d::ModelPlugin)
         .run();
     Ok(())
 }

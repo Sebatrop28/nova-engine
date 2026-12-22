@@ -1,13 +1,19 @@
 use bevy::{
-    asset::RenderAssetUsages,
-    camera::{ClearColorConfig, ScalingMode},
+    asset::{AssetPath, RenderAssetUsages},
+    camera::{visibility::RenderLayers, ClearColorConfig, ScalingMode},
     core_pipeline::tonemapping::Tonemapping,
     ecs::system::SystemParam,
+    gltf::Gltf,
     mesh::PrimitiveTopology,
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
 };
-use nova_core::{Camera3dConfig, Camera3dPreset, Level3d, Material3d, Shape3d, Terrain3d};
+use nova_core::{
+    ActionAnimation3d, Camera3dConfig, Camera3dPreset, Character3d, CharacterAction3d, Level3d,
+    Material3d, ModelAsset3d, Shape3d, Terrain3d,
+};
+use nova_runtime::model3d::{model_transform, ModelVisual3d};
+use nova_scripting::InputSnapshot;
 use std::collections::HashMap;
 
 #[derive(Component)]
@@ -19,13 +25,28 @@ struct Prop3d;
 #[derive(Component)]
 struct Collidable3d;
 
+#[derive(Component)]
+struct Player3d {
+    config: Character3d,
+    action: Option<CharacterAction3d>,
+    timed_action: Option<(CharacterAction3d, f32)>,
+}
+
+#[derive(Component)]
+struct Follow3d(Vec3);
+
 #[derive(SystemParam)]
 pub(super) struct RenderAssets3d<'w> {
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
 }
 
-pub(super) fn spawn(commands: &mut Commands, level: &Level3d, mut assets: RenderAssets3d) {
+pub(super) fn spawn(
+    commands: &mut Commands,
+    level: &Level3d,
+    mut assets: RenderAssets3d,
+    server: Option<&AssetServer>,
+) {
     let lighting = &level.lighting;
     let mut camera = commands.spawn((
         Name::new("3D camera"),
@@ -58,6 +79,14 @@ pub(super) fn spawn(commands: &mut Commands, level: &Level3d, mut assets: Render
     }
     #[cfg(nova_runtime_rpg)]
     camera.insert(super::rpg_runtime::SceneOwned);
+    if level.camera.preset == Camera3dPreset::ThirdPerson {
+        if let Some(character) = &level.character {
+            camera.insert(Follow3d(
+                Vec3::from_array(level.camera.position)
+                    - Vec3::from_array(character.transform.position),
+            ));
+        }
+    }
 
     commands.spawn((
         #[cfg(nova_runtime_rpg)]
@@ -114,32 +143,56 @@ pub(super) fn spawn(commands: &mut Commands, level: &Level3d, mut assets: Render
             });
         }
     }
-    spawn_objects(commands, level, assets);
+    spawn_objects(commands, level, &mut assets, server);
+    if let Some(character) = &level.character {
+        let mut entity = commands.spawn((
+            #[cfg(nova_runtime_rpg)]
+            super::rpg_runtime::SceneOwned,
+            Name::new("3D character"),
+            model_transform(&character.transform),
+            Visibility::default(),
+            Player3d {
+                config: character.clone(),
+                action: None,
+                timed_action: None,
+            },
+        ));
+        if let Some((_, materials)) = assets {
+            attach_model(
+                &mut entity,
+                &character.model,
+                server,
+                materials,
+                &Material3d::default(),
+            );
+        }
+    }
 }
 
 fn spawn_objects(
     commands: &mut Commands,
     level: &Level3d,
-    mut assets: Option<(&mut Assets<Mesh>, &mut Assets<StandardMaterial>)>,
+    assets: &mut Option<(&mut Assets<Mesh>, &mut Assets<StandardMaterial>)>,
+    server: Option<&AssetServer>,
 ) {
     let mut shapes = HashMap::new();
     for object in &level.objects {
-        let [x, y, z] = object.transform.rotation_degrees.map(f32::to_radians);
         let mut entity = commands.spawn((
             #[cfg(nova_runtime_rpg)]
             super::rpg_runtime::SceneOwned,
             Name::new(object.name.clone()),
             Prop3d,
-            Transform {
-                translation: Vec3::from_array(object.transform.position),
-                rotation: Quat::from_euler(EulerRot::XYZ, x, y, z),
-                scale: Vec3::from_array(object.transform.scale),
-            },
+            model_transform(&object.transform),
+            Visibility::default(),
         ));
         if object.collidable {
             entity.insert(Collidable3d);
         }
-        if let Some((meshes, materials)) = &mut assets {
+        if let Some((meshes, materials)) = assets {
+            if let Some(model) = &object.model {
+                attach_model(&mut entity, model, server, materials, &object.material);
+                continue;
+            }
             let mesh = shapes
                 .entry(object.shape)
                 .or_insert_with(|| meshes.add(primitive(object.shape)));
@@ -148,6 +201,135 @@ fn spawn_objects(
                 MeshMaterial3d(materials.add(pbr_material(&object.material))),
             ));
         }
+    }
+}
+
+fn attach_model(
+    entity: &mut EntityCommands,
+    model: &ModelAsset3d,
+    server: Option<&AssetServer>,
+    materials: &mut Assets<StandardMaterial>,
+    material: &Material3d,
+) {
+    if let (Some(server), Ok(format)) = (server, model.format()) {
+        ModelVisual3d::attach(
+            entity,
+            server,
+            AssetPath::from(model.path.clone()).with_source(super::IMPORTED_SOURCE),
+            format,
+            if format.supports_animation() {
+                Handle::default()
+            } else {
+                materials.add(pbr_material(material))
+            },
+            RenderLayers::default(),
+        );
+    }
+}
+
+pub(super) fn install(app: &mut App) {
+    app.add_systems(
+        Update,
+        (update_player, follow_player)
+            .chain()
+            .after(super::input::sample_keyboard),
+    );
+}
+
+type AnimationAssets<'w> = (
+    Option<Res<'w, Assets<Gltf>>>,
+    Option<Res<'w, Assets<AnimationClip>>>,
+);
+
+fn update_player(
+    mut players: Query<(&mut Player3d, &mut Transform, Option<&mut ModelVisual3d>)>,
+    input: Res<super::input::GameInput>,
+    map: Res<super::input::GameInputMap>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    (models, clips): AnimationAssets,
+) {
+    use CharacterAction3d::{Attack, Idle, Interact, Walk};
+    let axis = |negative, positive| input.0.axis(negative, positive) as f32;
+    let direction = Vec3::new(
+        axis("move_left", "move_right"),
+        0.0,
+        axis("move_up", "move_down"),
+    )
+    .normalize_or_zero();
+    let has_attack = map.0.bindings.contains_key("attack");
+    let attack_edge =
+        input.0.just_pressed("attack") || (!has_attack && keyboard.just_pressed(KeyCode::KeyF));
+    let attack_held = input.0.pressed("attack") || (!has_attack && keyboard.pressed(KeyCode::KeyF));
+    let interact_edge = input.0.just_pressed("interact") || input.0.just_pressed("action");
+    let interact_held = input.0.pressed("interact") || input.0.pressed("action");
+    let dt = time.delta_secs();
+    for (mut player, mut transform, mut model) in &mut players {
+        let mut restart = false;
+        if let Some((_, remaining)) = &mut player.timed_action {
+            *remaining -= dt;
+        }
+        for (action, edge) in [(Attack, attack_edge), (Interact, interact_edge)] {
+            if !edge {
+                continue;
+            }
+            let Some(animation) = player.config.animations.get(&action) else {
+                continue;
+            };
+            let duration = model.as_ref().and_then(|model| {
+                model.duration(animation.clip, models.as_deref()?, clips.as_deref()?)
+            });
+            if let Some(duration) = duration {
+                player.timed_action = Some((action, duration / animation.speed));
+                restart = true;
+                break;
+            }
+        }
+        if let Some((action, remaining)) = player.timed_action {
+            let held = match action {
+                Attack => attack_held,
+                Interact => interact_held,
+                _ => false,
+            };
+            if remaining <= 0.0 && !(held && player.config.animations[&action].repeat) {
+                player.timed_action = None;
+            }
+        }
+        let action = if let Some((action, _)) = player.timed_action {
+            action
+        } else if direction != Vec3::ZERO && player.config.movement_speed > 0.0 {
+            transform.translation += direction * (player.config.movement_speed * dt);
+            transform.rotation = Quat::from_rotation_y(direction.x.atan2(direction.z))
+                * model_transform(&player.config.transform).rotation;
+            Walk
+        } else {
+            Idle
+        };
+        let selected = if player.config.animations.contains_key(&action) {
+            Some(action)
+        } else if player.config.animations.contains_key(&Idle) {
+            Some(Idle)
+        } else {
+            None
+        };
+        if selected != player.action || restart {
+            player.action = selected;
+            let animation: Option<ActionAnimation3d> =
+                selected.map(|action| player.config.animations[&action]);
+            if let Some(model) = &mut model {
+                model.play(animation);
+            }
+        }
+    }
+}
+
+fn follow_player(
+    players: Query<&Transform, With<Player3d>>,
+    mut cameras: Query<(&Follow3d, &mut Transform), Without<Player3d>>,
+) {
+    let Ok(player) = players.single() else { return };
+    for (follow, mut camera) in &mut cameras {
+        camera.translation = player.translation + follow.0;
     }
 }
 

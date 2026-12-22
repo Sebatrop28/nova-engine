@@ -556,6 +556,7 @@ fn run(args: Args) -> Result<AppExit, String> {
                     ..default()
                 }),
         )
+        .add_plugins(nova_runtime::model3d::ModelPlugin)
         .run())
 }
 
@@ -608,6 +609,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     );
     #[cfg(nova_runtime_rpg)]
     rpg_runtime::install(&mut app);
+    level3d::install(&mut app);
     app
 }
 
@@ -673,7 +675,7 @@ fn spawn_scene(
     }
     let mut entities = HashMap::new();
     let mut has_camera = if let Some(level) = &scene.0.level_3d {
-        level3d::spawn(&mut commands, level, assets_3d);
+        level3d::spawn(&mut commands, level, assets_3d, asset_server.as_deref());
         true
     } else {
         false

@@ -5,6 +5,9 @@
 - Editor tests cover mechanic definition edits, attachment overrides, undo,
   camera preset projection, and clipping geometry at the preview near plane.
 - Dock migration and translation tests include the new tabs in all five locales.
+- 3D model tests cover GLB parsing, glTF dependency copying and path
+  containment, OBJ triangulation and mesh construction, RON character
+  animation settings, and model validation and packaging in exports.
 
 ## Character Studio, Stage / Scenario, and Environment & Workspace
 

@@ -10,6 +10,17 @@ Use **View → 3D Levels** to customize terrain, sky, camera, and props. The
 Viewport shows the 3D layout for enabled scenes and retains its 2D view
 otherwise. Apply panel edits before using Play or saving the scene.
 
+Use **Import 3D object** or **Import character model** to copy a GLB, glTF,
+or OBJ into the project. Keep glTF's external buffers and textures beside
+or below the model before importing. OBJ imports geometry only; use GLB or
+glTF for embedded materials and animation clips. In **3D character**, tune
+position, rotation, scale, and speed, orbit or zoom the live model, and
+assign named clips to actions with loop and speed settings. The runtime
+uses the movement bindings for walking, the `attack` binding (F if unset)
+for attack, and `interact` or the normal `action` binding (E or Enter by
+default) for the interaction animation. This does not add 3D NPC logic
+or collision physics.
+
 Scene RON supports reusable character templates, stage backgrounds and spawn
 points, and atmosphere presets with per-scene overrides. Use the editor's
 View menu to open Character Studio, Stage / Scenario, or Environment &

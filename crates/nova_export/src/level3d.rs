@@ -14,11 +14,39 @@ pub(super) fn validate_level_3d(path: &Path, level: Option<&Level3d>) -> Result<
     Ok(())
 }
 
+pub(super) fn validate_models(
+    path: &Path,
+    level: Option<&Level3d>,
+    assets: &Path,
+) -> Result<(), ExportError> {
+    let Some(level) = level else { return Ok(()) };
+    let mut models = std::collections::HashMap::new();
+    for model in level.models() {
+        if !models.contains_key(model) {
+            let info = at(path, model.inspect(assets))?;
+            models.insert(model, info.clips.len());
+        }
+    }
+    if let Some(character) = &level.character {
+        for (action, animation) in &character.animations {
+            if animation.clip >= models[&character.model] {
+                return Err(ExportError(format!(
+                    "{}: character {action:?} refers to missing clip {} in {}",
+                    path.display(),
+                    animation.clip,
+                    character.model.path
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{export_android, export_wasm, AndroidExportConfig, PROJECT_MANIFEST};
-    use nova_core::{Object3d, Scene, Shape3d, SkyPreset3d};
+    use nova_core::{ModelAsset3d, Object3d, Scene, Shape3d, SkyPreset3d};
 
     const SCENE_PATH: &str = "scenes/level.ron";
 
@@ -95,6 +123,32 @@ mod tests {
         assert!(error.contains("level.ron"));
         assert!(error.contains("invalid 3D level: terrain"));
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn bundles_existing_models_and_rejects_missing_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut scene = Scene::new("3D stage");
+        let relative = "models/prop.obj";
+        let stage = scene.level_3d.insert(Level3d::default());
+        stage.objects.push(Object3d {
+            model: Some(ModelAsset3d {
+                path: relative.into(),
+            }),
+            ..Object3d::default()
+        });
+        let project = project(temp.path(), &scene.to_ron().unwrap());
+        let output = temp.path().join("web");
+        let error = export_wasm(&project, &output).unwrap_err().to_string();
+        assert!(error.contains("model file not found"));
+        assert!(!output.exists());
+        let source = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        crate::write_file(&temp.path().join("assets"), relative, source).unwrap();
+        export_wasm(&project, &output).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(output.join("assets").join(relative)).unwrap(),
+            source
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ egui.workspace = true
 egui_dock = { version = "=0.18.0", features = ["serde"] }
 nova_assets.workspace = true
 nova_core.workspace = true
+nova_runtime = { path = "../nova_runtime" }
 nova_scripting.workspace = true
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 ron.workspace = true
