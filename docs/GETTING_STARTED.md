@@ -125,6 +125,15 @@ The top menu bar provides:
 - **Edit**: `Undo` and `Redo`.
 - **View**: `Reset Layout` restores the default four-panel docking arrangement.
 
+Use **Browse…** next to a path to select it without typing. In **Project
+Manager**, choose the destination folder for a new project or select
+`project.ron` to open an existing project. In **Asset Browser**, **Import
+Asset File…** selects and imports a PNG or supported audio file; **Import
+Assets** still indexes files already in the asset directory. For a game
+export, **Choose parent folder…** moves the new output directory into the
+selected folder without changing its name. Paths can also be typed or
+pasted. On Linux, the native picker uses the desktop portal or Zenity.
+
 All four panels are dockable, resizable, and can be detached into floating windows. Your layout is saved automatically on exit to:
 
 - **Linux**: `$XDG_CONFIG_HOME/nova-editor/layout.ron` (or `$HOME/.config/nova-editor/layout.ron`)

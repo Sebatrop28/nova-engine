@@ -16,6 +16,7 @@ use tempfile::NamedTempFile;
 use crate::console::LogBuffer;
 use crate::document::Document;
 use crate::layout::config_dir;
+use crate::path_picker::{PathField, Pick};
 
 const MANIFEST: &str = "project.ron";
 const VERSION: u32 = 1;
@@ -320,8 +321,8 @@ pub(crate) struct ProjectManager {
 #[derive(Default)]
 struct ProjectDialog {
     name: String,
-    directory: String,
-    open_path: String,
+    directory: PathField,
+    open_path: PathField,
     focus: Option<ProjectSection>,
     pending: Option<ProjectAction>,
     error: Option<UiMessage>,
@@ -455,6 +456,10 @@ impl ProjectManager {
                 ui.label(t(TextKey::NoActiveProject));
             }
             ui.separator();
+            let start = self
+                .active
+                .as_ref()
+                .map_or(Path::new("."), |project| project.root.as_path());
             ui.strong(t(TextKey::NewProject));
             ui.label(t(TextKey::ProjectName));
             let name = ui.text_edit_singleline(&mut dialog.name);
@@ -462,11 +467,13 @@ impl ProjectManager {
                 name.request_focus();
             }
             ui.label(t(TextKey::Directory));
-            ui.text_edit_singleline(&mut dialog.directory);
+            dialog
+                .directory
+                .show(ui, Pick::Folder, TextKey::NewProject, start, locale);
             if ui.button(t(TextKey::CreateProject)).clicked() {
                 action = dialog.request(
                     ProjectAction::Create {
-                        root: PathBuf::from(dialog.directory.trim()),
+                        root: dialog.directory.path().to_path_buf(),
                         name: dialog.name.clone(),
                     },
                     dirty,
@@ -475,14 +482,20 @@ impl ProjectManager {
             ui.separator();
             ui.strong(t(TextKey::OpenProject));
             ui.label(t(TextKey::ProjectPath));
-            let path = ui.text_edit_singleline(&mut dialog.open_path);
+            let path = dialog.open_path.show(
+                ui,
+                Pick::Open(&["ron"]),
+                TextKey::OpenProject,
+                start,
+                locale,
+            );
             if matches!(dialog.focus, Some(ProjectSection::Open)) {
                 path.request_focus();
             }
             dialog.focus = None;
             if ui.button(t(TextKey::OpenProject)).clicked() {
                 action = dialog.request(
-                    ProjectAction::Open(PathBuf::from(dialog.open_path.trim())),
+                    ProjectAction::Open(dialog.open_path.path().to_path_buf()),
                     dirty,
                 );
             }

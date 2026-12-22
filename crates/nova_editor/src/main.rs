@@ -16,7 +16,9 @@ mod document;
 mod export;
 mod hierarchy;
 mod inspector;
+mod keyboard;
 mod layout;
+mod path_picker;
 mod project;
 mod tilemap;
 mod viewport;
@@ -24,14 +26,15 @@ mod visual_script;
 mod visual_script_document;
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::mpsc::{Receiver, TryRecvError},
     time::Duration,
 };
 
+use bevy::ecs::system::NonSendMarker;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use bevy::window::WindowCloseRequested;
+use bevy::window::{PrimaryWindow, RawHandleWrapper, WindowCloseRequested};
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
@@ -47,6 +50,7 @@ use export::{ExportResult, Target};
 use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
+use path_picker::{PathField, Pick};
 use project::{ProjectManager, ProjectSection};
 use tilemap::{layer_label, TileBrushTool, TilemapEditor, LAYERS};
 use viewport::Viewport;
@@ -80,6 +84,7 @@ fn main() -> AppExit {
     app.insert_resource(EditorLayout::load(&logs))
         .insert_resource(preferences)
         .add_plugins(EguiPlugin::default())
+        .add_plugins(keyboard::install)
         .add_systems(Startup, |mut commands: Commands, logs: Res<LogBuffer>| {
             commands.spawn(Camera2d);
             let document = Document::startup(&logs);
@@ -98,8 +103,8 @@ fn editor_ui(
     (mut layout, mut preferences): (ResMut<EditorLayout>, ResMut<EditorPreferences>),
     logs: Res<LogBuffer>,
     mut editor: Local<Editor>,
-    mut close: MessageReader<WindowCloseRequested>,
-    mut exit: MessageWriter<AppExit>,
+    (mut close, mut exit): (MessageReader<WindowCloseRequested>, MessageWriter<AppExit>),
+    (window, _main_thread): (Query<&RawHandleWrapper, With<PrimaryWindow>>, NonSendMarker),
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.logs = logs.clone();
@@ -238,6 +243,7 @@ fn editor_ui(
     if editor.visual_script.take_drag_focus_request() {
         layout.focus_visual_script();
     }
+    path_picker::set_owner(ctx, window.single().ok());
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
         let unsaved = editor.has_unsaved_changes(&document);
@@ -247,12 +253,21 @@ fn editor_ui(
         if !projects.is_open() && editor.visual_script.file_dialog(ctx, preferences.locale()) {
             exit.write(AppExit::Success);
         }
+        if !projects.is_open()
+            && !editor.visual_script.has_dialog()
+            && editor
+                .assets
+                .import_dialog(ctx, &document.asset_root(), preferences.locale(), &logs)
+        {
+            editor.viewport.clear_assets();
+        }
     }
     let focus = ctx.memory(|memory| memory.focused());
     let editing_text = focus.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
     if editor.dialog.is_none()
         && !projects.is_open()
         && !editor.visual_script.has_dialog()
+        && !editor.assets.has_dialog()
         && !editing_text
     {
         if layout.visual_script_focused() {
@@ -468,9 +483,9 @@ impl Default for Editor {
 
 enum FileDialog {
     New,
-    Open(String),
-    Save { path: String, quit: bool },
-    Export { output: String, target: Target },
+    Open(PathField),
+    Save { path: PathField, quit: bool },
+    Export { output: PathField, target: Target },
     Quit,
 }
 
@@ -643,10 +658,10 @@ impl Editor {
                 logs.info(message!(PlaybackStopped));
             }
             ui.menu_button(t(TextKey::Export), |ui| {
-                for (mut target, directory) in [
-                    (Target::Desktop, "desktop-bundle"),
-                    (Target::Android(String::new()), "android-project"),
-                    (Target::Wasm, "wasm-bundle"),
+                for mut target in [
+                    Target::Desktop,
+                    Target::Android(PathField::default()),
+                    Target::Wasm,
                 ] {
                     if ui
                         .add_enabled(self.export.is_none(), Button::new(t(target.label_key())))
@@ -657,10 +672,10 @@ impl Editor {
                             .project_root()
                             .unwrap_or_else(|| document.scene_dir());
                         if let Target::Android(config) = &mut target {
-                            *config = root.join("android-config.ron").display().to_string();
+                            *config = root.join("android-config.ron").into();
                         }
                         self.dialog = Some(FileDialog::Export {
-                            output: root.join(directory).display().to_string(),
+                            output: root.join(target.default_directory()).into(),
                             target,
                         });
                         ui.close();
@@ -787,7 +802,7 @@ impl Editor {
             ui.close();
         }
         if ui.button(t(TextKey::OpenDialog)).clicked() {
-            self.dialog = Some(FileDialog::Open(String::new()));
+            self.dialog = Some(FileDialog::Open(PathField::default()));
             ui.close();
         }
         if ui.button(t(TextKey::Save)).clicked() {
@@ -807,16 +822,16 @@ impl Editor {
                 .as_deref()
                 .unwrap_or_else(|| Path::new("untitled.ron"));
             self.dialog = Some(FileDialog::Save {
-                path: path.display().to_string(),
+                path: path.to_path_buf().into(),
                 quit: false,
             });
             ui.close();
         }
         ui.separator();
-        for (mut target, directory) in [
-            (Target::Desktop, "desktop-bundle"),
-            (Target::Android(String::new()), "android-project"),
-            (Target::Wasm, "wasm-bundle"),
+        for mut target in [
+            Target::Desktop,
+            Target::Android(PathField::default()),
+            Target::Wasm,
         ] {
             if ui
                 .add_enabled(self.export.is_none(), Button::new(t(target.label_key())))
@@ -827,10 +842,10 @@ impl Editor {
                     .project_root()
                     .unwrap_or_else(|| document.scene_dir());
                 if let Target::Android(config) = &mut target {
-                    *config = root.join("android-config.ron").display().to_string();
+                    *config = root.join("android-config.ron").into();
                 }
                 self.dialog = Some(FileDialog::Export {
-                    output: root.join(directory).display().to_string(),
+                    output: root.join(target.default_directory()).into(),
                     target,
                 });
                 ui.close();
@@ -988,17 +1003,29 @@ impl Editor {
                 ui.heading(label);
                 let config_ready = if let Target::Android(config) = &mut target {
                     ui.label(t(TextKey::AndroidConfig));
-                    ui.text_edit_singleline(config);
-                    !config.trim().is_empty()
+                    config.show(
+                        ui,
+                        Pick::Open(&["ron"]),
+                        TextKey::AndroidConfig,
+                        &document.scene_dir(),
+                        locale,
+                    );
+                    !config.path().as_os_str().is_empty()
                 } else {
                     true
                 };
                 ui.label(t(TextKey::OutputDirectory));
-                ui.text_edit_singleline(&mut output);
+                output.show(
+                    ui,
+                    Pick::Parent(target.default_directory()),
+                    TextKey::BrowseExportParent,
+                    &document.scene_dir(),
+                    locale,
+                );
                 ui.horizontal(|ui| {
                     submit = ui
                         .add_enabled(
-                            !output.trim().is_empty() && config_ready,
+                            !output.path().as_os_str().is_empty() && config_ready,
                             Button::new(t(TextKey::Export)),
                         )
                         .clicked();
@@ -1006,7 +1033,7 @@ impl Editor {
                 });
             });
             if submit {
-                let output = PathBuf::from(output.trim());
+                let output = output.path().to_path_buf();
                 let play_snapshot = self.playback.as_ref().and_then(Playback::snapshot_path);
                 match export::start(
                     document,
@@ -1072,11 +1099,20 @@ impl Editor {
             let has_path = path.is_some();
             if let Some(path) = path {
                 ui.label(t(TextKey::ScenePath));
-                ui.text_edit_singleline(path);
-                valid = Path::new(path.trim())
+                let scenes = document
+                    .project_root()
+                    .map_or_else(|| document.scene_dir(), |root| root.join("scenes"));
+                let kind = if saving {
+                    Pick::Save(&["ron"])
+                } else {
+                    Pick::Open(&["ron"])
+                };
+                path.show(ui, kind, title, &scenes, locale);
+                valid = path
+                    .path()
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("ron"));
-                overwrite = saving && Path::new(path.trim()).exists();
+                overwrite = saving && path.path().exists();
             }
             if dirty && !saving {
                 ui.colored_label(ui.visuals().warn_fg_color, t(TextKey::DiscardSceneWarning));
@@ -1106,8 +1142,8 @@ impl Editor {
                     return;
                 }
                 FileDialog::Open(path) => {
-                    let path = PathBuf::from(path.trim());
-                    match Document::open(&path) {
+                    let path = path.path();
+                    match Document::open(path) {
                         Ok(scene) => {
                             self.logs.info(message!(OpenedFile, path.display()));
                             self.replace(document, scene);
@@ -1119,7 +1155,7 @@ impl Editor {
                     }
                 }
                 FileDialog::Save { path, quit } => {
-                    if self.save(document, Path::new(path.trim())) {
+                    if self.save(document, path.path()) {
                         if *quit {
                             if !self.save_project_data(document) {
                                 self.dialog = Some(FileDialog::Quit);
@@ -1219,6 +1255,61 @@ impl Editor {
 mod tests {
     use super::*;
     use document::HISTORY_LIMIT;
+
+    #[test]
+    fn native_keyboard_handler_emits_clipboard_shortcuts() {
+        use bevy::input::{
+            keyboard::{Key as LogicalKey, KeyboardInput},
+            ButtonState,
+        };
+        use bevy_egui::{
+            input::{
+                write_keyboard_input_messages_system, EguiInputEvent, ModifierKeysState,
+                WindowToEguiContextMap,
+            },
+            EguiClipboard, EguiContext, EguiContextSettings,
+        };
+
+        let mut app = App::new();
+        let mut modifiers = ModifierKeysState::default();
+        modifiers.ctrl = true;
+        modifiers.win = cfg!(target_os = "macos");
+        app.add_message::<KeyboardInput>()
+            .add_message::<EguiInputEvent>()
+            .init_resource::<EguiClipboard>()
+            .init_resource::<WindowToEguiContextMap>()
+            .insert_resource(modifiers)
+            .add_systems(Update, write_keyboard_input_messages_system);
+        let window = app.world_mut().spawn_empty().id();
+        let context = app
+            .world_mut()
+            .spawn((EguiContext::default(), EguiContextSettings::default()))
+            .id();
+        app.world_mut()
+            .resource_mut::<WindowToEguiContextMap>()
+            .window_to_contexts
+            .entry(window)
+            .or_default()
+            .insert(context);
+        for (code, key) in [(KeyCode::KeyC, "c"), (KeyCode::KeyX, "x")] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: code,
+                logical_key: LogicalKey::Character(key.into()),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            });
+        }
+        app.update();
+        let mut events = app.world_mut().resource_mut::<Messages<EguiInputEvent>>();
+        let events: Vec<_> = events
+            .drain()
+            .filter(|event| event.context == context)
+            .collect();
+        assert!(events.iter().any(|event| event.event == egui::Event::Copy));
+        assert!(events.iter().any(|event| event.event == egui::Event::Cut));
+    }
     use nova_core::Project;
     use nova_editor::command::Command;
 
