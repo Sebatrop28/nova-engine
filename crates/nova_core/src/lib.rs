@@ -6,6 +6,7 @@ pub mod database;
 mod input;
 mod scene;
 pub mod tilemap;
+mod world;
 
 pub use combat::{Damage, Health, HealthState};
 pub use database::{
@@ -23,6 +24,9 @@ pub use scene::{
 pub use tilemap::{
     TileCell, TileCells, TileDirection, TileFlags, TileLayer, TileLayerKind, TilePassability,
     Tilemap, TilemapError, Tileset,
+};
+pub use world::{
+    AtmospherePalette, AtmospherePreset, CharacterTemplate, Environment, Stage, StageBackground,
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -65,6 +69,11 @@ impl Project {
     }
 
     pub fn to_ron(&self) -> Result<String, ron::Error> {
+        for scene in &self.scenes {
+            scene
+                .validate_world()
+                .map_err(|error| ron::Error::Message(format!("scene {:?}: {error}", scene.name)))?;
+        }
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
     }
 }

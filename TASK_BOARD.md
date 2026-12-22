@@ -9,11 +9,13 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 | --- | --- | --- | --- |
 | EXPORT-03 | Export | P5 | Build the exported sample APK with an installed SDK/NDK, verify scene/assets/scripts on a device or emulator, and document mobile input and graphics constraints. |
 | EXPORT-05 | Export | P5 | Expand web verification to additional browser and graphics configurations and confirm audible playback under browser autoplay policies. |
+| WORLD-EDITOR | Editor | — | Add panels to create and preview character templates and stages, pick images, assign behaviors, and customize atmosphere presets. |
 
 ## Completed
 
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
+| WORLD-CORE | Core / Runtime | — | Added scene-local character templates, stage backgrounds and spawn points, atmosphere presets, and runtime/export support. |
 | EDITOR-I18N | Editor | — | Localized remaining RPG and Visual Script labels, generated text, and editor-owned feedback in all five languages. |
 | RPG integration | Editor / Runtime | — | Integrated TASK-38–41 in v0.3.0-alpha: core tile painting and database authoring, localized script nodes, and runtime rendering, collision, and RPG event dispatch. |
 | CORE-01 | Core Engine | P1 | Versioned scene v2 with persistent IDs, hierarchy editing, and tested v1 compatibility. |

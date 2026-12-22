@@ -387,6 +387,37 @@ fn validate_scene(
 ) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
     let directory = path.parent().expect("scene has a parent");
+    if let Some(background) = scene
+        .stage
+        .as_ref()
+        .and_then(|stage| stage.background.as_ref())
+    {
+        let context = format!("scene {}, stage background", path.display());
+        match background {
+            nova_core::StageBackground::Asset(id) => {
+                validate_imported_asset(
+                    registry,
+                    assets,
+                    packaged,
+                    id,
+                    AssetKind::Texture2d,
+                    &context,
+                )?;
+            }
+            nova_core::StageBackground::Path(relative) => {
+                let texture = at(
+                    directory,
+                    nova_assets::resolve_legacy_texture_path(directory, relative),
+                )?;
+                require_file(&texture, &context)?;
+                nova_assets::validate_png(&texture)
+                    .map_err(|error| ExportError(format!("{context}: expected a PNG: {error}")))?;
+                if let Some(paths) = packaged {
+                    paths.require_exact_path(&texture, &context)?;
+                }
+            }
+        }
+    }
     for set in scene.tilemap.iter().flat_map(|map| &map.tilesets) {
         let context = format!("scene {}, tileset {}", path.display(), set.id);
         if let Some(id) = &set.asset_id {
@@ -414,7 +445,7 @@ fn validate_scene(
         }
     }
     for entity in scene.entities() {
-        if let Some(script) = &entity.script {
+        if let Some(script) = scene.entity_script(entity) {
             let context = format!("scene {}, script on entity {}", path.display(), entity.id());
             let script_path = directory.join(&script.path);
             require_file(&script_path, &context)?;
@@ -454,7 +485,7 @@ fn validate_scene(
                 &context,
             )?;
         }
-        let Some(sprite) = &entity.sprite else {
+        let Some(sprite) = scene.entity_sprite(entity) else {
             continue;
         };
         let context = format!("scene {}, sprite on entity {}", path.display(), entity.id());

@@ -83,7 +83,7 @@ impl GameScripts {
 
     pub fn attach(&mut self, scene: &Scene, entities: &HashMap<EntityId, Entity>) {
         for entity in scene.entities() {
-            let Some(script) = &entity.script else {
+            let Some(script) = scene.entity_script(entity) else {
                 continue;
             };
             let health = entity.health.map(crate::initial_health);

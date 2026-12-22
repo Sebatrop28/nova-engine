@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add scene-local character templates, image-backed stages with named spawn
+  points, and customizable atmosphere presets to the core and runtime.
+
 - Translate remaining editor labels, generated defaults, and editor-owned
   feedback in English, Spanish, Portuguese, French, and German.
 

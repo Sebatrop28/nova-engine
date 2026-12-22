@@ -292,6 +292,69 @@ node kinds, and directional connections between named ports:
   asset decoding, audio output, or a window. Add `--ticks N` to enable logs
   and run exactly N additional 120 Hz fixed steps with a manual clock.
 
+### Character templates, stages, and atmosphere
+
+Scene v2 optionally stores `characters`, `stage`, and `environment`. These
+fields default to absent or empty when loading earlier scenes. They can be
+authored directly in scene RON until editor panels are available:
+
+```ron
+(
+    version: 2,
+    name: "Harbor",
+    next_entity_id: 2,
+    characters: {
+        "guide": (
+            name: "Guide",
+            sprite: Some((
+                asset_path: Some("guide.png"),
+                size: (32.0, 48.0),
+                color: (1.0, 1.0, 1.0, 1.0),
+            )),
+            stats: (max_hp: 20),
+            properties: { "role": "navigator" },
+            script: Some((path: "guide.rhai")),
+        ),
+    },
+    stage: Some((
+        size: (800.0, 540.0),
+        background: Some(Path("harbor.png")),
+        spawn_points: { "dock": (20.0, -32.0) },
+    )),
+    environment: Some((preset: Night, light_intensity: Some(0.8))),
+    entities: [
+        (id: 1, parent: None, name: "Guide", character: Some("guide"),
+         transform: (translation: (20.0, -32.0), rotation: 0.0, scale: (1.0, 1.0)),
+         sprite: None, camera: None),
+    ],
+)
+```
+
+- `Scene::spawn_character("guide", Some("dock"))` creates a root entity with
+  the template's name and the spawn point's translation. Without a spawn
+  point it uses the origin. Instances retain their template key so edits to
+  the template affect all matching instances. Each may override its sprite,
+  animation, or script; overriding the sprite suppresses the template atlas
+  animation unless the instance has its own. Stats and string properties are
+  template data available in core; they do not automatically configure combat
+  or add script variables.
+- A template may supply a static sprite or a textured sprite sheet and
+  `sprite_animation`. Attach one scene-relative Rhai file or Visual Script
+  graph (`.vscript.ron`) per template. Each instance runs that behavior via
+  the existing entity hooks with its own script state. Rhai hooks can call
+  custom functions defined in the same file.
+- The stage image is drawn behind scene sprites and tile layers, centered
+  at the origin and stretched to the specified size. Use `Asset("sidecar-id")`
+  for a registered texture or `Path("harbor.png")` for a scene-relative image.
+  Spawn points use centered world coordinates and must lie within the stage.
+  Stage size does not constrain movement or set camera zoom.
+- Choose `Day`, `Night`, `Fog`, `Rain`, or `Default` and optionally override
+  `background_color`, `ambient_tint`, or `light_intensity`. Colors are sRGB
+  triples and all values are in `0..=1`. The palette sets the clear color and
+  tints the stage image, sprites and tiles without changing their opacity.
+  Fog and Rain are color palettes, not particle effects. Omitting the
+  environment preserves the original rendering.
+
 ## Input actions
 
 `nova_core::InputMap` maps case-sensitive action names to physical keyboard
