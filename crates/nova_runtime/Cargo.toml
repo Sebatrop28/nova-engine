@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_audio", "bevy_sprite_render", "bevy_text", "default_font", "flac", "mp3", "png", "vorbis", "wav"] }
+bevy = { workspace = true, features = ["bevy_audio", "bevy_pbr", "bevy_sprite_render", "bevy_text", "default_font", "flac", "mp3", "png", "vorbis", "wav"] }
 nova_assets.workspace = true
 nova_core.workspace = true
 nova_scripting.workspace = true

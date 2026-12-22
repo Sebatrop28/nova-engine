@@ -4,6 +4,7 @@ use std::path::PathBuf;
 mod combat;
 pub mod database;
 mod input;
+pub mod level3d;
 mod scene;
 pub mod tilemap;
 mod world;
@@ -17,6 +18,10 @@ pub use database::{
     DATABASE_FILE_NAME, DATABASE_VERSION, SAVE_SLOT_VERSION,
 };
 pub use input::{InputKey, InputMap, InputState};
+pub use level3d::{
+    Camera3dConfig, Camera3dPreset, Fog3d, Level3d, Material3d, Object3d, Shape3d, SkyLighting3d,
+    SkyPreset3d, Terrain3d, Transform3d,
+};
 pub use scene::{
     AudioSource, Camera2D, Collider, EntityId, RigidBody, Scene, SceneEntity, SceneError, Script,
     Sprite, SpriteAnimation, SpriteClip, SpriteFrameRect, SpriteFrames, Transform2D, SCENE_VERSION,

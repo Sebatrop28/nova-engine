@@ -2,6 +2,7 @@
 //! linking the runtime.
 
 mod android;
+mod level3d;
 mod runtime;
 mod wasm;
 
@@ -386,6 +387,7 @@ fn validate_scene(
     packaged: Option<&PackagedPaths<'_>>,
 ) -> Result<(), ExportError> {
     let scene = at(path, Scene::load(path))?;
+    level3d::validate_level_3d(path, scene.level_3d.as_ref())?;
     let directory = path.parent().expect("scene has a parent");
     if let Some(background) = scene
         .stage
