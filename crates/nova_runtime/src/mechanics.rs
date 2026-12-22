@@ -4,8 +4,8 @@ use crate::input::ActionFrame;
 use crate::Vitality;
 use bevy::prelude::*;
 use nova_core::{
-    resolve_mechanic_def, validate_attachment_against_def, EntityId, HealthState,
-    MechanicAttachment, MechanicDef, MechanicParamValue, MechanicScriptSource, Scene, Transform2D,
+    validate_attachment_against_def, EntityId, HealthState, MechanicAttachment, MechanicDef,
+    MechanicParamValue, MechanicScriptSource, Scene, Transform2D,
 };
 #[cfg(nova_runtime_rpg)]
 use nova_scripting::RpgEventCommand;
@@ -162,11 +162,19 @@ impl GameMechanics {
         transform: Transform2D,
         health: Option<HealthState>,
     ) {
-        let Some(def) = resolve_mechanic_def(
-            &attachment.mechanic_id,
-            &scene.mechanics,
-            &project.definitions,
-        ) else {
+        let (def, is_scene_local) = if let Some(def) = scene
+            .mechanics
+            .iter()
+            .find(|def| def.id == attachment.mechanic_id)
+        {
+            (def, true)
+        } else if let Some(def) = project
+            .definitions
+            .iter()
+            .find(|def| def.id == attachment.mechanic_id)
+        {
+            (def, false)
+        } else {
             self.record_error(
                 scene_entity_id,
                 entity_name,
@@ -197,7 +205,7 @@ impl GameMechanics {
         let rpg_state = RpgState::default();
 
         match load_mechanic_instance(
-            &self.script_root,
+            is_scene_local.then_some(self.script_root.as_path()),
             project.project_root.as_deref(),
             def,
             transform,
@@ -551,7 +559,7 @@ fn flush_logs(binding: &mut MechanicBinding) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn load_mechanic_instance(
-    script_root: &Path,
+    scene_script_root: Option<&Path>,
     project_root: Option<&Path>,
     def: &MechanicDef,
     transform: Transform2D,
@@ -562,7 +570,7 @@ fn load_mechanic_instance(
     let (name, source) = match &def.script {
         MechanicScriptSource::Inline(source) => (format!("mechanic:{}", def.id), source.clone()),
         MechanicScriptSource::File(relative) => {
-            let path = resolve_mechanic_file(script_root, project_root, relative)?;
+            let path = resolve_mechanic_file(scene_script_root, project_root, relative)?;
             let source = fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             (path.to_string_lossy().into_owned(), source)
@@ -581,7 +589,7 @@ fn load_mechanic_instance(
 
 #[cfg(target_arch = "wasm32")]
 fn load_mechanic_instance(
-    script_root: &std::path::Path,
+    scene_script_root: Option<&std::path::Path>,
     _project_root: Option<&std::path::Path>,
     def: &MechanicDef,
     transform: Transform2D,
@@ -597,16 +605,23 @@ fn load_mechanic_instance(
                     "mechanic script path {relative:?} must be a safe relative .rhai path"
                 ));
             }
-            let scene_path = script_root.join(relative);
-            let source = crate::web::script_source(&scene_path)
-                .or_else(|| crate::web::script_source(std::path::Path::new(relative)))
-                .ok_or_else(|| {
-                    format!(
-                        "could not find bundled mechanic script {}",
-                        scene_path.display()
-                    )
-                })?;
-            (scene_path.to_string_lossy().into_owned(), source)
+            let (display_path, source) = if let Some(scene_root) = scene_script_root {
+                let scene_path = scene_root.join(relative);
+                let found = crate::web::script_source(&scene_path)
+                    .or_else(|| crate::web::script_source(std::path::Path::new(relative)));
+                (scene_path, found)
+            } else {
+                let project_path = std::path::PathBuf::from(relative);
+                let found = crate::web::script_source(&project_path);
+                (project_path, found)
+            };
+            let source = source.ok_or_else(|| {
+                format!(
+                    "could not find bundled mechanic script {}",
+                    display_path.display()
+                )
+            })?;
+            (display_path.to_string_lossy().into_owned(), source)
         }
     };
     ScriptInstance::from_source_with_params(
@@ -622,7 +637,7 @@ fn load_mechanic_instance(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_mechanic_file(
-    script_root: &Path,
+    scene_script_root: Option<&Path>,
     project_root: Option<&Path>,
     relative: &str,
 ) -> Result<PathBuf, String> {
@@ -631,17 +646,25 @@ fn resolve_mechanic_file(
             "mechanic script path {relative:?} must be a safe relative .rhai path"
         ));
     }
-    let scene_candidate = safe_join_regular_file(script_root, relative)?;
-    if scene_candidate.is_file() {
-        return Ok(scene_candidate);
+    if let Some(scene_root) = scene_script_root {
+        let scene_candidate = safe_join_regular_file(scene_root, relative)?;
+        if scene_candidate.is_file() {
+            return Ok(scene_candidate);
+        }
     }
     if let Some(root) = project_root {
         let project_candidate = safe_join_regular_file(root, relative)?;
         if project_candidate.is_file() {
             return Ok(project_candidate);
         }
+        return Ok(project_candidate);
     }
-    Ok(scene_candidate)
+    if let Some(scene_root) = scene_script_root {
+        return safe_join_regular_file(scene_root, relative);
+    }
+    Err(format!(
+        "could not resolve project mechanic script {relative:?} without a project root"
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
