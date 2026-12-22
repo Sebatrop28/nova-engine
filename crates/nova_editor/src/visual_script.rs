@@ -330,8 +330,13 @@ impl VisualScriptEditor {
                 _ => return,
             }
             let changed = *draft != original;
+            let valid = !matches!(
+                draft,
+                RpgNodeKind::Base(NodeKind::TriggerAnimationEvent { event })
+                    if event.trim().is_empty() || event.len() > 64
+            );
             if ui
-                .add_enabled(changed, Button::new(t(TextKey::Apply)))
+                .add_enabled(changed && valid, Button::new(t(TextKey::Apply)))
                 .clicked()
             {
                 self.document.set_parameters(index, draft.clone());
