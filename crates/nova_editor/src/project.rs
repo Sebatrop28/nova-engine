@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use nova_core::{DisplaySettings, MechanicDef, Scene};
+use nova_core::{DisplaySettings, InputMap, MechanicDef, Scene};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -35,6 +35,8 @@ pub(crate) struct ProjectManifest {
         with = "manifest_path"
     )]
     pub(crate) asset_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_map: Option<InputMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mechanics: Vec<MechanicDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +164,7 @@ pub(crate) fn create_project(
         name: name.into(),
         entry_scene: MAIN_SCENE.into(),
         asset_root: None,
+        input_map: None,
         mechanics: Vec::new(),
         display: None,
     };
@@ -804,6 +807,7 @@ mod tests {
                     name: name.into(),
                     entry_scene: entry.into(),
                     asset_root: None,
+                    input_map: None,
                     mechanics: Vec::new(),
                     display: None,
                 })

@@ -969,6 +969,7 @@ mod tests {
             name: "Shared".into(),
             entry_scene: "first.ron".into(),
             asset_root: None,
+            input_map: None,
             mechanics: Vec::new(),
             display: None,
         }
