@@ -30,12 +30,17 @@ pub(crate) struct Viewport {
     zoom: f32,
     assets: Option<AssetRegistry>,
     loaded_registry: bool,
-    textures: HashMap<PathBuf, Option<TextureHandle>>,
+    textures: HashMap<PathBuf, Option<ViewportTexture>>,
     snap_to_grid: bool,
     show_grid: bool,
     drag: Option<MoveDrag>,
     space_pan: bool,
     fit_stage: bool,
+}
+
+struct ViewportTexture {
+    handle: TextureHandle,
+    source_size: egui::Vec2,
 }
 
 struct MoveDrag {
@@ -104,7 +109,7 @@ impl Viewport {
         logs: &LogBuffer,
     ) -> Option<(egui::TextureId, egui::Vec2)> {
         self.texture(ui.ctx(), &doc.scene_dir(), &doc.asset_root(), sprite, logs)
-            .map(|texture| (texture.id(), texture.size_vec2()))
+            .map(|texture| (texture.handle.id(), texture.handle.size_vec2()))
     }
 
     pub(crate) fn zoom(&self) -> f32 {
@@ -200,7 +205,7 @@ impl Viewport {
                     painter,
                     points,
                     sprite_tint([ambient[0], ambient[1], ambient[2], 1.0]),
-                    texture.id(),
+                    texture.handle.id(),
                     FULL_UV,
                 );
             }
@@ -261,11 +266,11 @@ impl Viewport {
                                     cell.tile_id / set.columns * height,
                                 ],
                                 [width, height],
-                                texture.size_vec2(),
+                                texture.source_size,
                             );
                             let tint =
                                 sprite_tint([ambient[0], ambient[1], ambient[2], layer.opacity]);
-                            paint_sprite(painter, points, tint, texture.id(), uv);
+                            paint_sprite(painter, points, tint, texture.handle.id(), uv);
                         } else {
                             let palette = (cell.tileset_id == 0)
                                 .then(|| nova_palette_tile(cell.tile_id))
@@ -310,9 +315,9 @@ impl Viewport {
                         animation.frames.rect(index)
                     })
                     .map_or(FULL_UV, |frame| {
-                        atlas_uv(frame.origin, frame.size, texture.size_vec2())
+                        atlas_uv(frame.origin, frame.size, texture.source_size)
                     });
-                paint_sprite(painter, points, tint, texture.id(), uv);
+                paint_sprite(painter, points, tint, texture.handle.id(), uv);
             } else {
                 paint_flat_sprite(painter, points, tint);
             }
@@ -393,7 +398,7 @@ impl Viewport {
                         self.texture(ui.ctx(), &scene_dir, &asset_root, &sprite, logs)
                     {
                         painter.image(
-                            texture.id(),
+                            texture.handle.id(),
                             bounds,
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             sprite_tint(sprite.color),
@@ -504,7 +509,7 @@ impl Viewport {
                     if let Some(texture) =
                         self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, logs)
                     {
-                        paint_sprite(&painter, points, tint, texture.id(), FULL_UV);
+                        paint_sprite(&painter, points, tint, texture.handle.id(), FULL_UV);
                     } else {
                         paint_flat_sprite(&painter, points, tint);
                     }
@@ -600,7 +605,7 @@ impl Viewport {
         asset_root: &Path,
         sprite: &Sprite,
         logs: &LogBuffer,
-    ) -> Option<&'a TextureHandle> {
+    ) -> Option<&'a ViewportTexture> {
         let path = if let Some(id) = &sprite.asset_id {
             if !self.loaded_registry {
                 self.assets = AssetRegistry::load_imported_dir(asset_root)
@@ -670,8 +675,9 @@ fn display_camera(
 fn load_texture(
     ctx: &egui::Context,
     path: &Path,
-) -> Result<TextureHandle, Box<dyn std::error::Error>> {
+) -> Result<ViewportTexture, Box<dyn std::error::Error>> {
     let image = decode_png(path)?.try_into_dynamic()?;
+    let source_size = vec2(image.width() as f32, image.height() as f32);
     let max_side = u32::try_from(ctx.input(|input| input.max_texture_side)).unwrap_or(u32::MAX);
     if max_side == 0 {
         return Err(std::io::Error::other("viewport texture limit is zero").into());
@@ -683,11 +689,15 @@ fn load_texture(
     }
     .into_rgba8();
     let size = [image.width() as usize, image.height() as usize];
-    Ok(ctx.load_texture(
+    let handle = ctx.load_texture(
         path.display().to_string(),
         egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
         egui::TextureOptions::LINEAR,
-    ))
+    );
+    Ok(ViewportTexture {
+        handle,
+        source_size,
+    })
 }
 
 pub(crate) fn validate_png(path: &Path) -> Result<[f32; 2], Box<dyn std::error::Error>> {
@@ -950,7 +960,13 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
-            assert_eq!(load_texture(ctx, &texture).unwrap().size(), [2048, 16]);
+            let texture = load_texture(ctx, &texture).unwrap();
+            assert_eq!(texture.handle.size(), [2048, 16]);
+            let right_half = atlas_uv([2048, 0], [2048, 32], texture.source_size);
+            assert_eq!(
+                right_half,
+                Rect::from_min_max(pos2(0.5, 0.0), pos2(1.0, 1.0))
+            );
         });
     }
 
