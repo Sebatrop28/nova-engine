@@ -157,6 +157,18 @@ impl Inspector {
         text_field(ui, t(TextKey::Name), &mut entity.name);
         ui.separator();
 
+        ui.collapsing(t(TextKey::Mechanics), |ui| {
+            let project_defs = doc.project_mechanics();
+            crate::mechanics_panel::attachments(
+                ui,
+                &mut entity.mechanics,
+                &doc.scene().mechanics,
+                project_defs,
+                false,
+                locale,
+            );
+        });
+
         optional(ui, t(TextKey::Script), &mut entity.script, || Script {
             path: String::new(),
         });

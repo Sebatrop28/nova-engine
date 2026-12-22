@@ -18,7 +18,7 @@ use crate::document::Document;
 use crate::layout::config_dir;
 use crate::path_picker::{PathField, Pick};
 
-const MANIFEST: &str = "project.ron";
+pub(crate) const MANIFEST: &str = "project.ron";
 const VERSION: u32 = 1;
 const MAIN_SCENE: &str = "scenes/main.ron";
 const RECENT_LIMIT: usize = 10;
@@ -39,6 +39,13 @@ impl ProjectManifest {
             .map_err(|error| message!(CouldNotReadPath, path.display(), error))?;
         ron::from_str(&source)
             .map_err(|error| message!(InvalidProjectManifest, path.display(), error))
+    }
+
+    pub(crate) fn save(&self, path: &Path) -> Result<(), UiMessage> {
+        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(|error| message!(CouldNotWritePath, path.display(), error))?;
+        write_file(path, &text, true)
+            .map_err(|error| message!(CouldNotWritePath, path.display(), error))
     }
 }
 

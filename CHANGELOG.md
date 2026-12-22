@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Author and validate reusable Rhai mechanics for characters, NPCs, and the
+  world. Store definitions in a scene or share them across a project. Attach
+  them to entities or scenes and override typed parameters.
+- Customize 3D terrain, lighting, camera, and props with an interactive
+  layout preview, without changing the scene’s 2D entities.
+
 - Author characters, attach and edit Rhai or Visual Scripts, and place
   characters at stage spawn points from Character Studio. Import stage PNGs
   and preview stages, atmosphere, and lighting in the editor viewport.

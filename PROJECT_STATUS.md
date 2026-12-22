@@ -4,6 +4,12 @@ The editor localizes its interface and editor-owned feedback in English,
 Spanish, Portuguese, French, and German. Names and text already saved in
 projects, and diagnostics received from the runtime or exporter, are unchanged.
 
+Use **View → Mechanics** to create and validate scene-local or project-wide Rhai mechanics,
+attach them to selected entities or the world, and override parameters.
+Use **View → 3D Levels** to customize terrain, sky, camera, and props. The
+Viewport shows the 3D layout for enabled scenes and retains its 2D view
+otherwise. Apply panel edits before using Play or saving the scene.
+
 Scene RON supports reusable character templates, stage backgrounds and spawn
 points, and atmosphere presets with per-scene overrides. Use the editor's
 View menu to open Character Studio, Stage / Scenario, or Environment &

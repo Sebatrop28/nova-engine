@@ -20,6 +20,10 @@ nova_scripting -> nova_core
   `nova_editor::command::Command<T>`; the stack operates on an explicit target
   and has no dependency on the dock or the runtime. Neither binary imports the
   other.
+  Mechanics definitions authored in the editor are scene-local; attachments
+  can resolve either scene or project definitions. The 3D viewport uses an
+  editor-only projection of the same camera, terrain, and prop transforms
+  consumed by the runtime, without requiring a second render pipeline.
 - **Runtime:** owns game execution and eventual platform entry points.
   It consumes shared game data and must not depend directly or transitively
   on `nova_editor`, `bevy_egui`, or `egui`. Build it independently

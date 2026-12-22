@@ -1,5 +1,11 @@
 # NOVA test report
 
+## Mechanics and 3D Levels editor
+
+- Editor tests cover mechanic definition edits, attachment overrides, undo,
+  camera preset projection, and clipping geometry at the preview near plane.
+- Dock migration and translation tests include the new tabs in all five locales.
+
 ## Character Studio, Stage / Scenario, and Environment & Workspace
 
 - Studio tests cover PNG import, Rhai creation without overwriting an existing

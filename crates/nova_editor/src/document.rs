@@ -7,36 +7,63 @@ use std::{
 
 use bevy::prelude::Resource;
 use nova_assets::AssetId;
-use nova_core::{EntityId, Scene, SceneEntity, SceneError, StageBackground};
+use nova_core::{
+    mechanics::{validate_mechanic_defs, MechanicDef, MechanicScriptSource},
+    EntityId, Project, Scene, SceneEntity, SceneError, StageBackground,
+};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::console::LogBuffer;
-use crate::project::resolve_sibling_binary;
+use crate::project::{resolve_sibling_binary, ProjectManifest, MANIFEST};
 
 const SAMPLE: &str = "assets/scenes/sample.ron";
 const SAMPLE_SOURCE: &str = include_str!("../../../assets/scenes/sample.ron");
 pub(crate) const HISTORY_LIMIT: usize = 128;
 
-struct SceneChange(Scene);
+fn project_manifest_for_scene(path: Option<&Path>) -> Option<PathBuf> {
+    path.and_then(Path::parent)
+        .and_then(find_project_root)
+        .map(|root| root.join(MANIFEST))
+}
 
-impl Command<Scene> for SceneChange {
-    fn execute(&mut self, scene: &mut Scene) {
-        std::mem::swap(&mut scene.tilemap, &mut self.0.tilemap);
-        std::mem::swap(scene, &mut self.0);
+struct DocumentChange {
+    scene: Scene,
+    project_mechanics: Option<Vec<MechanicDef>>,
+}
+
+impl Command<EditState> for DocumentChange {
+    fn execute(&mut self, state: &mut EditState) {
+        std::mem::swap(&mut state.scene.tilemap, &mut self.scene.tilemap);
+        std::mem::swap(&mut state.scene, &mut self.scene);
+        if let Some(defs) = &mut self.project_mechanics {
+            std::mem::swap(&mut state.project_mechanics, defs);
+        }
     }
 
-    fn undo(&mut self, scene: &mut Scene) {
-        self.execute(scene);
+    fn undo(&mut self, state: &mut EditState) {
+        self.execute(state);
     }
+}
+
+pub(crate) struct EditState {
+    scene: Scene,
+    project_mechanics: Vec<MechanicDef>,
+}
+
+struct ProjectMechanics {
+    manifest: PathBuf,
+    saved: Vec<MechanicDef>,
+    editable: bool,
 }
 
 #[derive(Resource)]
 pub(crate) struct Document {
-    scene: Scene,
+    state: EditState,
     saved: Scene,
-    pub(crate) history: CommandStack<Scene>,
+    mechanics: Option<ProjectMechanics>,
+    pub(crate) history: CommandStack<EditState>,
     pub(crate) selection: Option<EntityId>,
     pub(crate) path: Option<PathBuf>,
 }
@@ -61,9 +88,33 @@ impl Document {
     }
 
     pub(crate) fn new(scene: Scene, path: Option<PathBuf>) -> Self {
+        let mechanics = project_manifest_for_scene(path.as_deref()).and_then(|manifest| {
+            let editor_manifest = ProjectManifest::read(&manifest).ok();
+            let editable = editor_manifest.is_some();
+            let saved = match editor_manifest {
+                Some(manifest) => manifest.mechanics,
+                None => {
+                    Project::from_ron(&std::fs::read_to_string(&manifest).ok()?)
+                        .ok()?
+                        .mechanics
+                }
+            };
+            Some(ProjectMechanics {
+                editable,
+                manifest,
+                saved,
+            })
+        });
+        let project_mechanics = mechanics
+            .as_ref()
+            .map_or_else(Vec::new, |project| project.saved.clone());
         Self {
             saved: scene.clone(),
-            scene,
+            state: EditState {
+                scene,
+                project_mechanics,
+            },
+            mechanics,
             history: CommandStack::new(HISTORY_LIMIT),
             selection: None,
             path,
@@ -77,16 +128,37 @@ impl Document {
 
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), SceneError> {
         let path = std::path::absolute(path).map_err(SceneError::Io)?;
-        self.snapshot(path.parent(), ".nova-save-")?
+        let new_manifest = project_manifest_for_scene(Some(&path));
+        Self::snapshot(self.scene(), path.parent(), ".nova-save-")?
             .persist(&path)
             .map_err(|error| SceneError::Io(error.error))?;
         self.path = Some(path);
-        self.saved = self.scene.clone();
+        self.saved = self.state.scene.clone();
+        let old_manifest = self
+            .mechanics
+            .as_ref()
+            .map(|project| project.manifest.as_path());
+        if old_manifest != new_manifest.as_deref() {
+            let replacement = Self::new(self.state.scene.clone(), self.path.clone());
+            if old_manifest.is_some() {
+                self.history = replacement.history;
+            }
+            self.state.project_mechanics = replacement.state.project_mechanics;
+            self.mechanics = replacement.mechanics;
+        }
         Ok(())
     }
 
     pub(crate) fn scene(&self) -> &Scene {
-        &self.scene
+        &self.state.scene
+    }
+
+    pub(crate) fn edit_world(&mut self, edit: impl FnOnce(&mut Scene)) -> Result<(), SceneError> {
+        let mut next = self.state.scene.clone();
+        edit(&mut next);
+        next.to_ron()?;
+        self.commit(next);
+        Ok(())
     }
 
     pub(crate) fn set_character(
@@ -103,7 +175,7 @@ impl Document {
         template
             .validate()
             .map_err(|reason| SceneError::InvalidCharacter(key.into(), reason))?;
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         next.characters.insert(key.into(), template);
         self.commit(next);
         Ok(())
@@ -114,7 +186,7 @@ impl Document {
         key: &str,
         spawn: Option<&str>,
     ) -> Result<(), SceneError> {
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         let id = next.spawn_character(key, spawn)?;
         self.commit(next);
         self.selection = Some(id);
@@ -123,7 +195,7 @@ impl Document {
 
     pub(crate) fn set_stage(&mut self, stage: nova_core::Stage) -> Result<(), SceneError> {
         stage.validate().map_err(SceneError::InvalidStage)?;
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         next.stage = Some(stage);
         self.commit(next);
         Ok(())
@@ -138,7 +210,7 @@ impl Document {
                 .validate()
                 .map_err(SceneError::InvalidEnvironment)?;
         }
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         next.environment = environment;
         self.commit(next);
         Ok(())
@@ -148,11 +220,15 @@ impl Document {
         &mut self,
         map: Option<nova_core::Tilemap>,
     ) -> Option<nova_core::Tilemap> {
-        std::mem::replace(&mut self.scene.tilemap, map)
+        std::mem::replace(&mut self.state.scene.tilemap, map)
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.scene != self.saved
+        self.scene_dirty() || self.project_mechanics_dirty()
+    }
+
+    pub(crate) fn scene_dirty(&self) -> bool {
+        self.state.scene != self.saved
     }
 
     pub(crate) fn scene_dir(&self) -> PathBuf {
@@ -188,8 +264,65 @@ impl Document {
         find_project_root(&self.scene_dir())
     }
 
+    pub(crate) fn project_mechanics(&self) -> &[MechanicDef] {
+        &self.state.project_mechanics
+    }
+
+    pub(crate) fn can_edit_project_mechanics(&self) -> bool {
+        self.mechanics
+            .as_ref()
+            .is_some_and(|project| project.editable)
+    }
+
+    pub(crate) fn project_mechanics_dirty(&self) -> bool {
+        self.mechanics
+            .as_ref()
+            .is_some_and(|project| project.saved != self.state.project_mechanics)
+    }
+
+    pub(crate) fn edit_project_mechanics(
+        &mut self,
+        edit: impl FnOnce(&mut Scene, &mut Vec<MechanicDef>),
+    ) -> Result<(), UiMessage> {
+        if !self.can_edit_project_mechanics() {
+            return Err(message!(MechanicProjectUnavailable));
+        }
+        let mut scene = self.state.scene.clone();
+        let mut defs = self.state.project_mechanics.clone();
+        edit(&mut scene, &mut defs);
+        validate_mechanic_defs(&defs).map_err(|error| message!(MechanicEditFailed, error))?;
+        scene
+            .to_ron()
+            .map_err(|error| message!(MechanicEditFailed, error))?;
+        if scene != self.state.scene || defs != self.state.project_mechanics {
+            self.history.execute(
+                DocumentChange {
+                    scene,
+                    project_mechanics: Some(defs),
+                },
+                &mut self.state,
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_project_mechanics(&mut self) -> Result<Option<PathBuf>, UiMessage> {
+        if !self.project_mechanics_dirty() {
+            return Ok(None);
+        }
+        let project = self.mechanics.as_mut().unwrap();
+        let mut manifest = ProjectManifest::read(&project.manifest)?;
+        if manifest.mechanics != project.saved {
+            return Err(message!(MechanicManifestChanged));
+        }
+        manifest.mechanics.clone_from(&self.state.project_mechanics);
+        manifest.save(&project.manifest)?;
+        project.saved = manifest.mechanics;
+        Ok(Some(project.manifest.clone()))
+    }
+
     pub(crate) fn selected(&self) -> Option<&SceneEntity> {
-        self.selection.and_then(|id| self.scene.entity(id))
+        self.selection.and_then(|id| self.state.scene.entity(id))
     }
 
     pub(crate) fn create(
@@ -197,7 +330,7 @@ impl Document {
         parent: Option<EntityId>,
         locale: Locale,
     ) -> Result<(), SceneError> {
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         let id = next.spawn(tr(locale, TextKey::Entity), parent)?;
         self.commit(next);
         self.selection = Some(id);
@@ -205,7 +338,7 @@ impl Document {
     }
 
     pub(crate) fn delete(&mut self, id: EntityId) -> Result<(), SceneError> {
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         next.remove_subtree(id)?;
         self.commit(next);
         Ok(())
@@ -216,14 +349,14 @@ impl Document {
         id: EntityId,
         parent: Option<EntityId>,
     ) -> Result<(), SceneError> {
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         next.reparent(id, parent)?;
         self.commit(next);
         Ok(())
     }
 
     pub(crate) fn rename(&mut self, id: EntityId, name: String) -> Result<(), SceneError> {
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         *next.name_mut(id).ok_or(SceneError::UnknownEntity(id))? = name;
         self.commit(next);
         Ok(())
@@ -231,7 +364,7 @@ impl Document {
 
     pub(crate) fn edit(&mut self, entity: SceneEntity) -> Result<(), SceneError> {
         let id = entity.id();
-        let mut next = self.scene.clone();
+        let mut next = self.state.scene.clone();
         *next.name_mut(id).ok_or(SceneError::UnknownEntity(id))? = entity.name;
         *next.transform_mut(id).unwrap() = entity.transform;
         *next.sprite_mut(id).unwrap() = entity.sprite;
@@ -244,6 +377,7 @@ impl Document {
         *next.script_mut(id).unwrap() = entity.script;
         *next.sprite_animation_mut(id).unwrap() = entity.sprite_animation;
         *next.audio_source_mut(id).unwrap() = entity.audio_source;
+        *next.mechanics_mut(id).unwrap() = entity.mechanics;
         // Use the same component validation as opening the document.
         Scene::from_ron(&next.to_ron()?)?;
         self.commit(next);
@@ -281,6 +415,7 @@ impl Document {
         translation: [f32; 2],
     ) -> Result<(), SceneError> {
         let mut entity = self
+            .state
             .scene
             .entity(id)
             .cloned()
@@ -291,20 +426,26 @@ impl Document {
 
     pub(crate) fn navigate(&mut self, redo: bool) {
         if redo {
-            self.history.redo(&mut self.scene);
+            self.history.redo(&mut self.state);
         } else {
-            self.history.undo(&mut self.scene);
+            self.history.undo(&mut self.state);
         }
         self.validate_selection();
     }
 
-    pub(crate) fn history_target(&mut self) -> (&mut CommandStack<Scene>, &mut Scene) {
-        (&mut self.history, &mut self.scene)
+    pub(crate) fn history_target(&mut self) -> (&mut CommandStack<EditState>, &mut EditState) {
+        (&mut self.history, &mut self.state)
     }
 
     fn commit(&mut self, next: Scene) {
-        if next != self.scene {
-            self.history.execute(SceneChange(next), &mut self.scene);
+        if next != self.state.scene {
+            self.history.execute(
+                DocumentChange {
+                    scene: next,
+                    project_mechanics: None,
+                },
+                &mut self.state,
+            );
             self.validate_selection();
         }
     }
@@ -315,7 +456,11 @@ impl Document {
         }
     }
 
-    fn snapshot(&self, dir: Option<&Path>, prefix: &str) -> Result<NamedTempFile, SceneError> {
+    fn snapshot(
+        scene: &Scene,
+        dir: Option<&Path>,
+        prefix: &str,
+    ) -> Result<NamedTempFile, SceneError> {
         let mut builder = Builder::new();
         builder.prefix(prefix).suffix(".ron");
         let mut file = match dir {
@@ -323,7 +468,7 @@ impl Document {
             None => builder.tempfile(),
         }
         .map_err(SceneError::Io)?;
-        file.write_all(self.scene.to_ron()?.as_bytes())
+        file.write_all(scene.to_ron()?.as_bytes())
             .map_err(SceneError::Io)?;
         file.as_file().sync_all().map_err(SceneError::Io)?;
         Ok(file)
@@ -331,48 +476,76 @@ impl Document {
 
     fn play_source(&self) -> Result<PlaySource, UiMessage> {
         if let Some(path) = self.path.as_ref().filter(|path| {
-            !self.dirty() && Scene::load(path).is_ok_and(|on_disk| on_disk == self.scene)
+            !self.scene_dirty()
+                && Scene::load(path).is_ok_and(|on_disk| on_disk == self.state.scene)
         }) {
             return Ok(PlaySource::Saved(path.clone()));
         }
-        self.play_snapshot().map(PlaySource::Snapshot)
+        self.play_snapshot(self.scene()).map(PlaySource::Snapshot)
     }
 
-    fn play_snapshot(&self) -> Result<NamedTempFile, UiMessage> {
+    pub(crate) fn play_manifest(&self) -> Result<Option<NamedTempFile>, UiMessage> {
+        if !self.project_mechanics_dirty() {
+            return Ok(None);
+        }
+        let path = &self.mechanics.as_ref().unwrap().manifest;
+        let mut manifest = ProjectManifest::read(path)?;
+        manifest.mechanics.clone_from(&self.state.project_mechanics);
+        let write_error = |error: io::Error| message!(CouldNotWritePath, path.display(), error);
+        let mut file = Builder::new()
+            .prefix(".nova-play-project-")
+            .suffix(".ron")
+            .tempfile()
+            .map_err(write_error)?;
+        let text = ron::to_string(&manifest)
+            .map_err(|error| message!(InvalidProjectManifest, path.display(), error))?;
+        file.write_all(text.as_bytes()).map_err(write_error)?;
+        Ok(Some(file))
+    }
+
+    fn play_snapshot(&self, scene: &Scene) -> Result<NamedTempFile, UiMessage> {
         let dir = self.scene_dir();
         let game_root = self.project_root().unwrap_or_else(|| dir.clone());
-        let needs_scene_dir =
-            game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
-                || game_root.join("tilemap.ron").is_file()
-                || self
-                    .scene
-                    .tilemap
-                    .iter()
-                    .flat_map(|map| &map.tilesets)
-                    .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
-                || self.scene.stage.as_ref().is_some_and(|stage| {
-                    matches!(&stage.background, Some(StageBackground::Path(_)))
-                })
-                || self.scene.entities().iter().any(|entity| {
-                    self.scene.entity_script(entity).is_some()
-                        || self.scene.entity_sprite(entity).is_some_and(|sprite| {
-                            sprite.asset_id.is_none() && sprite.asset_path.is_some()
-                        })
-                });
-        self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
-            .map_err(|error| {
-                if needs_scene_dir {
-                    message!(WriteAdjacentSnapshotFailed, dir.display(), error)
-                } else {
-                    message!(WritePlaySnapshotFailed, error)
-                }
-            })
+        let needs_scene_dir = game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
+            || game_root.join("tilemap.ron").is_file()
+            || scene
+                .tilemap
+                .iter()
+                .flat_map(|map| &map.tilesets)
+                .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
+            || scene
+                .mechanics
+                .iter()
+                .chain(self.project_mechanics())
+                .any(|def| matches!(def.script, MechanicScriptSource::File(_)))
+            || scene
+                .stage
+                .as_ref()
+                .is_some_and(|stage| matches!(&stage.background, Some(StageBackground::Path(_))))
+            || scene.entities().iter().any(|entity| {
+                scene.entity_script(entity).is_some()
+                    || scene.entity_sprite(entity).is_some_and(|sprite| {
+                        sprite.asset_id.is_none() && sprite.asset_path.is_some()
+                    })
+            });
+        Self::snapshot(
+            scene,
+            needs_scene_dir.then_some(dir.as_path()),
+            ".nova-play-",
+        )
+        .map_err(|error| {
+            if needs_scene_dir {
+                message!(WriteAdjacentSnapshotFailed, dir.display(), error)
+            } else {
+                message!(WritePlaySnapshotFailed, error)
+            }
+        })
     }
 }
 
 pub(crate) fn find_project_root(from: &Path) -> Option<PathBuf> {
     from.ancestors()
-        .find(|dir| dir.join("project.ron").is_file())
+        .find(|dir| dir.join(MANIFEST).is_file())
         .map(Path::to_path_buf)
 }
 
@@ -393,23 +566,37 @@ impl PlaySource {
 pub(crate) struct Playback {
     child: Child,
     source: PlaySource,
+    _project_manifest: Option<NamedTempFile>,
 }
 
 impl Playback {
     pub(crate) fn launch(
         document: &Document,
+        embedded_map: Option<&nova_core::Tilemap>,
         logs: &LogBuffer,
         ctx: &egui::Context,
     ) -> Result<Self, UiMessage> {
         let editor = env::current_exe().map_err(|error| UiMessage::from(error.to_string()))?;
         let search_path = env::var_os("PATH");
         let runtime = resolve_sibling_binary(&editor, "nova_runtime", search_path.as_deref())?;
-        let source = document.play_source()?;
+        let source = if let Some(map) =
+            embedded_map.filter(|map| Some(*map) != document.scene().tilemap.as_ref())
+        {
+            let mut preview = document.scene().clone();
+            preview.tilemap = Some(map.clone());
+            PlaySource::Snapshot(document.play_snapshot(&preview)?)
+        } else {
+            document.play_source()?
+        };
+        let project_manifest = document.play_manifest()?;
         let mut command = Process::new(&runtime);
         if let Some(root) = document.project_root() {
             command.arg("--project").arg(root);
         } else {
             command.current_dir(document.scene_dir());
+        }
+        if let Some(manifest) = &project_manifest {
+            command.arg("--project-manifest").arg(manifest.path());
         }
         let child = command
             .arg("--assets")
@@ -420,7 +607,11 @@ impl Playback {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| message!(LaunchRuntimeFailed, runtime.display(), error))?;
-        let mut playback = Self { child, source };
+        let mut playback = Self {
+            child,
+            source,
+            _project_manifest: project_manifest,
+        };
         let stdout = playback
             .child
             .stdout
@@ -464,6 +655,86 @@ mod tests {
         AudioSource, Camera2D, Collider, Damage, Health, RigidBody, Script, Sprite,
         SpriteAnimation, SpriteClip, SpriteFrames,
     };
+
+    #[test]
+    fn moved_source_project_cannot_restore_shared_definitions_in_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        let (_, original) = crate::project::create_project(&source, "Source").unwrap();
+        let (_, entry) = crate::project::create_project(&destination, "Destination").unwrap();
+        let source_def = nova_scripting::mechanics::find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        let dest_def = nova_scripting::mechanics::find_mechanic_template("world_weather")
+            .unwrap()
+            .to_mechanic_def();
+        let dest_manifest = destination.join(MANIFEST);
+        let mut manifest = ProjectManifest::read(&dest_manifest).unwrap();
+        manifest.mechanics.push(dest_def.clone());
+        manifest.save(&dest_manifest).unwrap();
+
+        let mut doc = Document::open(&original).unwrap();
+        doc.edit_project_mechanics(|_, defs| defs.push(source_def))
+            .unwrap();
+        doc.save_project_mechanics().unwrap();
+        assert!(doc.history.can_undo());
+        std::fs::rename(&source, root.path().join("moved")).unwrap();
+        doc.save(&entry.with_file_name("copy.ron")).unwrap();
+        assert!(!doc.history.can_undo());
+        doc.navigate(false);
+        assert_eq!(doc.project_mechanics(), std::slice::from_ref(&dest_def));
+        assert!(doc.save_project_mechanics().unwrap().is_none());
+        assert_eq!(
+            ProjectManifest::read(&dest_manifest).unwrap().mechanics,
+            vec![dest_def]
+        );
+    }
+
+    #[test]
+    fn first_project_save_retains_scene_undo_and_redo() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, entry) = crate::project::create_project(root.path(), "Project").unwrap();
+        let mut doc = Document::new(Scene::new("Test"), None);
+        doc.create(None, Locale::En).unwrap();
+        let entity = doc.selection.unwrap();
+        doc.rename(entity, "Hero".into()).unwrap();
+        doc.navigate(false);
+        doc.save(&entry).unwrap();
+        assert!(doc.history.can_undo());
+        assert!(doc.history.can_redo());
+        doc.navigate(true);
+        assert_eq!(doc.scene().entity(entity).unwrap().name, "Hero");
+        doc.navigate(false);
+        doc.navigate(false);
+        assert!(doc.scene().entity(entity).is_none());
+        assert!(doc.can_edit_project_mechanics());
+    }
+
+    #[test]
+    fn untitled_scene_loads_project_mechanics_on_first_save() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest_path = root.path().join(MANIFEST);
+        let def = nova_scripting::mechanics::find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        ProjectManifest {
+            version: 1,
+            name: "Project".into(),
+            entry_scene: "scenes/test.ron".into(),
+            mechanics: vec![def.clone()],
+        }
+        .save(&manifest_path)
+        .unwrap();
+        assert_eq!(project_manifest_for_scene(None), None);
+        let mut doc = Document::new(Scene::new("Test"), None);
+        assert!(doc.project_mechanics().is_empty());
+        let scenes = root.path().join("scenes");
+        std::fs::create_dir(&scenes).unwrap();
+        doc.save(&scenes.join("test.ron")).unwrap();
+        assert_eq!(doc.project_mechanics(), &[def]);
+        assert!(doc.can_edit_project_mechanics());
+    }
 
     #[test]
     fn moving_an_entity_undoes_the_entire_move_and_skips_unchanged_positions() {
@@ -908,12 +1179,39 @@ mod tests {
         let script = draft.script.clone();
         draft.name = "Edited scripted entity".into();
         doc.edit(draft).unwrap();
-        let snapshot = doc.play_snapshot().unwrap();
+        let snapshot = doc.play_snapshot(doc.scene()).unwrap();
         assert_eq!(snapshot.path().parent(), path.parent());
         let playback = Scene::load(snapshot.path()).unwrap();
         let entity = playback.entity(id).unwrap();
         assert_eq!(entity.name, "Edited scripted entity");
         assert_eq!(entity.script, script);
+    }
+
+    #[test]
+    fn play_snapshot_preserves_mechanic_file_resolution_and_attachment_edits() {
+        use nova_core::mechanics::{MechanicAttachment, MechanicScope};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let mut scene = Scene::new("Mechanics");
+        let id = scene.spawn("Player", None).unwrap();
+        scene.mechanics.push(MechanicDef {
+            id: "ability".into(),
+            name: "Ability".into(),
+            scope: MechanicScope::Character,
+            description: String::new(),
+            params: Vec::new(),
+            script: MechanicScriptSource::File("ability.rhai".into()),
+        });
+        let mut doc = Document::new(scene, Some(path.clone()));
+        let mut edited = doc.scene().entity(id).unwrap().clone();
+        edited.mechanics.push(MechanicAttachment::new("ability"));
+        doc.edit(edited).unwrap();
+        let snapshot = doc.play_snapshot(doc.scene()).unwrap();
+        assert_eq!(snapshot.path().parent(), path.parent());
+        assert_eq!(&Scene::load(snapshot.path()).unwrap(), doc.scene());
+        doc.navigate(false);
+        assert!(doc.scene().entity(id).unwrap().mechanics.is_empty());
     }
 
     #[test]
@@ -966,7 +1264,7 @@ mod tests {
         });
         doc.edit(sprite).unwrap();
         doc.rename(id, "Unsaved".into()).unwrap();
-        let snapshot = doc.play_snapshot().unwrap();
+        let snapshot = doc.play_snapshot(doc.scene()).unwrap();
         assert_eq!(snapshot.path().parent(), path.parent());
         assert_eq!(&Scene::load(snapshot.path()).unwrap(), doc.scene());
         assert!(doc.dirty());

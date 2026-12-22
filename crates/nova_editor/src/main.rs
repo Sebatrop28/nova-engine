@@ -20,6 +20,8 @@ mod hierarchy;
 mod inspector;
 mod keyboard;
 mod layout;
+mod level3d_panel;
+mod mechanics_panel;
 mod path_picker;
 mod project;
 mod studio;
@@ -181,6 +183,8 @@ fn editor_ui(
             ui.menu_button(t(TextKey::MenuView), |ui| {
                 for (panel, key) in [
                     (Panel::AnimationStudio, TextKey::AnimationStudio),
+                    (Panel::Mechanics, TextKey::Mechanics),
+                    (Panel::Level3d, TextKey::Level3d),
                     (Panel::CharacterStudio, TextKey::CharacterStudio),
                     (Panel::StageStudio, TextKey::StageStudio),
                     (Panel::EnvironmentWorkspace, TextKey::EnvironmentWorkspace),
@@ -418,6 +422,8 @@ impl TabViewer for Panels<'_> {
                 Panel::StageStudio => TextKey::StageStudio,
                 Panel::EnvironmentWorkspace => TextKey::EnvironmentWorkspace,
                 Panel::AnimationStudio => TextKey::AnimationStudio,
+                Panel::Mechanics => TextKey::Mechanics,
+                Panel::Level3d => TextKey::Level3d,
             },
         )
         .into()
@@ -435,6 +441,13 @@ impl TabViewer for Panels<'_> {
                 .show(ui, self.document, self.locale)
                 .map_err(UiMessage::from),
             Panel::Inspector => self.editor.inspector.show(ui, self.document, self.locale),
+            Panel::Mechanics => {
+                let pending = self.editor.inspector.has_pending_edits(self.document);
+                self.editor
+                    .mechanics
+                    .show(ui, self.document, self.locale, pending)
+            }
+            Panel::Level3d => self.editor.level3d.show(ui, self.document, self.locale),
             Panel::Viewport => {
                 self.editor
                     .viewport(ui, self.document, self.logs, self.locale);
@@ -542,6 +555,8 @@ impl TabViewer for Panels<'_> {
                     | Panel::StageStudio
                     | Panel::EnvironmentWorkspace
                     | Panel::AnimationStudio
+                    | Panel::Mechanics
+                    | Panel::Level3d
             ),
         ]
     }
@@ -608,6 +623,8 @@ impl EditorMode {
 
 struct Editor {
     animation_studio: AnimationStudio,
+    mechanics: mechanics_panel::MechanicsPanel,
+    level3d: level3d_panel::Level3dPanel,
     assets: AssetBrowser,
     console: Console,
     database: DatabaseEditor,
@@ -630,6 +647,8 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             animation_studio: AnimationStudio::default(),
+            mechanics: mechanics_panel::MechanicsPanel::default(),
+            level3d: level3d_panel::Level3dPanel::default(),
             assets: AssetBrowser::default(),
             console: Console::default(),
             database: DatabaseEditor::default(),
@@ -692,6 +711,8 @@ impl Editor {
         self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
         self.animation_studio = AnimationStudio::default();
+        self.mechanics = mechanics_panel::MechanicsPanel::default();
+        self.level3d = level3d_panel::Level3dPanel::default();
         self.studio = Studio::default();
         self.error = None;
     }
@@ -1030,8 +1051,17 @@ impl Editor {
     }
 
     fn save(&mut self, document: &mut Document, path: &Path) -> bool {
+        if document.project_mechanics_dirty()
+            && std::path::absolute(path).ok().as_ref() != document.path.as_ref()
+        {
+            self.report(message!(SaveProjectMechanicsBeforeSaveAs));
+            return false;
+        }
         if let Err(error) = self.studio.commit_character_name(document) {
             self.report(error);
+            return false;
+        }
+        if !self.save_project_mechanics(document) {
             return false;
         }
         let embedded_map = self.tilemap.embedded_map().cloned();
@@ -1062,25 +1092,41 @@ impl Editor {
         logs: &LogBuffer,
         ctx: &egui::Context,
     ) -> Result<Playback, UiMessage> {
-        if let Some(map) = self.tilemap.play_map() {
-            let mut scene = document.scene().clone();
-            scene.tilemap = Some(map.clone());
-            let preview = Document::new(scene, document.path.clone());
-            Playback::launch(&preview, logs, ctx)
-        } else {
-            Playback::launch(document, logs, ctx)
-        }
+        Playback::launch(document, self.tilemap.play_map(), logs, ctx)
     }
 
     fn has_unsaved_changes(&self, document: &Document) -> bool {
         document.dirty()
+            || self.has_unapplied_panel_drafts(document)
             || self.studio.has_pending_character_name(document)
             || self.animation_studio.has_unsaved_draft()
             || self.tilemap.dirty()
             || self.database.dirty()
     }
 
-    fn save_project_data(&mut self, document: &Document) -> bool {
+    fn has_unapplied_panel_drafts(&self, document: &Document) -> bool {
+        self.mechanics.has_unapplied_draft(document) || self.level3d.has_unapplied_draft(document)
+    }
+
+    fn save_project_mechanics(&mut self, document: &mut Document) -> bool {
+        match document.save_project_mechanics() {
+            Ok(path) => {
+                if let Some(path) = path {
+                    self.logs.info(message!(SavedFile, path.display()));
+                }
+                true
+            }
+            Err(error) => {
+                self.report(error);
+                false
+            }
+        }
+    }
+
+    fn save_project_data(&mut self, document: &mut Document) -> bool {
+        if !self.save_project_mechanics(document) {
+            return false;
+        }
         let root = document
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
@@ -1137,7 +1183,12 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
-                let scene_dirty = document.dirty()
+                if self.has_unapplied_panel_drafts(document) {
+                    self.report(message!(ApplyPanelDraftsBeforeQuit));
+                    self.dialog = Some(FileDialog::Quit);
+                    return false;
+                }
+                let scene_dirty = document.scene_dirty()
                     || self.studio.has_pending_character_name(document)
                     || self.tilemap.embedded_map().is_some();
                 if scene_dirty && document.path.is_none() {
@@ -1147,19 +1198,16 @@ impl Editor {
                     });
                     return false;
                 }
-                if !self.save_project_data(document) {
-                    self.dialog = Some(FileDialog::Quit);
-                    return false;
-                }
-                if !scene_dirty {
+                if (!scene_dirty
+                    || document
+                        .path
+                        .clone()
+                        .is_some_and(|path| self.save(document, &path)))
+                    && self.save_project_data(document)
+                {
                     return true;
                 }
-                if let Some(path) = document.path.clone() {
-                    if self.save(document, &path) {
-                        return true;
-                    }
-                    self.dialog = Some(FileDialog::Quit);
-                }
+                self.dialog = Some(FileDialog::Quit);
                 false
             }
         }
@@ -1244,11 +1292,21 @@ impl Editor {
             let modal = egui::Modal::new(egui::Id::new("scene_quit")).show(ctx, |ui| {
                 ui.heading(t(TextKey::QuitEditor));
                 ui.label(t(TextKey::SaveBeforeQuit));
+                let unapplied = self.has_unapplied_panel_drafts(document);
+                if unapplied {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        t(TextKey::ApplyPanelDraftsBeforeQuit),
+                    );
+                }
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(t(TextKey::Save)).clicked() {
+                    if ui
+                        .add_enabled(!unapplied, Button::new(t(TextKey::Save)))
+                        .clicked()
+                    {
                         Some(QuitDecision::Save)
                     } else if ui.button(t(TextKey::Discard)).clicked() {
                         Some(QuitDecision::Discard)
@@ -1392,8 +1450,14 @@ impl Editor {
                     Err(error) => self.report(error),
                 }
             }
-            self.viewport.view_controls(ui, locale);
+            if document.scene().level_3d.is_none() {
+                self.viewport.view_controls(ui, locale);
+            }
         });
+        if let Some(level) = &document.scene().level_3d {
+            self.level3d.viewport(ui, level, locale);
+            return;
+        }
         let pending_edits = self.inspector.has_pending_edits(document);
         if let Err(error) = self.viewport.show(ui, document, pending_edits, logs) {
             self.report(error);
@@ -1552,6 +1616,56 @@ mod tests {
     use nova_editor::command::Command;
 
     struct AppendToName(char);
+
+    #[test]
+    fn save_as_cannot_persist_shared_deletion_without_saving_original_scene() {
+        use nova_core::MechanicAttachment;
+        use nova_scripting::mechanics::find_mechanic_template;
+
+        let root = tempfile::tempdir().unwrap();
+        let (.., original_path) = project::create_project(root.path(), "Project").unwrap();
+        let manifest_path = root.path().join("project.ron");
+        let mut manifest = project::ProjectManifest::read(&manifest_path).unwrap();
+        let def = find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        manifest.mechanics.push(def.clone());
+        manifest.save(&manifest_path).unwrap();
+        let mut scene = Scene::load(&original_path).unwrap();
+        scene.world_mechanics.push(MechanicAttachment::new(&def.id));
+        scene.save(&original_path).unwrap();
+        let mut doc = Document::open(&original_path).unwrap();
+        doc.edit_project_mechanics(|scene, defs| {
+            scene.world_mechanics.clear();
+            defs.clear();
+        })
+        .unwrap();
+
+        let mut editor = Editor::default();
+        let copy = original_path.with_file_name("copy.ron");
+        assert!(!editor.save(&mut doc, &copy));
+        assert!(!copy.exists());
+        assert_eq!(
+            Scene::load(&original_path).unwrap().world_mechanics.len(),
+            1
+        );
+        assert_eq!(
+            project::ProjectManifest::read(&manifest_path)
+                .unwrap()
+                .mechanics,
+            vec![def]
+        );
+        assert!(editor.save(&mut doc, &original_path));
+        assert!(Scene::load(&original_path)
+            .unwrap()
+            .world_mechanics
+            .is_empty());
+        assert!(project::ProjectManifest::read(&manifest_path)
+            .unwrap()
+            .mechanics
+            .is_empty());
+        assert!(editor.save(&mut doc, &copy));
+    }
 
     #[test]
     fn dirty_quit_cancels_discards_or_saves() {
