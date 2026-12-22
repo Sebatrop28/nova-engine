@@ -24,12 +24,12 @@ pub(super) fn validate_models(
     for model in level.models() {
         if !models.contains_key(model) {
             let info = at(path, model.inspect(assets))?;
-            models.insert(model, info.clips.len());
+            models.insert(model, info.clips);
         }
     }
     if let Some(character) = &level.character {
         for (action, animation) in &character.animations {
-            if animation.clip >= models[&character.model] {
+            if !models[&character.model].contains_key(&animation.clip) {
                 return Err(ExportError(format!(
                     "{}: character {action:?} refers to missing clip {} in {}",
                     path.display(),

@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Cursor},
     path::{Path, PathBuf},
@@ -62,7 +62,7 @@ impl ModelFormat3d {
 
 #[derive(Debug)]
 pub struct ModelInfo3d {
-    pub clips: Vec<Option<String>>,
+    pub clips: BTreeMap<usize, Option<String>>,
     pub triangles: Vec<PreviewTriangle3d>,
     pub bounds: [Vec3; 2],
 }
@@ -76,7 +76,7 @@ pub struct PreviewTriangle3d {
 impl Default for ModelInfo3d {
     fn default() -> Self {
         Self {
-            clips: Vec::new(),
+            clips: BTreeMap::new(),
             triangles: Vec::new(),
             bounds: [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
         }
@@ -248,20 +248,30 @@ fn read_model(
         .default_scene()
         .or_else(|| gltf.scenes().next())
         .ok_or("model has no scene")?;
-    let mut info = ModelInfo3d {
-        clips: gltf
-            .animations()
-            .map(|clip| clip.name().map(str::to_owned))
-            .collect(),
-        ..Default::default()
-    };
+    let mut info = ModelInfo3d::default();
+    let mut scene_nodes = BTreeSet::new();
     let mut ancestors = BTreeSet::new();
     for node in scene.nodes() {
-        visit(node, Mat4::IDENTITY, &buffers, &mut ancestors, &mut info)?;
+        visit(
+            node,
+            Mat4::IDENTITY,
+            &buffers,
+            &mut ancestors,
+            &mut scene_nodes,
+            &mut info,
+        )?;
     }
     if info.triangles.is_empty() {
         return Err("model scene contains no triangle meshes".into());
     }
+    info.clips = gltf
+        .animations()
+        .filter(|clip| {
+            clip.channels()
+                .any(|channel| scene_nodes.contains(&channel.target().node().index()))
+        })
+        .map(|clip| (clip.index(), clip.name().map(str::to_owned)))
+        .collect();
     Ok((info, dependencies))
 }
 
@@ -270,11 +280,13 @@ fn visit(
     parent: Mat4,
     buffers: &[Vec<u8>],
     ancestors: &mut BTreeSet<usize>,
+    scene_nodes: &mut BTreeSet<usize>,
     info: &mut ModelInfo3d,
 ) -> Result<(), String> {
     if ancestors.len() >= 256 || !ancestors.insert(node.index()) {
         return Err("model node hierarchy is too deep or cyclic".into());
     }
+    scene_nodes.insert(node.index());
     let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
     if let Some(mesh) = node.mesh() {
         for primitive in mesh.primitives() {
@@ -332,7 +344,7 @@ fn visit(
         }
     }
     for child in node.children() {
-        visit(child, transform, buffers, ancestors, info)?;
+        visit(child, transform, buffers, ancestors, scene_nodes, info)?;
     }
     ancestors.remove(&node.index());
     Ok(())
@@ -501,6 +513,51 @@ mod tests {
                 .unwrap_err()
                 .contains(&format!("unsupported glTF primitive mode {name}")));
         }
+    }
+
+    #[test]
+    fn lists_only_clips_targeting_nodes_in_the_displayed_scene() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Level.gltf");
+        let mut bytes = triangle();
+        bytes.extend([0.0_f32, 1.0, 2.0].into_iter().flat_map(f32::to_le_bytes));
+        fs::write(temp.path().join("mesh.bin"), bytes).unwrap();
+        fs::write(
+            &source,
+            r#"{
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 48, "uri": "mesh.bin"}],
+                "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 12}],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                    {"bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [2]}
+                ],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                "nodes": [{"mesh": 0}, {"children": [2]}, {"mesh": 0}],
+                "scenes": [{"nodes": [0]}, {"nodes": [1]}], "scene": 1,
+                "animations": [
+                    {"name": "Other scene", "samplers": [{"input": 1, "output": 0}], "channels": [
+                        {"sampler": 0, "target": {"node": 0, "path": "translation"}}
+                    ]},
+                    {"name": "Displayed child", "samplers": [{"input": 1, "output": 0}], "channels": [
+                        {"sampler": 0, "target": {"node": 2, "path": "translation"}}
+                    ]},
+                    {"samplers": [{"input": 1, "output": 0}], "channels": [
+                        {"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                        {"sampler": 0, "target": {"node": 2, "path": "translation"}}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let (_, info) = import_model(&temp.path().join("assets"), &source).unwrap();
+        assert_eq!(info.clips.len(), 2);
+        assert_eq!(
+            info.clips.get(&1).and_then(Option::as_deref),
+            Some("Displayed child")
+        );
+        assert_eq!(info.clips.get(&2), Some(&None));
     }
 
     #[test]

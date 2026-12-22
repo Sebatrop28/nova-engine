@@ -389,7 +389,8 @@ impl CharacterPreviewUi {
                     } else {
                         TextKey::CharacterNoClips
                     }));
-                } else {
+                }
+                if !info.clips.is_empty() || !character.animations.is_empty() {
                     self.animations(ui, character, info, context.locale);
                 }
                 Some(PreviewRequest {
@@ -402,7 +403,8 @@ impl CharacterPreviewUi {
                     zoom: self.zoom,
                     playback: self
                         .action
-                        .and_then(|action| character.animations.get(&action).copied()),
+                        .and_then(|action| character.animations.get(&action).copied())
+                        .filter(|setting| info.clips.contains_key(&setting.clip)),
                     playback_revision: self.revision,
                 })
             })
@@ -471,15 +473,15 @@ impl CharacterPreviewUi {
                     ComboBox::from_id_salt("clip")
                         .selected_text(selected.map_or_else(
                             || t(TextKey::CharacterNoClip).to_owned(),
-                            |index| clip_label(&info.clips, index, locale),
+                            |index| clip_label(info, index, locale),
                         ))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut selected, None, t(TextKey::CharacterNoClip));
-                            for index in 0..info.clips.len() {
+                            for &index in info.clips.keys() {
                                 ui.selectable_value(
                                     &mut selected,
                                     Some(index),
-                                    clip_label(&info.clips, index, locale),
+                                    clip_label(info, index, locale),
                                 );
                             }
                         });
@@ -498,7 +500,11 @@ impl CharacterPreviewUi {
                             character.animations.remove(&action);
                         }
                     }
-                    if let Some(setting) = character.animations.get_mut(&action) {
+                    if let Some(setting) = character
+                        .animations
+                        .get_mut(&action)
+                        .filter(|setting| info.clips.contains_key(&setting.clip))
+                    {
                         if ui.small_button(t(TextKey::AnimTriggerClip)).clicked() {
                             self.action = Some(action);
                             self.revision = self.revision.wrapping_add(1);
@@ -523,9 +529,9 @@ impl CharacterPreviewUi {
     }
 }
 
-fn clip_label(clips: &[Option<String>], index: usize, locale: Locale) -> String {
+fn clip_label(info: &ModelInfo3d, index: usize, locale: Locale) -> String {
     let number = index.saturating_add(1);
-    match clips.get(index) {
+    match info.clips.get(&index) {
         Some(Some(name)) => format!("{number} · {name}"),
         Some(None) => message!(CharacterUnnamedClip, number).render(locale),
         None => message!(CharacterMissingClip, number).render(locale),
