@@ -455,12 +455,12 @@ impl Studio {
             ui.horizontal(|ui| {
                 (
                     ui.button(t(TextKey::Save)).clicked(),
-                    ui.button(t(TextKey::Cancel)).clicked(),
+                    ui.button(t(TextKey::DiscardChanges)).clicked(),
                 )
             })
             .inner
         });
-        if modal.inner.1 || modal.should_close() {
+        if modal.inner.1 {
             return;
         }
         if modal.inner.0 {
@@ -697,6 +697,56 @@ fn save_rhai(doc: &mut Document, draft: &RhaiDraft) -> Result<(), UiMessage> {
 mod tests {
     use super::*;
     use nova_core::Scene;
+
+    #[test]
+    fn implicit_rhai_dismissal_keeps_unsaved_source() {
+        let ctx = egui::Context::default();
+        let mut doc = Document::new(Scene::new("Studio"), None);
+        let mut studio = Studio {
+            rhai: Some(RhaiDraft {
+                character: "hero".into(),
+                relative: "hero.rhai".into(),
+                source: "fn on_start() { print(42); }".into(),
+                new: true,
+                error: None,
+            }),
+            ..Default::default()
+        };
+        let corner = egui::pos2(5.0, 5.0);
+        for events in [
+            vec![],
+            vec![true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| studio.rhai_dialog(ctx, &mut doc, Locale::En));
+            assert_eq!(
+                studio.rhai.as_ref().map(|draft| draft.source.as_str()),
+                Some("fn on_start() { print(42); }")
+            );
+        }
+    }
 
     #[test]
     fn authored_world_round_trips_and_placement_uses_current_template_and_stage() {
