@@ -421,21 +421,19 @@ fn run_hook(
     {
         *binding.instance.rpg_state_mut() = rpg.0.clone();
     }
-    if !matches!(hook, Hook::Start) {
-        if let Some(entity) = binding.entity {
+    if let Some(entity) = binding.entity {
+        binding
+            .instance
+            .set_health(health.get(entity).ok().map(|health| health.0));
+        if let Ok(transform) = transforms.get(entity) {
+            let rotation = if transform.rotation == binding.last_rotation {
+                binding.unwrapped_rotation
+            } else {
+                transform.rotation.to_euler(EulerRot::ZYX).0 as f64
+            };
             binding
                 .instance
-                .set_health(health.get(entity).ok().map(|health| health.0));
-            if let Ok(transform) = transforms.get(entity) {
-                let rotation = if transform.rotation == binding.last_rotation {
-                    binding.unwrapped_rotation
-                } else {
-                    transform.rotation.to_euler(EulerRot::ZYX).0 as f64
-                };
-                binding
-                    .instance
-                    .set_transform(from_bevy_transform(transform, rotation));
-            }
+                .set_transform(from_bevy_transform(transform, rotation));
         }
     }
     let (phase, result) = match hook {
