@@ -26,6 +26,7 @@ pub(crate) fn snapshot(output: &Path) -> Result<(), ExportError> {
         "crates/nova_core/src/lib.rs",
         "crates/nova_core/src/scene.rs",
         "crates/nova_core/src/tilemap.rs",
+        "crates/nova_core/src/world.rs",
         "crates/nova_scripting/Cargo.toml",
         "crates/nova_scripting/src/lib.rs",
         "crates/nova_scripting/src/rpg.rs",

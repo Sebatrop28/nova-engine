@@ -25,7 +25,10 @@ use bevy::{
 #[cfg(not(target_arch = "wasm32"))]
 use nova_assets::{resolve_legacy_texture_path, AssetRegistry};
 use nova_assets::{AssetId, AssetKind};
-use nova_core::{Damage, EntityId, Health, HealthState, RigidBody, Scene, Transform2D};
+use nova_core::{
+    AtmospherePreset, Damage, EntityId, Health, HealthState, RigidBody, Scene, StageBackground,
+    Transform2D,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use nova_core::{InputKey, InputMap, Project};
 #[cfg(not(target_arch = "wasm32"))]
@@ -216,9 +219,8 @@ fn asset_root(
 
 fn validate_sprite_paths(scene: &Scene, is_valid: impl Fn(&str) -> bool) -> Result<(), String> {
     for entity in scene.entities() {
-        if let Some(path) = entity
-            .sprite
-            .as_ref()
+        if let Some(path) = scene
+            .entity_sprite(entity)
             .filter(|sprite| sprite.asset_id.is_none())
             .and_then(|sprite| sprite.asset_path.as_deref())
         {
@@ -235,6 +237,17 @@ fn validate_sprite_paths(scene: &Scene, is_valid: impl Fn(&str) -> bool) -> Resu
             if !is_valid(path) {
                 return Err(format!("tileset texture path {path:?} for tileset {} must stay inside the scene directory", set.id));
             }
+        }
+    }
+    if let Some(StageBackground::Path(path)) = scene
+        .stage
+        .as_ref()
+        .and_then(|stage| stage.background.as_ref())
+    {
+        if !is_valid(path) {
+            return Err(format!(
+                "stage background path {path:?} must stay inside the scene directory"
+            ));
         }
     }
     Ok(())
@@ -273,6 +286,7 @@ fn initial_health(health: Health) -> HealthState {
 struct SpriteTextures(
     HashMap<EntityId, AssetPath<'static>>,
     HashMap<u32, AssetPath<'static>>,
+    Option<AssetPath<'static>>,
 );
 
 impl SpriteTextures {
@@ -293,7 +307,7 @@ impl SpriteTextures {
     ) -> Result<Self, String> {
         let mut paths = HashMap::new();
         for entity in scene.entities() {
-            let Some(sprite) = &entity.sprite else {
+            let Some(sprite) = scene.entity_sprite(entity) else {
                 continue;
             };
             let path = if let Some(id) = &sprite.asset_id {
@@ -318,7 +332,19 @@ impl SpriteTextures {
             };
             tilesets.insert(set.id, path);
         }
-        Ok(Self(paths, tilesets))
+        let background = match scene
+            .stage
+            .as_ref()
+            .and_then(|stage| stage.background.as_ref())
+        {
+            Some(StageBackground::Asset(id)) => Some(
+                imported(id, AssetKind::Texture2d)
+                    .map_err(|error| format!("stage background {error}"))?,
+            ),
+            Some(StageBackground::Path(path)) => Some(legacy(path)),
+            None => None,
+        };
+        Ok(Self(paths, tilesets, background))
     }
 }
 
@@ -508,7 +534,6 @@ fn run(args: Args) -> Result<AppExit, String> {
                     ..default()
                 }),
         )
-        .insert_resource(ClearColor(Color::srgb(0.04, 0.06, 0.12)))
         .run())
 }
 
@@ -517,6 +542,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
     app.insert_resource(GameScene(scene));
     app.insert_resource(Time::<Fixed>::from_hz(physics::TICKS_PER_SECOND));
     app.init_resource::<GamePhysics>();
+    app.init_resource::<ClearColor>();
     app.init_resource::<SpriteTextures>();
     app.init_resource::<AudioAssets>();
     app.init_resource::<ButtonInput<KeyCode>>();
@@ -571,13 +597,47 @@ fn headless_app(scene: Scene) -> App {
 fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
-    (textures, audio): (Res<SpriteTextures>, Res<AudioAssets>),
+    (textures, audio, mut clear_color): (Res<SpriteTextures>, Res<AudioAssets>, ResMut<ClearColor>),
     asset_server: Option<Res<AssetServer>>,
     mut physics: ResMut<GamePhysics>,
     mut scripts: NonSendMut<scripting::GameScripts>,
     #[cfg(nova_runtime_rpg)] rpg_state: Res<nova_runtime::rpg::RpgState>,
 ) {
     info!("Starting scene: {}", scene.0.name);
+    let palette = scene.0.environment.as_ref().map_or_else(
+        || AtmospherePreset::Default.palette(),
+        nova_core::Environment::palette,
+    );
+    let [r, g, b] = palette.background_color;
+    clear_color.0 = Color::srgb(r, g, b);
+    let tint = palette
+        .ambient_tint
+        .map(|channel| channel * palette.light_intensity);
+    if let Some(stage) = scene
+        .0
+        .stage
+        .as_ref()
+        .filter(|stage| stage.background.is_some())
+    {
+        let image = asset_server
+            .as_ref()
+            .zip(textures.2.as_ref())
+            .map_or_else(Handle::default, |(server, path)| server.load(path.clone()));
+        let [r, g, b] = tint;
+        let mut background = commands.spawn((
+            Name::new("Stage background"),
+            Sprite {
+                image,
+                color: Color::srgb(r, g, b),
+                custom_size: Some(Vec2::from_array(stage.size)),
+                ..default()
+            },
+            Transform::from_xyz(0.0, 0.0, -2.0),
+        ));
+        #[cfg(nova_runtime_rpg)]
+        background.insert(rpg_runtime::SceneOwned);
+        let _ = &mut background;
+    }
     let mut entities = HashMap::new();
     let mut has_camera = false;
     for entity in scene.0.entities() {
@@ -590,7 +650,7 @@ fn spawn_scene(
         if let Some(health) = entity.health {
             spawned.insert(Vitality(initial_health(health)));
         }
-        if let Some(sprite) = &entity.sprite {
+        if let Some(sprite) = scene.0.entity_sprite(entity) {
             let [r, g, b, a] = sprite.color;
             let image = asset_server
                 .as_ref()
@@ -598,13 +658,13 @@ fn spawn_scene(
                 .map_or_else(Handle::default, |(server, path)| server.load(path.clone()));
             let mut rendered = Sprite {
                 image,
-                color: Color::srgba(r, g, b, a),
+                color: tint_color(Color::srgba(r, g, b, a), tint),
                 custom_size: Some(Vec2::from_array(sprite.size)),
                 ..default()
             };
-            if let Some(playback) = entity
-                .sprite_animation
-                .as_ref()
+            if let Some(playback) = scene
+                .0
+                .entity_animation(entity)
                 .filter(|_| sprite.asset_id.is_some() || sprite.asset_path.is_some())
                 .and_then(animation::SpritePlayback::new)
             {
@@ -643,11 +703,30 @@ fn spawn_scene(
     }
     physics.attach(&scene.0, &entities);
     if let Some(map) = &scene.0.tilemap {
-        tiles::spawn(&mut commands, map, &textures.1, asset_server.as_deref());
+        tiles::spawn(
+            &mut commands,
+            map,
+            &textures.1,
+            asset_server.as_deref(),
+            tint,
+        );
     }
     #[cfg(nova_runtime_rpg)]
     scripts.sync_rpg_state(rpg_runtime::script_state(&rpg_state));
     scripts.attach(&scene.0, &entities);
+}
+
+fn tint_color(color: Color, tint: [f32; 3]) -> Color {
+    if tint == [1.0; 3] {
+        return color;
+    }
+    let color = color.to_srgba();
+    Color::srgba(
+        color.red * tint[0],
+        color.green * tint[1],
+        color.blue * tint[2],
+        color.alpha,
+    )
 }
 
 fn start_scripts(
@@ -1760,6 +1839,80 @@ mod tests {
                 .abs_diff_eq(Vec3::new(1.0, 0.0, 0.0), 1e-4),
             "expected spinner to reach full turn threshold, got {transform:?}"
         );
+    }
+
+    #[test]
+    fn character_templates_render_and_run_rhai_and_visual_scripts_on_a_stage() {
+        let root = std::env::temp_dir().join(AssetId::generate().as_str());
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("guide.rhai"),
+            "fn on_start() { step_forward(); } fn step_forward() { let p = get_position(); set_position(p[0] + 5.0, p[1]); }",
+        )
+        .unwrap();
+        fs::write(
+            root.join("runner.vscript.ron"),
+            include_str!("../../../assets/scenes/visual_scripted.vscript.ron"),
+        )
+        .unwrap();
+        let mut scene = Scene::from_ron(
+            r#"(
+                version: 2, name: "Stage", next_entity_id: 1, entities: [],
+                characters: {
+                    "guide": (name: "Guide", script: Some((path: "guide.rhai")),
+                        sprite: Some((asset_path: None, color: (1.0, 1.0, 1.0, 0.75), size: (16.0, 32.0)))),
+                    "runner": (name: "Runner", script: Some((path: "runner.vscript.ron"))),
+                },
+                stage: Some((size: (800.0, 540.0), background: Some(Asset("stage-art")),
+                    spawn_points: {"entry": (10.0, 20.0)})),
+                environment: Some((preset: Night, ambient_tint: Some((0.5, 0.75, 1.0)),
+                    light_intensity: Some(0.5))),
+            )"#,
+        )
+        .unwrap();
+        scene.spawn_character("guide", Some("entry")).unwrap();
+        scene.spawn_character("runner", None).unwrap();
+        let textures = SpriteTextures::resolve_with(
+            &scene,
+            |id, kind| {
+                assert_eq!(id.as_str(), "stage-art");
+                assert_eq!(kind, AssetKind::Texture2d);
+                Ok(AssetPath::from_path(Path::new("stage.png")).into_owned())
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(textures.2.as_ref().unwrap().path(), Path::new("stage.png"));
+        let mut app = headless_app_with_script_root(scene, root.clone());
+        app.insert_resource(textures);
+        app.update();
+        fs::remove_dir_all(root).unwrap();
+        assert!(app
+            .world()
+            .non_send_resource::<scripting::GameScripts>()
+            .errors()
+            .is_empty());
+        let world = app.world_mut();
+        assert_eq!(
+            world.resource::<ClearColor>().0,
+            Color::srgb(0.03, 0.04, 0.10)
+        );
+        let mut query = world.query::<(&Name, &Transform, Option<&Sprite>)>();
+        let entries: HashMap<_, _> = query
+            .iter(world)
+            .map(|(name, transform, sprite)| (name.as_str(), (transform.translation, sprite)))
+            .collect();
+        let (position, guide) = entries["Guide"];
+        assert_eq!(position, Vec3::new(15.0, 20.0, 0.0));
+        assert_eq!(guide.unwrap().color, Color::srgba(0.25, 0.375, 0.5, 0.75));
+        assert_eq!(entries["Runner"].0, Vec3::new(48.0, 0.0, 0.0));
+        let (position, background) = entries["Stage background"];
+        assert_eq!(position, Vec3::new(0.0, 0.0, -2.0));
+        assert_eq!(
+            background.unwrap().custom_size,
+            Some(Vec2::new(800.0, 540.0))
+        );
+        assert_eq!(background.unwrap().color, Color::srgb(0.25, 0.375, 0.5));
     }
 
     #[test]

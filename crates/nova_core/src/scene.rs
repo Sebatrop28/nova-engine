@@ -1,4 +1,4 @@
-use crate::{Damage, Health, Tilemap, TilemapError};
+use crate::{CharacterTemplate, Damage, Environment, Health, Stage, Tilemap, TilemapError};
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -111,7 +111,7 @@ impl SpriteFrames {
 }
 
 impl SpriteAnimation {
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if !self.clips.contains_key(&self.initial_clip) {
             return Err("initial clip must name a defined clip");
         }
@@ -234,6 +234,8 @@ pub struct SceneEntity {
     pub sprite_animation: Option<SpriteAnimation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_source: Option<AudioSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    character: Option<String>,
 }
 
 impl SceneEntity {
@@ -243,6 +245,10 @@ impl SceneEntity {
 
     pub fn parent(&self) -> Option<EntityId> {
         self.parent
+    }
+
+    pub fn character(&self) -> Option<&str> {
+        self.character.as_deref()
     }
 }
 
@@ -255,6 +261,12 @@ pub struct Scene {
     entities: Vec<SceneEntity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tilemap: Option<Tilemap>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub characters: BTreeMap<String, CharacterTemplate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
 }
 
 impl Scene {
@@ -265,6 +277,9 @@ impl Scene {
             next_entity_id: 1,
             entities: Vec::new(),
             tilemap: None,
+            characters: BTreeMap::new(),
+            stage: None,
+            environment: None,
         }
     }
 
@@ -278,6 +293,35 @@ impl Scene {
 
     pub fn entity(&self, id: EntityId) -> Option<&SceneEntity> {
         self.entities.iter().find(|entity| entity.id == id)
+    }
+
+    pub fn character_template(&self, entity: &SceneEntity) -> Option<&CharacterTemplate> {
+        self.characters.get(entity.character()?)
+    }
+
+    pub fn entity_sprite<'a>(&'a self, entity: &'a SceneEntity) -> Option<&'a Sprite> {
+        entity.sprite.as_ref().or_else(|| {
+            self.character_template(entity)
+                .and_then(|template| template.sprite.as_ref())
+        })
+    }
+
+    pub fn entity_animation<'a>(&'a self, entity: &'a SceneEntity) -> Option<&'a SpriteAnimation> {
+        entity.sprite_animation.as_ref().or_else(|| {
+            // An overridden sprite may use a different atlas from the template.
+            if entity.sprite.is_some() {
+                return None;
+            }
+            self.character_template(entity)
+                .and_then(|template| template.sprite_animation.as_ref())
+        })
+    }
+
+    pub fn entity_script<'a>(&'a self, entity: &'a SceneEntity) -> Option<&'a Script> {
+        entity.script.as_ref().or_else(|| {
+            self.character_template(entity)
+                .and_then(|template| template.script.as_ref())
+        })
     }
 
     pub fn children(&self, parent: Option<EntityId>) -> impl Iterator<Item = &SceneEntity> {
@@ -367,7 +411,39 @@ impl Scene {
             script: None,
             sprite_animation: None,
             audio_source: None,
+            character: None,
         });
+        Ok(id)
+    }
+
+    pub fn spawn_character(
+        &mut self,
+        template: &str,
+        spawn_point: Option<&str>,
+    ) -> Result<EntityId, SceneError> {
+        let definition = self
+            .characters
+            .get(template)
+            .ok_or_else(|| SceneError::UnknownCharacter(template.into()))?;
+        validate_character(template, definition)?;
+        let translation = match spawn_point {
+            Some(point) => {
+                let stage = self
+                    .stage
+                    .as_ref()
+                    .ok_or_else(|| SceneError::UnknownSpawnPoint(point.into()))?;
+                stage.validate().map_err(SceneError::InvalidStage)?;
+                *stage
+                    .spawn_points
+                    .get(point)
+                    .ok_or_else(|| SceneError::UnknownSpawnPoint(point.into()))?
+            }
+            None => [0.0, 0.0],
+        };
+        let id = self.spawn(definition.name.clone(), None)?;
+        let entity = self.entities.last_mut().expect("just spawned an entity");
+        entity.character = Some(template.into());
+        entity.transform.translation = translation;
         Ok(id)
     }
 
@@ -436,8 +512,18 @@ impl Scene {
         if let Some(tilemap) = &self.tilemap {
             tilemap.validate().map_err(SceneError::InvalidTilemap)?;
         }
+        self.validate_world()?;
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default().struct_names(false))
             .map_err(SceneError::Encode)
+    }
+
+    pub(crate) fn validate_world(&self) -> Result<(), SceneError> {
+        validate_world(
+            &self.characters,
+            &self.entities,
+            self.stage.as_ref(),
+            self.environment.as_ref(),
+        )
     }
 }
 
@@ -450,6 +536,12 @@ struct SceneFile {
     entities: Vec<SceneEntity>,
     #[serde(default)]
     tilemap: Option<Tilemap>,
+    #[serde(default)]
+    characters: BTreeMap<String, CharacterTemplate>,
+    #[serde(default)]
+    stage: Option<Stage>,
+    #[serde(default)]
+    environment: Option<Environment>,
 }
 
 impl TryFrom<SceneFile> for Scene {
@@ -543,14 +635,60 @@ impl TryFrom<SceneFile> for Scene {
         if let Some(tilemap) = &file.tilemap {
             tilemap.validate().map_err(SceneError::InvalidTilemap)?;
         }
+        validate_world(
+            &file.characters,
+            &file.entities,
+            file.stage.as_ref(),
+            file.environment.as_ref(),
+        )?;
         Ok(Self {
             version: SCENE_VERSION,
             name: file.name,
             next_entity_id: file.next_entity_id,
             entities: file.entities,
             tilemap: file.tilemap,
+            characters: file.characters,
+            stage: file.stage,
+            environment: file.environment,
         })
     }
+}
+
+fn validate_character(key: &str, template: &CharacterTemplate) -> Result<(), SceneError> {
+    if key.trim().is_empty() {
+        return Err(SceneError::InvalidCharacter(
+            key.into(),
+            "template key must not be blank",
+        ));
+    }
+    template
+        .validate()
+        .map_err(|reason| SceneError::InvalidCharacter(key.into(), reason))
+}
+
+fn validate_world(
+    characters: &BTreeMap<String, CharacterTemplate>,
+    entities: &[SceneEntity],
+    stage: Option<&Stage>,
+    environment: Option<&Environment>,
+) -> Result<(), SceneError> {
+    for (key, template) in characters {
+        validate_character(key, template)?;
+    }
+    for character in entities.iter().filter_map(SceneEntity::character) {
+        if !characters.contains_key(character) {
+            return Err(SceneError::UnknownCharacter(character.into()));
+        }
+    }
+    if let Some(stage) = stage {
+        stage.validate().map_err(SceneError::InvalidStage)?;
+    }
+    if let Some(environment) = environment {
+        environment
+            .validate()
+            .map_err(SceneError::InvalidEnvironment)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -571,6 +709,11 @@ pub enum SceneError {
     InvalidSpriteAnimation(EntityId, &'static str),
     InvalidAudioVolume(EntityId, f32),
     InvalidTilemap(TilemapError),
+    InvalidCharacter(String, &'static str),
+    UnknownCharacter(String),
+    InvalidStage(&'static str),
+    UnknownSpawnPoint(String),
+    InvalidEnvironment(&'static str),
     UnknownEntity(EntityId),
     Cycle(EntityId),
     IdExhausted,
@@ -620,6 +763,13 @@ impl fmt::Display for SceneError {
             ),
             Self::UnknownEntity(id) => write!(f, "unknown entity ID {id}"),
             Self::InvalidTilemap(error) => write!(f, "invalid scene tilemap: {error}"),
+            Self::InvalidCharacter(key, reason) => {
+                write!(f, "invalid character template {key:?}: {reason}")
+            }
+            Self::UnknownCharacter(key) => write!(f, "unknown character template {key:?}"),
+            Self::InvalidStage(reason) => write!(f, "invalid stage: {reason}"),
+            Self::UnknownSpawnPoint(point) => write!(f, "unknown stage spawn point {point:?}"),
+            Self::InvalidEnvironment(reason) => write!(f, "invalid environment: {reason}"),
             Self::Cycle(id) => write!(f, "hierarchy cycle at entity {id}"),
             Self::IdExhausted => write!(f, "scene has exhausted its entity IDs"),
         }

@@ -142,6 +142,44 @@ fn cli_generates_a_relocatable_web_project_without_a_toolchain() {
 }
 
 #[test]
+fn web_export_includes_a_stage_background_and_inherited_character_script() {
+    let sample = Sample::new();
+    let mut scene = nova_core::Scene::from_ron(
+        r#"(
+            version: 2, name: "Stage", next_entity_id: 1, entities: [],
+            stage: Some((size: (800.0, 540.0), background: Some(Path("stage.png")))),
+            characters: {
+                "relay": (name: "Relay", script: Some((path: "scripts/relay.rhai"))),
+            },
+        )"#,
+    )
+    .unwrap();
+    scene.spawn_character("relay", None).unwrap();
+    sample.write(ENTRY, scene.to_ron().unwrap());
+    let error = export_wasm(&sample.manifest, &sample.bundle).unwrap_err();
+    assert!(error.to_string().contains("stage background"), "{error}");
+    let background = "scenes/Relay Area/stage.png";
+    let image = fs::read(sample.project.join(TEXTURE)).unwrap();
+    fs::write(sample.project.join(background), &image).unwrap();
+    export_wasm(&sample.manifest, &sample.bundle).unwrap();
+    assert_eq!(fs::read(sample.bundle.join(background)).unwrap(), image);
+    let content = fs::read_to_string(
+        sample
+            .bundle
+            .join("build/crates/nova_runtime/src/web_content.rs"),
+    )
+    .unwrap();
+    assert!(
+        content.contains("scenes/Relay Area/scripts/relay.rhai"),
+        "{content}"
+    );
+    assert!(sample
+        .bundle
+        .join("build/crates/nova_core/src/world.rs")
+        .is_file());
+}
+
+#[test]
 fn web_export_accepts_a_project_without_assets_or_scripts() {
     let sample = Sample::new();
     sample.write(ENTRY, include_str!("../../../assets/scenes/sample.ron"));

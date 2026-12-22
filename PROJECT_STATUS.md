@@ -4,6 +4,11 @@ The editor localizes its interface and editor-owned feedback in English,
 Spanish, Portuguese, French, and German. Names and text already saved in
 projects, and diagnostics received from the runtime or exporter, are unchanged.
 
+Scene RON supports reusable character templates, stage backgrounds and spawn
+points, and atmosphere presets with per-scene overrides. The runtime and
+exporters use these settings; editor panels are a follow-up. See
+[Character templates, stages, and atmosphere](ARCHITECTURE.md#character-templates-stages-and-atmosphere).
+
 ## v0.3.0-alpha (prerelease)
 
 The RPG integration connects the editor's map and database panels, localized
