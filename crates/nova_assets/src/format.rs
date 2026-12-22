@@ -42,6 +42,13 @@ impl AssetFormat {
     }
 }
 
+pub fn validate_png(path: &Path) -> Result<(), AssetError> {
+    if AssetFormat::for_path(path) != Some(AssetFormat::Png) {
+        return Err(AssetError::UnsupportedFormat(path.to_path_buf()));
+    }
+    AssetFormat::Png.read_metadata(path).map(|_| ())
+}
+
 fn png_metadata(header: &[u8]) -> Option<AssetMetadata> {
     if header.len() < 33 || !header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") {
         return None;

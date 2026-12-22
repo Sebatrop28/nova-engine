@@ -410,6 +410,8 @@ fn validate_scene(
                     nova_assets::resolve_legacy_texture_path(directory, relative),
                 )?;
                 require_file(&texture, &context)?;
+                nova_assets::validate_png(&texture)
+                    .map_err(|error| ExportError(format!("{context}: expected a PNG: {error}")))?;
                 if let Some(paths) = packaged {
                     paths.require_exact_path(&texture, &context)?;
                 }

@@ -180,6 +180,33 @@ fn web_export_includes_a_stage_background_and_inherited_character_script() {
 }
 
 #[test]
+fn web_export_rejects_non_png_stage_backgrounds() {
+    let sample = Sample::new();
+    for name in ["stage.jpg", "stage.png"] {
+        sample.write(
+            ENTRY,
+            format!(
+                "(version: 2, name: \"Stage\", next_entity_id: 1, entities: [],
+                    stage: Some((size: (800.0, 540.0), background: Some(Path(\"{name}\")))))"
+            ),
+        );
+        fs::write(
+            sample.project.join("scenes/Relay Area").join(name),
+            [0xff, 0xd8, 0xff, 0xe0],
+        )
+        .unwrap();
+        let error = export_wasm(&sample.manifest, &sample.bundle).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("stage background: expected a PNG"),
+            "{error}"
+        );
+        assert!(!sample.bundle.exists());
+    }
+}
+
+#[test]
 fn web_export_accepts_a_project_without_assets_or_scripts() {
     let sample = Sample::new();
     sample.write(ENTRY, include_str!("../../../assets/scenes/sample.ron"));
