@@ -182,7 +182,8 @@ pub(crate) fn pack_frames_to_sheet(frames: &[RgbaFrame]) -> Result<PackedSheet, 
         return Err("animation frames must have positive dimensions".into());
     }
     let count = frames.len() as u32;
-    let columns = count.min(8);
+    let max_cols = (MAX_SHEET_DIMENSION / cell_w).max(1);
+    let columns = count.min(8).min(max_cols);
     let rows = count.div_ceil(columns);
     let sheet_w = cell_w
         .checked_mul(columns)
