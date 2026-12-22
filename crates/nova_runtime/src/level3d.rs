@@ -9,12 +9,14 @@ use bevy::{
     prelude::*,
 };
 use nova_core::{
-    ActionAnimation3d, Camera3dConfig, Camera3dPreset, Character3d, CharacterAction3d, Level3d,
-    Material3d, ModelAsset3d, Shape3d, Terrain3d,
+    Camera3dConfig, Camera3dPreset, Character3d, CharacterAction3d, Level3d, Material3d,
+    ModelAsset3d, Shape3d, Terrain3d,
 };
-use nova_runtime::model3d::{model_transform, ModelVisual3d};
+use nova_runtime::model3d::{
+    load_gltf, model_transform, spawn_mannequin, ModelVisual3d, Playback3d,
+};
 use nova_scripting::InputSnapshot;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Component)]
 struct Ground3d;
@@ -28,9 +30,14 @@ struct Collidable3d;
 #[derive(Component)]
 struct Player3d {
     config: Character3d,
+    visual: Entity,
+    playback: BTreeMap<CharacterAction3d, Playback3d>,
     action: Option<CharacterAction3d>,
     timed_action: Option<(CharacterAction3d, f32)>,
 }
+
+#[derive(Component)]
+struct Npc3d;
 
 #[derive(Component)]
 struct Follow3d(Vec3);
@@ -145,28 +152,94 @@ pub(super) fn spawn(
     }
     spawn_objects(commands, level, &mut assets, server);
     if let Some(character) = &level.character {
-        let mut entity = commands.spawn((
+        let (root, visual) = spawn_character(commands, character, &mut assets, server);
+        commands.entity(root).insert(Player3d {
+            config: character.clone(),
+            visual,
+            playback: character
+                .animations
+                .iter()
+                .map(|(&action, animation)| {
+                    (
+                        action,
+                        Playback3d::load(animation, |asset| {
+                            server.map(|server| load_gltf(server, model_path(asset)))
+                        }),
+                    )
+                })
+                .collect(),
+            action: None,
+            timed_action: None,
+        });
+    }
+    for npc in &level.npcs {
+        use CharacterAction3d::{Idle, Walk, Wave};
+        let (root, visual) = spawn_character(commands, npc, &mut assets, server);
+        commands.entity(root).insert(Npc3d);
+        let animation = [Idle, Wave, Walk]
+            .into_iter()
+            .find_map(|action| npc.animations.get(&action));
+        let playback = animation.map(|animation| {
+            Playback3d::load(animation, |asset| {
+                server.map(|server| load_gltf(server, model_path(asset)))
+            })
+        });
+        commands
+            .entity(visual)
+            .queue(move |mut entity: EntityWorldMut| {
+                if let Some(mut visual) = entity.get_mut::<ModelVisual3d>() {
+                    visual.play(playback);
+                }
+            });
+    }
+}
+
+fn spawn_character(
+    commands: &mut Commands,
+    character: &Character3d,
+    assets: &mut Option<(&mut Assets<Mesh>, &mut Assets<StandardMaterial>)>,
+    server: Option<&AssetServer>,
+) -> (Entity, Entity) {
+    let root = commands
+        .spawn((
             #[cfg(nova_runtime_rpg)]
             super::rpg_runtime::SceneOwned,
-            Name::new("3D character"),
+            Name::new(if character.name.is_empty() {
+                "3D character".into()
+            } else {
+                character.name.clone()
+            }),
             model_transform(&character.transform),
             Visibility::default(),
-            Player3d {
-                config: character.clone(),
-                action: None,
-                timed_action: None,
-            },
-        ));
-        if let Some((_, materials)) = assets {
-            attach_model(
-                &mut entity,
-                &character.model,
-                server,
+        ))
+        .id();
+    let mut visual = commands.spawn((ChildOf(root), Transform::IDENTITY, Visibility::default()));
+    match assets {
+        Some((_, materials)) if character.model.is_some() && server.is_some() => {
+            if let Some(model) = &character.model {
+                attach_model(
+                    &mut visual,
+                    model,
+                    server,
+                    materials,
+                    &Material3d::default(),
+                );
+            }
+        }
+        Some((meshes, materials)) if character.model.is_none() => {
+            spawn_mannequin(
+                &mut visual,
+                meshes,
                 materials,
-                &Material3d::default(),
+                character.color,
+                RenderLayers::default(),
             );
         }
+        _ => {
+            visual.insert(ModelVisual3d::empty(RenderLayers::default()));
+        }
     }
+    (root, visual.id())
 }
 
 fn spawn_objects(
@@ -215,7 +288,7 @@ fn attach_model(
         ModelVisual3d::attach(
             entity,
             server,
-            AssetPath::from(model.path.clone()).with_source(super::MODEL_SOURCE),
+            model_path(model),
             format,
             if format.supports_animation() {
                 Handle::default()
@@ -225,6 +298,14 @@ fn attach_model(
             RenderLayers::default(),
         );
     }
+}
+
+fn model_path(model: &ModelAsset3d) -> AssetPath<'static> {
+    #[cfg(target_arch = "wasm32")]
+    let path = super::web::url_path(&model.path);
+    #[cfg(not(target_arch = "wasm32"))]
+    let path = AssetPath::from(model.path.clone());
+    path.with_source(super::MODEL_SOURCE)
 }
 
 pub(super) fn install(app: &mut App) {
@@ -242,14 +323,15 @@ type AnimationAssets<'w> = (
 );
 
 fn update_player(
-    mut players: Query<(&mut Player3d, &mut Transform, Option<&mut ModelVisual3d>)>,
+    mut players: Query<(&mut Player3d, &mut Transform)>,
+    mut visuals: Query<&mut ModelVisual3d>,
     input: Res<super::input::GameInput>,
     map: Res<super::input::GameInputMap>,
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     (models, clips): AnimationAssets,
 ) {
-    use CharacterAction3d::{Attack, Idle, Interact, Walk};
+    use CharacterAction3d::{Attack, Idle, Interact, Jump, Run, Walk, Wave};
     let axis = |negative, positive| input.0.axis(negative, positive) as f32;
     let direction = Vec3::new(
         axis("move_left", "move_right"),
@@ -263,21 +345,39 @@ fn update_player(
     let attack_held = input.0.pressed("attack") || (!has_attack && keyboard.pressed(KeyCode::KeyF));
     let interact_edge = input.0.just_pressed("interact") || input.0.just_pressed("action");
     let interact_held = input.0.pressed("interact") || input.0.pressed("action");
+    let edge = |name, fallback| {
+        input.0.just_pressed(name)
+            || (!map.0.bindings.contains_key(name) && keyboard.just_pressed(fallback))
+    };
+    let held = |name, fallback| {
+        input.0.pressed(name) || (!map.0.bindings.contains_key(name) && keyboard.pressed(fallback))
+    };
+    let running = held("run", KeyCode::ShiftLeft)
+        || (!map.0.bindings.contains_key("run") && keyboard.pressed(KeyCode::ShiftRight));
     let dt = time.delta_secs();
-    for (mut player, mut transform, mut model) in &mut players {
+    for (mut player, mut transform) in &mut players {
+        let mut model = visuals.get_mut(player.visual).ok();
         let mut restart = false;
         if let Some((_, remaining)) = &mut player.timed_action {
             *remaining -= dt;
         }
-        for (action, edge) in [(Attack, attack_edge), (Interact, interact_edge)] {
+        for (action, edge) in [
+            (Attack, attack_edge),
+            (Interact, interact_edge),
+            (Jump, edge("jump", KeyCode::Space)),
+            (Wave, edge("wave", KeyCode::KeyG)),
+        ] {
             if !edge {
                 continue;
             }
             let Some(animation) = player.config.animations.get(&action) else {
                 continue;
             };
-            let duration = model.as_ref().and_then(|model| {
-                model.duration(animation.clip, models.as_deref()?, clips.as_deref()?)
+            let duration = model.as_deref().and_then(|model| {
+                player
+                    .playback
+                    .get(&action)?
+                    .duration(model, models.as_deref(), clips.as_deref())
             });
             if let Some(duration) = duration {
                 player.timed_action = Some((action, duration / animation.speed));
@@ -289,6 +389,8 @@ fn update_player(
             let held = match action {
                 Attack => attack_held,
                 Interact => interact_held,
+                Jump => held("jump", KeyCode::Space),
+                Wave => held("wave", KeyCode::KeyG),
                 _ => false,
             };
             if remaining <= 0.0 && !(held && player.config.animations[&action].repeat) {
@@ -298,10 +400,15 @@ fn update_player(
         let action = if let Some((action, _)) = player.timed_action {
             action
         } else if direction != Vec3::ZERO && player.config.movement_speed > 0.0 {
-            transform.translation += direction * (player.config.movement_speed * dt);
+            let multiplier = if running { 1.6 } else { 1.0 };
+            transform.translation += direction * (multiplier * player.config.movement_speed * dt);
             transform.rotation = Quat::from_rotation_y(direction.x.atan2(direction.z))
                 * model_transform(&player.config.transform).rotation;
-            Walk
+            if running && player.config.animations.contains_key(&Run) {
+                Run
+            } else {
+                Walk
+            }
         } else {
             Idle
         };
@@ -314,8 +421,9 @@ fn update_player(
         };
         if selected != player.action || restart {
             player.action = selected;
-            let animation: Option<ActionAnimation3d> =
-                selected.map(|action| player.config.animations[&action]);
+            let animation = selected
+                .and_then(|action| player.playback.get(&action))
+                .cloned();
             if let Some(model) = &mut model {
                 model.play(animation);
             }
@@ -455,7 +563,7 @@ fn alpha_mode(color: [f32; 4]) -> AlphaMode {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use nova_core::{Object3d, Scene};
+    use nova_core::{CharacterRole3d, Object3d, Scene};
 
     #[test]
     fn headless_3d_level_has_camera_fog_sun_ground_and_props() {
@@ -550,6 +658,37 @@ mod tests {
                 .resource::<Assets<StandardMaterial>>()
                 .get(material)
                 .is_some());
+        }
+    }
+
+    #[test]
+    fn spawns_player_and_each_npc_with_separate_visual_pivots() {
+        let mut scene = Scene::new("3D characters");
+        let level = scene.level_3d.insert(Level3d::default());
+        level.character = Some(Character3d::mannequin("Hero", CharacterRole3d::Player));
+        for (name, x) in [("Guide", 2.0), ("Shopkeeper", 4.0)] {
+            let mut npc = Character3d::mannequin(name, CharacterRole3d::Npc);
+            npc.transform.position[0] = x;
+            level.npcs.push(npc);
+        }
+        let mut app = crate::headless_app(scene);
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        app.update();
+        let world = app.world_mut();
+        let (player, state) = world.query::<(Entity, &Player3d)>().single(world).unwrap();
+        assert_eq!(state.action, Some(CharacterAction3d::Idle));
+        assert_eq!(world.get::<ChildOf>(state.visual).unwrap().parent(), player);
+        let mut npcs: Vec<_> = world
+            .query_filtered::<(&Transform, &Children), With<Npc3d>>()
+            .iter(world)
+            .map(|(transform, children)| (transform.translation.x, children[0]))
+            .collect();
+        npcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(npcs.iter().map(|(x, _)| *x).collect::<Vec<_>>(), [2.0, 4.0]);
+        for (_, pivot) in npcs {
+            assert!(world.get::<ModelVisual3d>(pivot).is_some());
+            assert!(!world.get::<Children>(pivot).unwrap().is_empty());
         }
     }
 

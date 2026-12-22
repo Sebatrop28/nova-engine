@@ -1,4 +1,5 @@
 use crate::model3d::ModelAsset3d;
+use crate::MechanicAttachment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,6 +12,8 @@ pub struct Level3d {
     pub objects: Vec<Object3d>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<Character3d>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npcs: Vec<Character3d>,
 }
 
 impl Level3d {
@@ -89,6 +92,9 @@ impl Level3d {
                 .validate()
                 .map_err(|e| format!("character: {e}"))?;
         }
+        for (index, npc) in self.npcs.iter().enumerate() {
+            npc.validate().map_err(|e| format!("NPC {index}: {e}"))?;
+        }
         Ok(())
     }
 
@@ -96,7 +102,11 @@ impl Level3d {
         self.objects
             .iter()
             .filter_map(|object| object.model.as_ref())
-            .chain(self.character.iter().map(|character| &character.model))
+            .chain(self.characters().flat_map(Character3d::models))
+    }
+
+    pub fn characters(&self) -> impl Iterator<Item = &Character3d> {
+        self.character.iter().chain(&self.npcs)
     }
 }
 
@@ -396,42 +406,207 @@ impl Default for Object3d {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Character3d {
-    pub model: ModelAsset3d,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: CharacterRole3d,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_model"
+    )]
+    pub model: Option<ModelAsset3d>,
+    #[serde(default = "default_mannequin_color")]
+    pub color: [f32; 4],
     #[serde(default)]
     pub transform: Transform3d,
     #[serde(default = "default_movement_speed")]
     pub movement_speed: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub animations: BTreeMap<CharacterAction3d, ActionAnimation3d>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicAttachment>,
 }
 
 impl Character3d {
     pub fn new(model: ModelAsset3d) -> Self {
         Self {
-            model,
-            transform: Transform3d::default(),
-            movement_speed: default_movement_speed(),
-            animations: BTreeMap::new(),
+            model: Some(model),
+            ..Self::mannequin("", CharacterRole3d::Player)
         }
     }
 
-    fn validate(&self) -> Result<(), String> {
-        let format = self.model.format()?;
+    pub fn mannequin(name: impl Into<String>, role: CharacterRole3d) -> Self {
+        Self {
+            name: name.into(),
+            role,
+            template_id: None,
+            model: None,
+            color: default_mannequin_color(),
+            transform: Transform3d::default(),
+            movement_speed: default_movement_speed(),
+            animations: CharacterAction3d::ALL
+                .into_iter()
+                .map(|action| (action, ActionAnimation3d::preset(action)))
+                .collect(),
+            mechanics: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let format = self.model.as_ref().map(ModelAsset3d::format).transpose()?;
         self.transform.validate()?;
+        if !self.color.into_iter().all(unit) {
+            return Err("character color must be in 0..=1".into());
+        }
         if !self.movement_speed.is_finite() || self.movement_speed < 0.0 {
             return Err("movement speed must be finite and nonnegative".into());
         }
-        if !format.supports_animation() && !self.animations.is_empty() {
-            return Err("only glTF and GLB models support animations".into());
+        for animation in self.animations.values() {
+            if !positive(animation.speed) {
+                return Err("animation speeds must be positive and finite".into());
+            }
+            match &animation.source {
+                AnimationSource3d::EmbeddedClip(_)
+                    if !format.is_some_and(|f| f.supports_animation()) =>
+                {
+                    return Err(
+                        "only glTF and GLB models support animations from embedded clips".into(),
+                    );
+                }
+                AnimationSource3d::ExternalClip { asset, .. }
+                    if !asset.format()?.supports_animation() =>
+                {
+                    return Err("external animation clips must use a glTF or GLB asset".into());
+                }
+                _ => {}
+            }
         }
-        if !self
-            .animations
-            .values()
-            .all(|animation| positive(animation.speed))
-        {
-            return Err("animation speeds must be positive and finite".into());
+        for attachment in &self.mechanics {
+            attachment
+                .validate_standalone()
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    pub fn models(&self) -> impl Iterator<Item = &ModelAsset3d> {
+        self.model
+            .iter()
+            .chain(
+                self.animations
+                    .values()
+                    .filter_map(|animation| match &animation.source {
+                        AnimationSource3d::ExternalClip { asset, .. } => Some(asset),
+                        _ => None,
+                    }),
+            )
+    }
+}
+
+fn deserialize_optional_model<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelAsset3d>, D::Error> {
+    use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+
+    struct OptionalModel;
+    impl<'de> Visitor<'de> for OptionalModel {
+        type Value = Option<ModelAsset3d>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a model, Some(model), or None")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            ModelAsset3d::deserialize(MapAccessDeserializer::new(map)).map(Some)
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+            ModelAsset3d::deserialize(de).map(Some)
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(OptionalModel)
+}
+
+fn default_mannequin_color() -> [f32; 4] {
+    [0.24, 0.66, 0.88, 1.0]
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum CharacterRole3d {
+    #[default]
+    Player,
+    Npc,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CharacterTemplate3d {
+    pub name: String,
+    pub role: CharacterRole3d,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_model"
+    )]
+    pub model: Option<ModelAsset3d>,
+    pub color: [f32; 4],
+    pub transform: Transform3d,
+    pub movement_speed: f32,
+    pub animations: BTreeMap<CharacterAction3d, ActionAnimation3d>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mechanics: Vec<MechanicAttachment>,
+}
+
+impl Default for CharacterTemplate3d {
+    fn default() -> Self {
+        Self::from_character(&Character3d::mannequin(
+            "Character",
+            CharacterRole3d::Player,
+        ))
+    }
+}
+
+impl CharacterTemplate3d {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("template name must not be blank".into());
+        }
+        self.to_character("", [0.0; 3]).validate()
+    }
+
+    pub fn to_character(&self, template_id: impl Into<String>, position: [f32; 3]) -> Character3d {
+        let mut transform = self.transform.clone();
+        transform.position = std::array::from_fn(|i| transform.position[i] + position[i]);
+        Character3d {
+            name: self.name.clone(),
+            role: self.role,
+            template_id: Some(template_id.into()),
+            model: self.model.clone(),
+            color: self.color,
+            transform,
+            movement_speed: self.movement_speed,
+            animations: self.animations.clone(),
+            mechanics: self.mechanics.clone(),
+        }
+    }
+
+    pub fn from_character(character: &Character3d) -> Self {
+        Self {
+            name: character.name.clone(),
+            role: character.role,
+            model: character.model.clone(),
+            color: character.color,
+            transform: character.transform.clone(),
+            movement_speed: character.movement_speed,
+            animations: character.animations.clone(),
+            mechanics: character.mechanics.clone(),
+        }
     }
 }
 
@@ -451,7 +626,7 @@ fn character_models_and_action_settings_round_trip() {
     character.animations.insert(
         CharacterAction3d::Walk,
         ActionAnimation3d {
-            clip: 2,
+            source: AnimationSource3d::EmbeddedClip(2),
             repeat: true,
             speed: 0.8,
         },
@@ -459,31 +634,303 @@ fn character_models_and_action_settings_round_trip() {
     level.validate().unwrap();
     let encoded = ron::to_string(&level).unwrap();
     assert_eq!(ron::from_str::<Level3d>(&encoded).unwrap(), level);
-    level.character.as_mut().unwrap().model.path = "models/hero.obj".into();
+    level
+        .character
+        .as_mut()
+        .unwrap()
+        .model
+        .as_mut()
+        .unwrap()
+        .path = "models/hero.obj".into();
     assert!(level.validate().unwrap_err().contains("support animations"));
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_character_model_and_clip_are_read_without_option_wrappers() {
+    let character: Character3d = ron::from_str(
+        r#"(model: (path: "models/hero.glb"), animations: {Walk: (clip: 2, repeat: true, speed: 0.8)})"#,
+    )
+    .unwrap();
+    assert_eq!(character.model.as_ref().unwrap().path, "models/hero.glb");
+    assert_eq!(character.role, CharacterRole3d::Player);
+    assert_eq!(
+        character.animations[&CharacterAction3d::Walk],
+        ActionAnimation3d {
+            source: AnimationSource3d::EmbeddedClip(2),
+            repeat: true,
+            speed: 0.8
+        }
+    );
+    assert!(ron::from_str::<Character3d>("(model: None)")
+        .unwrap()
+        .model
+        .is_none());
+    assert!(ron::from_str::<ActionAnimation3d>("(repeat: true, speed: 1.0)").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn scene_round_trips_templates_and_multiple_placements() {
+    let mut scene = crate::Scene::new("3D library");
+    let mut template =
+        CharacterTemplate3d::from_character(&Character3d::mannequin("Guide", CharacterRole3d::Npc));
+    template.transform.position = [1.0, 0.0, 0.0];
+    template.model = Some(ModelAsset3d {
+        path: "models/static.obj".into(),
+    });
+    template
+        .animations
+        .get_mut(&CharacterAction3d::Wave)
+        .unwrap()
+        .source = AnimationSource3d::ExternalClip {
+        asset: ModelAsset3d {
+            path: "models/wave.glb".into(),
+        },
+        clip: 0,
+    };
+    scene.characters_3d.insert("guide".into(), template.clone());
+    let level = scene.level_3d.insert(Level3d::default());
+    level
+        .npcs
+        .push(template.to_character("guide", [0.0, 0.0, 2.0]));
+    level
+        .npcs
+        .push(template.to_character("guide", [3.0, 0.0, 0.0]));
+    assert_eq!(level.npcs[1].transform.position, [4.0, 0.0, 0.0]);
+    assert_eq!(
+        level
+            .models()
+            .map(|model| model.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "models/static.obj",
+            "models/wave.glb",
+            "models/static.obj",
+            "models/wave.glb"
+        ]
+    );
+    assert_eq!(
+        crate::Scene::from_ron(&scene.to_ron().unwrap()).unwrap(),
+        scene
+    );
+    let invalid = scene.characters_3d.get_mut("guide").unwrap();
+    invalid.name.clear();
+    assert!(scene
+        .to_ron()
+        .unwrap_err()
+        .to_string()
+        .contains("template name"));
+}
+
+#[cfg(test)]
+#[test]
+fn all_presets_move_and_have_a_neutral_boundary() {
+    let mut poses = Vec::new();
+    for (action, preset) in CharacterAction3d::ALL
+        .into_iter()
+        .zip(PresetAnimation3d::ALL)
+    {
+        assert_eq!(PresetAnimation3d::default_for(action), preset);
+        assert_eq!(preset.sample(0.0), PresetPose3d::default());
+        assert_eq!(preset.sample(preset.duration()), PresetPose3d::default());
+        let sample = preset.sample(preset.duration() * 0.36);
+        assert_ne!(sample, PresetPose3d::default());
+        assert!(!poses.contains(&sample));
+        poses.push(sample);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum CharacterAction3d {
     Idle,
     Walk,
+    Run,
+    Jump,
     Attack,
     Interact,
+    Wave,
 }
 
 impl CharacterAction3d {
-    pub const ALL: [Self; 4] = [Self::Idle, Self::Walk, Self::Attack, Self::Interact];
+    pub const ALL: [Self; 7] = [
+        Self::Idle,
+        Self::Walk,
+        Self::Run,
+        Self::Jump,
+        Self::Attack,
+        Self::Interact,
+        Self::Wave,
+    ];
 
     pub fn repeats_by_default(self) -> bool {
-        matches!(self, Self::Idle | Self::Walk)
+        matches!(self, Self::Idle | Self::Walk | Self::Run | Self::Wave)
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum AnimationSource3d {
+    Preset(PresetAnimation3d),
+    EmbeddedClip(usize),
+    ExternalClip { asset: ModelAsset3d, clip: usize },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(try_from = "ActionAnimation3dWire")]
 pub struct ActionAnimation3d {
-    pub clip: usize,
+    pub source: AnimationSource3d,
     pub repeat: bool,
     pub speed: f32,
+}
+
+impl ActionAnimation3d {
+    pub fn preset(action: CharacterAction3d) -> Self {
+        Self {
+            source: AnimationSource3d::Preset(PresetAnimation3d::default_for(action)),
+            repeat: action.repeats_by_default(),
+            speed: 1.0,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ActionAnimation3dWire {
+    #[serde(default, deserialize_with = "present")]
+    source: Option<AnimationSource3d>,
+    #[serde(default, deserialize_with = "present")]
+    clip: Option<usize>,
+    repeat: bool,
+    speed: f32,
+}
+
+impl TryFrom<ActionAnimation3dWire> for ActionAnimation3d {
+    type Error = &'static str;
+
+    fn try_from(wire: ActionAnimation3dWire) -> Result<Self, Self::Error> {
+        let source = wire
+            .source
+            .or_else(|| wire.clip.map(AnimationSource3d::EmbeddedClip))
+            .ok_or("animation must specify a source or a legacy clip index")?;
+        Ok(Self {
+            source,
+            repeat: wire.repeat,
+            speed: wire.speed,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PresetAnimation3d {
+    Idle,
+    Walk,
+    Run,
+    Jump,
+    Attack,
+    Interact,
+    Wave,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresetPose3d {
+    pub translation: [f32; 3],
+    pub rotation_degrees: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+impl Default for PresetPose3d {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation_degrees: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+impl PresetAnimation3d {
+    pub const ALL: [Self; 7] = [
+        Self::Idle,
+        Self::Walk,
+        Self::Run,
+        Self::Jump,
+        Self::Attack,
+        Self::Interact,
+        Self::Wave,
+    ];
+
+    pub fn default_for(action: CharacterAction3d) -> Self {
+        match action {
+            CharacterAction3d::Idle => Self::Idle,
+            CharacterAction3d::Walk => Self::Walk,
+            CharacterAction3d::Run => Self::Run,
+            CharacterAction3d::Jump => Self::Jump,
+            CharacterAction3d::Attack => Self::Attack,
+            CharacterAction3d::Interact => Self::Interact,
+            CharacterAction3d::Wave => Self::Wave,
+        }
+    }
+
+    pub fn duration(self) -> f32 {
+        match self {
+            Self::Idle => 2.4,
+            Self::Walk => 0.86,
+            Self::Run => 0.52,
+            Self::Jump => 0.72,
+            Self::Attack => 0.60,
+            Self::Interact => 0.90,
+            Self::Wave => 1.20,
+        }
+    }
+
+    pub fn sample(self, time_secs: f32) -> PresetPose3d {
+        if !time_secs.is_finite() || time_secs <= 0.0 || time_secs >= self.duration() {
+            return PresetPose3d::default();
+        }
+        let t = time_secs / self.duration();
+        let phase = t * std::f32::consts::TAU;
+        let sway = phase.sin();
+        let envelope = (0.5 - 0.5 * phase.cos()).max(0.0);
+        let stride = sway * sway;
+        let mut pose = PresetPose3d::default();
+        match self {
+            Self::Idle => {
+                pose.translation[1] = 0.04 * envelope;
+                pose.scale[1] += 0.025 * envelope;
+                pose.rotation_degrees[2] = 3.0 * sway;
+            }
+            Self::Walk => {
+                pose.translation = [0.05 * sway, 0.13 * stride, 0.0];
+                pose.rotation_degrees = [5.0 * stride, -6.0 * sway, 7.0 * sway];
+            }
+            Self::Run => {
+                pose.translation = [0.06 * sway, 0.24 * stride, 0.05 * stride];
+                pose.rotation_degrees = [14.0 * stride, -10.0 * sway, 9.0 * sway];
+            }
+            Self::Jump => {
+                pose.translation[1] = 0.95 * envelope;
+                let stretch = 0.18 * envelope - 0.16 * stride;
+                pose.scale = [1.0 - 0.5 * stretch, 1.0 + stretch, 1.0 - 0.5 * stretch];
+            }
+            Self::Attack => {
+                let lunge = envelope - 0.85 * sway * stride;
+                pose.translation[2] = 0.45 * lunge;
+                pose.rotation_degrees = [13.0 * lunge, -40.0 * sway * envelope, 6.0 * sway];
+            }
+            Self::Interact => {
+                pose.translation = [0.0, -0.04 * envelope, 0.12 * envelope];
+                pose.rotation_degrees[0] = 23.0 * envelope;
+            }
+            Self::Wave => {
+                pose.translation[1] = 0.08 * envelope;
+                pose.rotation_degrees = [
+                    0.0,
+                    10.0 * envelope,
+                    (10.0 + 12.0 * (phase * 3.0).sin()) * envelope,
+                ];
+            }
+        }
+        pose
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]

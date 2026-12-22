@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Cursor},
+    io::{self, Cursor, Write},
     path::{Path, PathBuf},
 };
 
@@ -24,7 +24,12 @@ impl ModelAsset3d {
     pub fn inspect(&self, root: &Path) -> Result<ModelInfo3d, String> {
         let format = self.format()?;
         let path = asset_path(root, &self.path)?;
-        read_model(&path, format).map(|(info, _)| info)
+        read_asset(&path, format, AssetUse::Model).map(|asset| asset.info)
+    }
+
+    pub fn inspect_animation(&self, root: &Path) -> Result<ModelInfo3d, String> {
+        let path = asset_path(root, &self.path)?;
+        read_asset(&path, self.format()?, AssetUse::Animation).map(|asset| asset.info)
     }
 }
 
@@ -100,6 +105,31 @@ impl ModelInfo3d {
 }
 
 pub fn import_model(root: &Path, source: &Path) -> Result<(ModelAsset3d, ModelInfo3d), String> {
+    import_asset(root, source, AssetUse::Model)
+}
+
+pub fn import_animation(root: &Path, source: &Path) -> Result<(ModelAsset3d, ModelInfo3d), String> {
+    import_asset(root, source, AssetUse::AnimationImport)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AssetUse {
+    Model,
+    Animation,
+    AnimationImport,
+}
+
+struct ReadAsset {
+    info: ModelInfo3d,
+    dependencies: BTreeSet<String>,
+    normalized: Option<Vec<u8>>,
+}
+
+fn import_asset(
+    root: &Path,
+    source: &Path,
+    asset_use: AssetUse,
+) -> Result<(ModelAsset3d, ModelInfo3d), String> {
     let format = ModelFormat3d::of(source)?;
     let parent = source.parent().ok_or("model has no containing directory")?;
     let stem = source
@@ -107,7 +137,11 @@ pub fn import_model(root: &Path, source: &Path) -> Result<(ModelAsset3d, ModelIn
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .ok_or("model filename must be valid UTF-8")?;
-    let (info, dependencies) = read_model(source, format)?;
+    let ReadAsset {
+        info,
+        dependencies,
+        normalized,
+    } = read_asset(source, format, asset_use)?;
     let slug: String = stem
         .chars()
         .take(64)
@@ -159,7 +193,14 @@ pub fn import_model(root: &Path, source: &Path) -> Result<(ModelAsset3d, ModelIn
             fs::create_dir_all(parent).map_err(|error| file_error(parent, error))?;
             copy_new(&input, &output)?;
         }
-        copy_new(source, &directory.join(&filename))
+        let output = directory.join(&filename);
+        if let Some(bytes) = normalized {
+            fs::File::create_new(&output)
+                .and_then(|mut file| file.write_all(&bytes))
+                .map_err(|error| file_error(&output, error))
+        } else {
+            copy_new(source, &output)
+        }
     })();
     if let Err(error) = copied {
         let _ = fs::remove_dir_all(&directory);
@@ -180,10 +221,14 @@ fn copy_new(source: &Path, output: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_model(
+fn read_asset(
     path: &Path,
     format: ModelFormat3d,
-) -> Result<(ModelInfo3d, BTreeSet<String>), String> {
+    asset_use: AssetUse,
+) -> Result<ReadAsset, String> {
+    if asset_use != AssetUse::Model && !format.supports_animation() {
+        return Err("external animation clips must use a glTF or GLB asset".into());
+    }
     let bytes = fs::read(path).map_err(|error| file_error(path, error))?;
     if format == ModelFormat3d::Obj {
         let mut info = ModelInfo3d::default();
@@ -196,12 +241,24 @@ fn read_model(
                 info.add(vertices, [0.78, 0.78, 0.82, 1.0])?;
             }
         }
-        return Ok((info, BTreeSet::new()));
+        return Ok(ReadAsset {
+            info,
+            dependencies: BTreeSet::new(),
+            normalized: None,
+        });
     }
     if (format == ModelFormat3d::Glb) != bytes.starts_with(b"glTF") {
         return Err("model bytes do not match the GLB/glTF file extension".into());
     }
-    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let mut gltf = gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let normalized = if asset_use == AssetUse::AnimationImport && gltf.scenes().next().is_none() {
+        let root = gltf.document.into_json();
+        let (document, bytes) = animation_scene(root, format, gltf.blob.as_deref())?;
+        gltf.document = document;
+        Some(bytes)
+    } else {
+        None
+    };
     for mesh in gltf.meshes() {
         for primitive in mesh.primitives() {
             let mode = primitive.mode();
@@ -244,11 +301,43 @@ fn read_model(
             }
         }
     }
+    let mut info = ModelInfo3d::default();
+    if asset_use != AssetUse::Model {
+        let mut nodes = BTreeSet::new();
+        let mut pending: Vec<_> = gltf.scenes().flat_map(|scene| scene.nodes()).collect();
+        while let Some(node) = pending.pop() {
+            if nodes.insert(node.index()) {
+                pending.extend(node.children());
+            }
+        }
+        info.clips = gltf
+            .animations()
+            .filter(|clip| {
+                clip.channels().any(|channel| {
+                    let reader =
+                        channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+                    nodes.contains(&channel.target().node().index())
+                        && reader
+                            .read_inputs()
+                            .is_some_and(|mut inputs| inputs.next().is_some())
+                        && reader.read_outputs().is_some()
+                })
+            })
+            .map(|clip| (clip.index(), clip.name().map(str::to_owned)))
+            .collect();
+        if info.clips.is_empty() {
+            return Err("file contains no playable glTF animation clips".into());
+        }
+        return Ok(ReadAsset {
+            info,
+            dependencies,
+            normalized,
+        });
+    }
     let scene = gltf
         .default_scene()
         .or_else(|| gltf.scenes().next())
         .ok_or("model has no scene")?;
-    let mut info = ModelInfo3d::default();
     let mut scene_nodes = BTreeSet::new();
     let mut ancestors = BTreeSet::new();
     for node in scene.nodes() {
@@ -272,7 +361,55 @@ fn read_model(
         })
         .map(|clip| (clip.index(), clip.name().map(str::to_owned)))
         .collect();
-    Ok((info, dependencies))
+    Ok(ReadAsset {
+        info,
+        dependencies,
+        normalized,
+    })
+}
+
+fn animation_scene(
+    mut root: gltf::json::Root,
+    format: ModelFormat3d,
+    blob: Option<&[u8]>,
+) -> Result<(gltf::Document, Vec<u8>), String> {
+    let children: BTreeSet<_> = root
+        .nodes
+        .iter()
+        .flat_map(|node| node.children.iter().flatten().map(|child| child.value()))
+        .collect();
+    let roots = root
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !children.contains(index))
+        .map(|(index, _)| gltf::json::Index::new(index as u32))
+        .collect();
+    root.scenes.push(gltf::json::Scene {
+        nodes: roots,
+        extensions: None,
+        extras: Default::default(),
+        name: None,
+    });
+    root.scene = Some(gltf::json::Index::new(0));
+    let json = root.to_vec().map_err(|error| error.to_string())?;
+    let bytes = if format == ModelFormat3d::Glb {
+        gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: json.into(),
+            bin: blob.map(std::borrow::Cow::Borrowed),
+        }
+        .to_vec()
+        .map_err(|error| error.to_string())?
+    } else {
+        json
+    };
+    let document = gltf::Document::from_json(root).map_err(|error| error.to_string())?;
+    Ok((document, bytes))
 }
 
 fn visit(

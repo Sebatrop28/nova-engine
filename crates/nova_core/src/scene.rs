@@ -1,7 +1,7 @@
 use crate::{
-    validate_attachment_against_def, validate_mechanic_defs, CharacterTemplate, Damage,
-    Environment, Health, Level3d, MechanicAttachment, MechanicDef, MechanicError, Stage, Tilemap,
-    TilemapError,
+    validate_attachment_against_def, validate_mechanic_defs, CharacterTemplate,
+    CharacterTemplate3d, Damage, Environment, Health, Level3d, MechanicAttachment, MechanicDef,
+    MechanicError, Stage, Tilemap, TilemapError,
 };
 use nova_assets::AssetId;
 use serde::{Deserialize, Serialize};
@@ -363,6 +363,8 @@ pub struct Scene {
     pub tilemap: Option<Tilemap>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub characters: BTreeMap<String, CharacterTemplate>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub characters_3d: BTreeMap<String, CharacterTemplate3d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<Stage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,6 +386,7 @@ impl Scene {
             entities: Vec::new(),
             tilemap: None,
             characters: BTreeMap::new(),
+            characters_3d: BTreeMap::new(),
             stage: None,
             environment: None,
             mechanics: Vec::new(),
@@ -639,8 +642,21 @@ impl Scene {
             self.environment.as_ref(),
             &self.mechanics,
             &self.world_mechanics,
-            self.level_3d.as_ref(),
-        )
+        )?;
+        for (key, template) in &self.characters_3d {
+            if key.trim().is_empty() {
+                return Err(SceneError::InvalidLevel3d(
+                    "3D template key must not be blank".into(),
+                ));
+            }
+            template
+                .validate()
+                .map_err(|e| SceneError::InvalidLevel3d(format!("3D template {key:?}: {e}")))?;
+        }
+        if let Some(level) = &self.level_3d {
+            level.validate().map_err(SceneError::InvalidLevel3d)?;
+        }
+        Ok(())
     }
 }
 
@@ -655,6 +671,8 @@ struct SceneFile {
     tilemap: Option<Tilemap>,
     #[serde(default)]
     characters: BTreeMap<String, CharacterTemplate>,
+    #[serde(default)]
+    characters_3d: BTreeMap<String, CharacterTemplate3d>,
     #[serde(default)]
     stage: Option<Stage>,
     #[serde(default)]
@@ -758,28 +776,22 @@ impl TryFrom<SceneFile> for Scene {
         if let Some(tilemap) = &file.tilemap {
             tilemap.validate().map_err(SceneError::InvalidTilemap)?;
         }
-        validate_world(
-            &file.characters,
-            &file.entities,
-            file.stage.as_ref(),
-            file.environment.as_ref(),
-            &file.mechanics,
-            &file.world_mechanics,
-            file.level_3d.as_ref(),
-        )?;
-        Ok(Self {
+        let scene = Self {
             version: SCENE_VERSION,
             name: file.name,
             next_entity_id: file.next_entity_id,
             entities: file.entities,
             tilemap: file.tilemap,
             characters: file.characters,
+            characters_3d: file.characters_3d,
             stage: file.stage,
             environment: file.environment,
             mechanics: file.mechanics,
             world_mechanics: file.world_mechanics,
             level_3d: file.level_3d,
-        })
+        };
+        scene.validate_world()?;
+        Ok(scene)
     }
 }
 
@@ -802,7 +814,6 @@ fn validate_world(
     environment: Option<&Environment>,
     mechanics: &[MechanicDef],
     world_mechanics: &[MechanicAttachment],
-    level_3d: Option<&Level3d>,
 ) -> Result<(), SceneError> {
     for (key, template) in characters {
         validate_character(key, template)?;
@@ -846,9 +857,6 @@ fn validate_world(
                     .map_err(SceneError::InvalidMechanic)?;
             }
         }
-    }
-    if let Some(level) = level_3d {
-        level.validate().map_err(SceneError::InvalidLevel3d)?;
     }
     Ok(())
 }

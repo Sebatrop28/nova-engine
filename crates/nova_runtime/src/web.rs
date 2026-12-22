@@ -83,7 +83,7 @@ fn imported_path(id: &AssetId, expected: AssetKind) -> Result<AssetPath<'static>
     Ok(url_path(path).with_source(IMPORTED_SOURCE))
 }
 
-fn url_path(path: &str) -> AssetPath<'static> {
+pub(super) fn url_path(path: &str) -> AssetPath<'static> {
     use std::fmt::Write;
 
     let mut url = String::new();

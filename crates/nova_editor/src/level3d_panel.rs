@@ -4,14 +4,15 @@ use egui::{Button, Color32, ComboBox, DragValue, Pos2, Rect, Sense, Shape, Strok
 use nova_core::level3d::{
     Camera3dConfig, Camera3dPreset, Level3d, Material3d, Object3d, Shape3d, SkyPreset3d,
 };
-use nova_core::model3d::{import_model, ModelInfo3d};
+use nova_core::model3d::{import_animation, import_model, ModelInfo3d};
 use nova_core::{
-    ActionAnimation3d, Character3d, CharacterAction3d, ModelAsset3d, ModelFormat3d, Transform3d,
+    ActionAnimation3d, AnimationSource3d, Character3d, CharacterAction3d, CharacterRole3d,
+    CharacterTemplate3d, MechanicDef, ModelAsset3d, ModelFormat3d, PresetAnimation3d, Transform3d,
 };
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
-use nova_runtime::model3d::model_transform;
+use nova_runtime::model3d::{model_transform, MANNEQUIN_BOUNDS};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
 };
@@ -24,9 +25,13 @@ use crate::path_picker;
 pub(crate) struct Level3dPanel {
     original: Option<Level3d>,
     draft: Option<Level3d>,
+    original_library: Library3d,
+    library: Library3d,
+    target: CharacterTarget,
     selected: Option<usize>,
     preview: Preview,
     models: ModelCache,
+    clips: ModelCache,
     asset_root: PathBuf,
     picker: ModelPicker,
     character: CharacterPreviewUi,
@@ -35,13 +40,27 @@ pub(crate) struct Level3dPanel {
 }
 
 type ModelCache = HashMap<ModelAsset3d, Result<ModelInfo3d, String>>;
+type Library3d = BTreeMap<String, CharacterTemplate3d>;
 type ModelPicker = Option<(ImportRole, Receiver<Option<PathBuf>>)>;
-type ImportedModel = (ImportRole, String, ModelAsset3d, ModelInfo3d);
+enum Imported3d {
+    Asset(ImportRole, String, ModelAsset3d, ModelInfo3d),
+    Library(Library3d),
+}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ImportRole {
     Prop,
-    Character,
+    Model(CharacterTarget),
+    Animation(CharacterTarget, CharacterAction3d),
+    Library,
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+enum CharacterTarget {
+    #[default]
+    Player,
+    Npc(usize),
+    Template(String),
 }
 
 const SHAPES: [(Shape3d, TextKey); 6] = [
@@ -64,7 +83,9 @@ impl Level3dPanel {
     }
 
     pub(crate) fn has_unapplied_draft(&self, doc: &Document) -> bool {
-        self.original == doc.scene().level_3d && self.draft != self.original
+        self.original == doc.scene().level_3d
+            && self.original_library == doc.scene().characters_3d
+            && (self.draft != self.original || self.library != self.original_library)
     }
 
     pub(crate) fn show(
@@ -76,16 +97,26 @@ impl Level3dPanel {
         let t = |key| tr(locale, key);
         ui.heading(t(TextKey::Level3d));
 
-        if self.original != doc.scene().level_3d {
+        if self.original != doc.scene().level_3d
+            || self.original_library != doc.scene().characters_3d
+        {
             self.original.clone_from(&doc.scene().level_3d);
             self.draft.clone_from(&self.original);
+            self.original_library.clone_from(&doc.scene().characters_3d);
+            self.library.clone_from(&self.original_library);
             self.selected = None;
+            self.target = CharacterTarget::default();
             self.preview = Preview::default();
             self.character = CharacterPreviewUi::default();
             self.picker = None;
         }
         let root = doc.model_asset_root()?;
         let imported = poll_import(&mut self.picker, &root)?;
+        if self.asset_root != root {
+            self.models.clear();
+            self.clips.clear();
+            self.asset_root.clone_from(&root);
+        }
         let Some(level) = &mut self.draft else {
             ui.label(t(TextKey::Level3dHelp));
             if ui.button(t(TextKey::LevelEnable)).clicked() {
@@ -94,39 +125,79 @@ impl Level3dPanel {
             }
             return Ok(());
         };
-        if let Some((role, name, model, info)) = imported {
-            let position = [0.0, level.terrain.elevation - info.bounds[0].y, 0.0];
-            match role {
-                ImportRole::Prop => {
-                    let mut object = Object3d {
-                        name,
-                        model: Some(model.clone()),
-                        ..Object3d::default()
-                    };
-                    object.transform.position = position;
-                    self.selected = Some(level.objects.len());
-                    level.objects.push(object);
-                }
-                ImportRole::Character => {
-                    if let Some(character) = &mut level.character {
-                        character.model = model.clone();
-                        character.animations.clear();
-                    } else {
-                        let mut character = Character3d::new(model.clone());
-                        character.transform.position = position;
-                        level.character = Some(character);
+        match imported {
+            Some(Imported3d::Library(templates)) => {
+                for template in templates.into_values() {
+                    if !self.library.values().any(|existing| *existing == template) {
+                        self.target =
+                            CharacterTarget::Template(new_template(&mut self.library, template));
                     }
-                    self.character = CharacterPreviewUi::default();
+                }
+                self.character = CharacterPreviewUi::default();
+            }
+            Some(Imported3d::Asset(role, name, model, info)) => {
+                let position = [0.0, level.terrain.elevation - info.bounds[0].y, 0.0];
+                match role {
+                    ImportRole::Prop => {
+                        let mut object = Object3d {
+                            name,
+                            model: Some(model.clone()),
+                            ..Object3d::default()
+                        };
+                        object.transform.position = position;
+                        self.selected = Some(level.objects.len());
+                        level.objects.push(object);
+                        self.models.insert(model, Ok(info));
+                    }
+                    ImportRole::Model(target) => {
+                        with_character(level, &mut self.library, &target, |character| {
+                            character.model = Some(model.clone());
+                            character.animations.retain(|_, animation| {
+                                !matches!(animation.source, AnimationSource3d::EmbeddedClip(_))
+                            });
+                            if character.name.trim().is_empty() {
+                                character.name = name.clone();
+                            }
+                        });
+                        if target == CharacterTarget::Player && level.character.is_none() {
+                            let mut character = Character3d::new(model.clone());
+                            character.name = name;
+                            character.transform.position = position;
+                            level.character = Some(character);
+                        }
+                        self.character = CharacterPreviewUi::default();
+                        self.models.insert(model, Ok(info));
+                    }
+                    ImportRole::Animation(target, action) => {
+                        if let Some(&clip) = info.clips.keys().next() {
+                            with_character(level, &mut self.library, &target, |character| {
+                                assign_source(
+                                    character,
+                                    action,
+                                    Some(AnimationSource3d::ExternalClip {
+                                        asset: model.clone(),
+                                        clip,
+                                    }),
+                                );
+                            });
+                            self.character.action = Some(action);
+                            self.character.revision = self.character.revision.wrapping_add(1);
+                        }
+                        self.clips.insert(model, Ok(info));
+                    }
+                    ImportRole::Library => unreachable!(),
                 }
             }
-            sync_models(&mut self.models, &mut self.asset_root, &root, level);
-            self.models.insert(model, Ok(info));
-        } else {
-            sync_models(&mut self.models, &mut self.asset_root, &root, level);
+            None => {}
         }
-
-        let error = level.validate().err();
-        let changed = Some(&*level) != self.original.as_ref();
+        sync_models(&mut self.models, &root, level);
+        let error = level.validate().err().or_else(|| {
+            self.library
+                .values()
+                .find_map(|template| template.validate().err())
+        });
+        let changed =
+            Some(&*level) != self.original.as_ref() || self.library != self.original_library;
         let mut remove_level = false;
         let mut apply = false;
         let mut discard = false;
@@ -149,14 +220,23 @@ impl Level3dPanel {
         }
         if discard {
             self.draft.clone_from(&self.original);
+            self.library.clone_from(&self.original_library);
             self.selected = None;
+            self.target = CharacterTarget::default();
+            self.character = CharacterPreviewUi::default();
+            self.picker = None;
             return Ok(());
         }
         if apply {
             let next = level.clone();
-            doc.edit_world(|scene| scene.level_3d = Some(next.clone()))
-                .map_err(|error| message!(LevelEditFailed, error))?;
+            let library = self.library.clone();
+            doc.edit_world(|scene| {
+                scene.level_3d = Some(next.clone());
+                scene.characters_3d.clone_from(&library);
+            })
+            .map_err(|error| message!(LevelEditFailed, error))?;
             self.original = Some(next);
+            self.original_library = library;
         }
         if let Some(error) = error {
             ui.colored_label(
@@ -166,22 +246,15 @@ impl Level3dPanel {
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            for (role, label) in [
-                (ImportRole::Prop, TextKey::ModelImportProp),
-                (ImportRole::Character, TextKey::ModelImportCharacter),
-            ] {
-                if ui
-                    .add_enabled(self.picker.is_none(), Button::new(t(label)))
-                    .clicked()
-                {
-                    self.picker = path_picker::spawn_open_file(
-                        ui.ctx(),
-                        t(label),
-                        ModelFormat3d::EXTENSIONS,
-                        &root,
-                    )
-                    .map(|receiver| (role, receiver));
-                }
+            import_button(ui, &mut self.picker, &root, locale, ImportRole::Prop);
+            if level.character.is_none() {
+                import_button(
+                    ui,
+                    &mut self.picker,
+                    &root,
+                    locale,
+                    ImportRole::Model(CharacterTarget::Player),
+                );
             }
         });
         ui.weak(t(TextKey::ModelImportHelp));
@@ -203,16 +276,37 @@ impl Level3dPanel {
                 }
             });
         ui.separator();
-        self.preview_request = self.character.show(
+        let old_target = self.target.clone();
+        import_button(
             ui,
-            &mut level.character,
-            CharacterPreviewContext {
-                root: &root,
-                models: &self.models,
-                locale,
-                texture: self.texture,
-            },
+            &mut self.picker,
+            &doc.scene_dir(),
+            locale,
+            ImportRole::Library,
         );
+        ui.add_enabled_ui(self.picker.is_none(), |ui| {
+            character_library(ui, level, &mut self.library, &mut self.target, locale);
+            placed_characters(ui, level, &mut self.target, locale);
+        });
+        if self.target != old_target {
+            self.character = CharacterPreviewUi::default();
+        }
+        let context = CharacterPreviewContext {
+            root: &root,
+            models: &mut self.models,
+            clips: &mut self.clips,
+            locale,
+            texture: self.texture,
+            picker: &mut self.picker,
+            target: &self.target,
+            scene_mechanics: &doc.scene().mechanics,
+            project_mechanics: doc.project_mechanics(),
+        };
+        self.preview_request =
+            with_character(level, &mut self.library, &self.target, |character| {
+                self.character.show(ui, character, context)
+            })
+            .flatten();
         ui.separator();
         if level.validate().is_ok() {
             self.preview
@@ -269,7 +363,12 @@ impl Level3dPanel {
         } else {
             level
         };
-        sync_models(&mut self.models, &mut self.asset_root, root, visible);
+        if self.asset_root != root {
+            self.models.clear();
+            self.clips.clear();
+            self.asset_root = root.to_owned();
+        }
+        sync_models(&mut self.models, root, visible);
         self.preview.show(
             ui,
             visible,
@@ -281,19 +380,247 @@ impl Level3dPanel {
     }
 }
 
-fn sync_models(cache: &mut ModelCache, current: &mut PathBuf, root: &Path, level: &Level3d) {
-    if current != root {
-        cache.clear();
-        *current = root.to_owned();
+fn with_character<R>(
+    level: &mut Level3d,
+    library: &mut Library3d,
+    target: &CharacterTarget,
+    edit: impl FnOnce(&mut Character3d) -> R,
+) -> Option<R> {
+    match target {
+        CharacterTarget::Player => level.character.as_mut().map(edit),
+        CharacterTarget::Npc(index) => level.npcs.get_mut(*index).map(edit),
+        CharacterTarget::Template(id) => library.get_mut(id).map(|template| {
+            let mut character = template.to_character(id, [0.0; 3]);
+            let result = edit(&mut character);
+            *template = CharacterTemplate3d::from_character(&character);
+            result
+        }),
     }
-    for model in level.models() {
-        if !cache.contains_key(model) {
-            cache.insert(model.clone(), model.inspect(root));
+}
+
+fn new_template(library: &mut Library3d, template: CharacterTemplate3d) -> String {
+    let id = (1..)
+        .map(|index| format!("character-3d-{index}"))
+        .find(|id| !library.contains_key(id))
+        .unwrap();
+    library.insert(id.clone(), template);
+    id
+}
+
+fn place_template(
+    level: &mut Level3d,
+    id: &str,
+    template: &CharacterTemplate3d,
+) -> CharacterTarget {
+    match template.role {
+        CharacterRole3d::Player => {
+            level.character = Some(template.to_character(id, [0.0, level.terrain.elevation, 0.0]));
+            CharacterTarget::Player
+        }
+        CharacterRole3d::Npc => {
+            let index = level.npcs.len();
+            let mut position = [2.0, level.terrain.elevation, 0.0];
+            for _ in 0..=index {
+                let [x, _, z] = template.transform.position;
+                if !level.characters().any(|placed| {
+                    (placed.transform.position[0] - (position[0] + x)).abs() < 1.0
+                        && (placed.transform.position[2] - z).abs() < 1.0
+                }) {
+                    break;
+                }
+                position[0] += 2.0;
+            }
+            level.npcs.push(template.to_character(id, position));
+            CharacterTarget::Npc(index)
         }
     }
 }
 
-fn poll_import(picker: &mut ModelPicker, root: &Path) -> Result<Option<ImportedModel>, UiMessage> {
+fn character_library(
+    ui: &mut Ui,
+    level: &mut Level3d,
+    library: &mut Library3d,
+    target: &mut CharacterTarget,
+    locale: Locale,
+) {
+    let t = |key| tr(locale, key);
+    egui::CollapsingHeader::new(t(TextKey::CharacterLibrary3d))
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t(TextKey::CharacterNewTemplate3d)).clicked() {
+                    let character =
+                        Character3d::mannequin(t(TextKey::Character3d), CharacterRole3d::Player);
+                    *target = CharacterTarget::Template(new_template(
+                        library,
+                        CharacterTemplate3d::from_character(&character),
+                    ));
+                }
+                let current = match target {
+                    CharacterTarget::Npc(index) => level.npcs.get(*index),
+                    _ => level.character.as_ref(),
+                };
+                if ui
+                    .add_enabled(
+                        current.is_some(),
+                        Button::new(t(TextKey::CharacterSaveTemplate3d)),
+                    )
+                    .clicked()
+                {
+                    if let Some(current) = current {
+                        let mut character = current.clone();
+                        if character.name.trim().is_empty() {
+                            character.name = t(TextKey::Character3d).into();
+                        }
+                        character.transform.position[1] -= level.terrain.elevation;
+                        *target = CharacterTarget::Template(new_template(
+                            library,
+                            CharacterTemplate3d::from_character(&character),
+                        ));
+                    }
+                }
+            });
+            let mut delete = None;
+            for (id, template) in library.iter() {
+                ui.push_id(id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&template.name);
+                        ui.weak(t(role_label(template.role)));
+                        if ui
+                            .add_enabled(
+                                template.validate().is_ok(),
+                                Button::new(t(TextKey::CharacterPlace3d)),
+                            )
+                            .clicked()
+                        {
+                            *target = place_template(level, id, template);
+                        }
+                        if ui
+                            .small_button(t(TextKey::CharacterEditTemplate3d))
+                            .clicked()
+                        {
+                            *target = CharacterTarget::Template(id.clone());
+                        }
+                        if ui.small_button(t(TextKey::Delete)).clicked() {
+                            delete = Some(id.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(id) = delete {
+                library.remove(&id);
+                if *target == CharacterTarget::Template(id) {
+                    *target = CharacterTarget::Player;
+                }
+            }
+        });
+}
+
+fn placed_characters(
+    ui: &mut Ui,
+    level: &mut Level3d,
+    target: &mut CharacterTarget,
+    locale: Locale,
+) {
+    let t = |key| tr(locale, key);
+    egui::CollapsingHeader::new(t(TextKey::CharacterPlacements3d))
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(player) = &level.character {
+                    let label = if player.name.is_empty() {
+                        t(TextKey::CharacterPlayer3d)
+                    } else {
+                        &player.name
+                    };
+                    ui.selectable_value(target, CharacterTarget::Player, label)
+                        .on_hover_text(t(TextKey::CharacterPlayer3d));
+                    if ui.small_button(t(TextKey::Delete)).clicked() {
+                        level.character = None;
+                    }
+                } else if ui.button(t(TextKey::CharacterAddPlayer3d)).clicked() {
+                    let mut character = Character3d::mannequin(
+                        t(TextKey::CharacterPlayer3d),
+                        CharacterRole3d::Player,
+                    );
+                    character.transform.position[1] = level.terrain.elevation;
+                    level.character = Some(character);
+                    *target = CharacterTarget::Player;
+                }
+            });
+            let mut delete = None;
+            for (index, npc) in level.npcs.iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(target, CharacterTarget::Npc(index), &npc.name);
+                        ui.weak(t(TextKey::CharacterNpc3d));
+                        if ui.small_button(t(TextKey::Delete)).clicked() {
+                            delete = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = delete {
+                level.npcs.remove(index);
+                if let CharacterTarget::Npc(selected) = target {
+                    if *selected == index {
+                        *target = CharacterTarget::Player;
+                    } else if *selected > index {
+                        *selected -= 1;
+                    }
+                }
+            }
+        });
+}
+
+fn role_label(role: CharacterRole3d) -> TextKey {
+    match role {
+        CharacterRole3d::Player => TextKey::CharacterPlayer3d,
+        CharacterRole3d::Npc => TextKey::CharacterNpc3d,
+    }
+}
+
+fn sync_models(cache: &mut ModelCache, root: &Path, level: &Level3d) {
+    let models = level
+        .objects
+        .iter()
+        .filter_map(|object| object.model.as_ref())
+        .chain(
+            level
+                .characters()
+                .filter_map(|character| character.model.as_ref()),
+        );
+    for model in models {
+        cache
+            .entry(model.clone())
+            .or_insert_with(|| model.inspect(root));
+    }
+}
+
+fn import_button(
+    ui: &mut Ui,
+    picker: &mut ModelPicker,
+    root: &Path,
+    locale: Locale,
+    role: ImportRole,
+) {
+    let (key, extensions) = match &role {
+        ImportRole::Prop => (TextKey::ModelImportProp, ModelFormat3d::EXTENSIONS),
+        ImportRole::Model(_) => (TextKey::ModelImportCharacter, ModelFormat3d::EXTENSIONS),
+        ImportRole::Animation(_, _) => (TextKey::CharacterImportAnimation3d, &["glb", "gltf"][..]),
+        ImportRole::Library => (TextKey::CharacterImportLibrary3d, &["ron"][..]),
+    };
+    let label = tr(locale, key);
+    if ui
+        .add_enabled(picker.is_none(), Button::new(label))
+        .clicked()
+    {
+        *picker = path_picker::spawn_open_file(ui.ctx(), label, extensions, root)
+            .map(|receiver| (role, receiver));
+    }
+}
+
+fn poll_import(picker: &mut ModelPicker, root: &Path) -> Result<Option<Imported3d>, UiMessage> {
     let Some((role, receiver)) = picker else {
         return Ok(None);
     };
@@ -302,26 +629,50 @@ fn poll_import(picker: &mut ModelPicker, root: &Path) -> Result<Option<ImportedM
         Err(TryRecvError::Empty) => return Ok(None),
         Err(TryRecvError::Disconnected) => None,
     };
-    let role = *role;
+    let role = role.clone();
     *picker = None;
     let Some(source) = result else {
         return Ok(None);
     };
-    let (asset, info) =
-        import_model(root, &source).map_err(|error| message!(ModelImportFailed, error))?;
+    if matches!(role, ImportRole::Library) {
+        let other = Document::open(&source)
+            .map_err(|error| message!(CharacterImportLibraryFailed3d, error))?;
+        let other_root = other.model_asset_root()?;
+        if root != other_root
+            && !std::fs::canonicalize(root).ok().is_some_and(|root| {
+                std::fs::canonicalize(other_root).is_ok_and(|other_root| root == other_root)
+            })
+        {
+            return Err(message!(CharacterImportLibraryProject3d));
+        }
+        return Ok(Some(Imported3d::Library(
+            other.scene().characters_3d.clone(),
+        )));
+    }
+    let (asset, info) = if matches!(role, ImportRole::Animation(_, _)) {
+        import_animation(root, &source)
+            .map_err(|error| message!(CharacterImportAnimationFailed3d, error))?
+    } else {
+        import_model(root, &source).map_err(|error| message!(ModelImportFailed, error))?
+    };
     let name = source
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    Ok(Some((role, name, asset, info)))
+    Ok(Some(Imported3d::Asset(role, name, asset, info)))
 }
 
 struct CharacterPreviewContext<'a> {
     root: &'a Path,
-    models: &'a ModelCache,
+    models: &'a mut ModelCache,
+    clips: &'a mut ModelCache,
     locale: Locale,
     texture: Option<egui::TextureId>,
+    picker: &'a mut ModelPicker,
+    target: &'a CharacterTarget,
+    scene_mechanics: &'a [MechanicDef],
+    project_mechanics: &'a [MechanicDef],
 }
 
 struct CharacterPreviewUi {
@@ -348,21 +699,50 @@ impl CharacterPreviewUi {
     fn show(
         &mut self,
         ui: &mut Ui,
-        character: &mut Option<Character3d>,
+        character: &mut Character3d,
         context: CharacterPreviewContext<'_>,
     ) -> Option<PreviewRequest> {
-        let t = |key| tr(context.locale, key);
-        let mut remove = false;
-        let request = egui::CollapsingHeader::new(t(TextKey::Character3d))
+        let locale = context.locale;
+        let t = |key| tr(locale, key);
+        egui::CollapsingHeader::new(t(TextKey::Character3d))
             .default_open(true)
             .show(ui, |ui| {
-                let Some(character) = character else {
-                    ui.weak(t(TextKey::Character3dEmpty));
-                    return None;
-                };
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(&character.model.path);
-                    remove = ui.small_button(t(TextKey::Delete)).clicked();
+                    ui.label(t(TextKey::Name));
+                    ui.text_edit_singleline(&mut character.name);
+                    if matches!(context.target, CharacterTarget::Template(_)) {
+                        character.role = choice(
+                            ui,
+                            "3d-role",
+                            character.role,
+                            &[
+                                (CharacterRole3d::Player, TextKey::CharacterPlayer3d),
+                                (CharacterRole3d::Npc, TextKey::CharacterNpc3d),
+                            ],
+                            context.locale,
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(model) = &character.model {
+                        ui.label(&model.path);
+                        if ui.small_button(t(TextKey::CharacterMannequin3d)).clicked() {
+                            character.model = None;
+                            character.animations.retain(|_, animation| {
+                                !matches!(animation.source, AnimationSource3d::EmbeddedClip(_))
+                            });
+                        }
+                    } else {
+                        ui.label(t(TextKey::CharacterMannequin3d));
+                        edit_srgba(ui, &mut character.color);
+                    }
+                    import_button(
+                        ui,
+                        context.picker,
+                        context.root,
+                        context.locale,
+                        ImportRole::Model(context.target.clone()),
+                    );
                 });
                 transform(ui, &mut character.transform, context.locale);
                 number(
@@ -372,55 +752,65 @@ impl CharacterPreviewUi {
                     0.1,
                     0.0..=1000.0,
                 );
-                let info = match context.models.get(&character.model)? {
-                    Ok(info) => info,
-                    Err(error) => {
+                ui.collapsing(t(TextKey::Mechanics), |ui| {
+                    crate::mechanics_panel::attachments(
+                        ui,
+                        &mut character.mechanics,
+                        context.scene_mechanics,
+                        context.project_mechanics,
+                        false,
+                        context.locale,
+                    );
+                });
+                self.viewport(ui, context.locale, context.texture);
+                let info = character.model.as_ref().map(|model| {
+                    context
+                        .models
+                        .entry(model.clone())
+                        .or_insert_with(|| model.inspect(context.root))
+                });
+                let bounds = match info.as_deref() {
+                    Some(Ok(info)) => Some(info.bounds),
+                    Some(Err(error)) => {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
                             message!(ModelImportFailed, error).render(context.locale),
                         );
-                        return None;
+                        None
                     }
+                    None => Some(MANNEQUIN_BOUNDS.map(Vec3::from_array)),
                 };
-                self.viewport(ui, &context);
-                if info.clips.is_empty() {
-                    ui.weak(t(if character.model.format() == Ok(ModelFormat3d::Obj) {
-                        TextKey::CharacterObjStatic
-                    } else {
-                        TextKey::CharacterNoClips
-                    }));
-                }
-                if !info.clips.is_empty() || !character.animations.is_empty() {
-                    self.animations(ui, character, info, context.locale);
-                }
+                let embedded = info.and_then(|info| info.as_ref().ok());
+                let mut actions = ActionEditor {
+                    embedded,
+                    clips: &mut *context.clips,
+                    target: context.target,
+                    root: context.root,
+                    locale: context.locale,
+                    picker: &mut *context.picker,
+                };
+                self.animations(ui, character, &mut actions);
                 Some(PreviewRequest {
                     asset_root: context.root.to_path_buf(),
                     model: character.model.clone(),
+                    color: character.color,
                     transform: character.transform.clone(),
-                    bounds: info.bounds,
+                    bounds: bounds?,
                     yaw: self.yaw,
                     pitch: self.pitch,
                     zoom: self.zoom,
                     playback: self
                         .action
-                        .and_then(|action| character.animations.get(&action).copied())
-                        .filter(|setting| info.clips.contains_key(&setting.clip)),
+                        .and_then(|action| character.animations.get(&action).cloned()),
                     playback_revision: self.revision,
                 })
             })
             .body_returned
-            .flatten();
-        if remove {
-            *character = None;
-            *self = Self::default();
-            None
-        } else {
-            request
-        }
+            .flatten()
     }
 
-    fn viewport(&mut self, ui: &mut Ui, context: &CharacterPreviewContext<'_>) {
-        let t = |key| tr(context.locale, key);
+    fn viewport(&mut self, ui: &mut Ui, locale: Locale, texture: Option<egui::TextureId>) {
+        let t = |key| tr(locale, key);
         ui.horizontal_wrapped(|ui| {
             if ui.small_button(t(TextKey::ResetView)).clicked() {
                 let default = Self::default();
@@ -428,7 +818,7 @@ impl CharacterPreviewUi {
             }
             ui.weak(t(TextKey::CharacterPreviewHelp));
         });
-        let Some(texture) = context.texture else {
+        let Some(texture) = texture else {
             return;
         };
         let width = ui.available_width().clamp(32.0, 512.0);
@@ -450,62 +840,119 @@ impl CharacterPreviewUi {
         &mut self,
         ui: &mut Ui,
         character: &mut Character3d,
-        info: &ModelInfo3d,
-        locale: Locale,
+        options: &mut ActionEditor<'_>,
     ) {
+        let locale = options.locale;
         let t = |key| tr(locale, key);
+        let custom_allowed = character
+            .model
+            .as_ref()
+            .and_then(|model| model.format().ok())
+            .is_some_and(ModelFormat3d::supports_animation);
         ui.label(t(TextKey::CharacterActionClips));
+        ui.weak(t(if custom_allowed {
+            TextKey::CharacterAnimationCompatibility3d
+        } else {
+            TextKey::CharacterObjStatic
+        }));
         for action in CharacterAction3d::ALL {
-            let label = match action {
-                CharacterAction3d::Idle => TextKey::AnimCondOnIdle,
-                CharacterAction3d::Walk => TextKey::CharacterWalk,
-                CharacterAction3d::Attack => TextKey::AnimCondOnAttack,
-                CharacterAction3d::Interact => TextKey::AnimCondOnInteract,
-            };
             ui.push_id(action as u8, |ui| {
-                ui.label(t(label));
                 let previous = character
                     .animations
                     .get(&action)
-                    .map(|setting| setting.clip);
-                let mut selected = previous;
+                    .map(|setting| setting.source.clone());
+                let mut selected = previous.clone();
+                let external = if let Some(AnimationSource3d::ExternalClip { asset, .. }) =
+                    &previous
+                {
+                    match options
+                        .clips
+                        .entry(asset.clone())
+                        .or_insert_with(|| asset.inspect_animation(options.root))
+                    {
+                        Ok(info) => Some((asset, &*info)),
+                        Err(error) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                message!(CharacterImportAnimationFailed3d, error).render(locale),
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(t(animation_name(PresetAnimation3d::default_for(action))));
                     ComboBox::from_id_salt("clip")
-                        .selected_text(selected.map_or_else(
-                            || t(TextKey::CharacterNoClip).to_owned(),
-                            |index| clip_label(info, index, locale),
+                        .selected_text(source_label(
+                            previous.as_ref(),
+                            options.embedded,
+                            external.map(|(_, info)| info),
+                            locale,
                         ))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut selected, None, t(TextKey::CharacterNoClip));
-                            for &index in info.clips.keys() {
+                            for preset in PresetAnimation3d::ALL {
                                 ui.selectable_value(
                                     &mut selected,
-                                    Some(index),
-                                    clip_label(info, index, locale),
+                                    Some(AnimationSource3d::Preset(preset)),
+                                    message!(CharacterPreset3d, t(animation_name(preset)))
+                                        .render(locale),
+                                );
+                            }
+                            if let Some(info) = options.embedded {
+                                for &index in info.clips.keys() {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        Some(AnimationSource3d::EmbeddedClip(index)),
+                                        message!(
+                                            CharacterEmbedded3d,
+                                            clip_label(Some(info), index, locale)
+                                        )
+                                        .render(locale),
+                                    );
+                                }
+                            }
+                            if let Some((asset, info)) = external {
+                                for &clip in info.clips.keys() {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        Some(AnimationSource3d::ExternalClip {
+                                            asset: asset.clone(),
+                                            clip,
+                                        }),
+                                        message!(
+                                            CharacterExternal3d,
+                                            clip_label(Some(info), clip, locale)
+                                        )
+                                        .render(locale),
+                                    );
+                                }
+                            }
+                            if custom_allowed {
+                                import_button(
+                                    ui,
+                                    options.picker,
+                                    options.root,
+                                    locale,
+                                    ImportRole::Animation(options.target.clone(), action),
                                 );
                             }
                         });
                     if selected != previous {
-                        if let Some(clip) = selected {
-                            character
-                                .animations
-                                .entry(action)
-                                .and_modify(|setting| setting.clip = clip)
-                                .or_insert(ActionAnimation3d {
-                                    clip,
-                                    repeat: action.repeats_by_default(),
-                                    speed: 1.0,
-                                });
-                        } else {
-                            character.animations.remove(&action);
+                        assign_source(character, action, selected);
+                        if self.action == Some(action)
+                            && !character.animations.contains_key(&action)
+                        {
+                            self.action = None;
                         }
                     }
-                    if let Some(setting) = character
-                        .animations
-                        .get_mut(&action)
-                        .filter(|setting| info.clips.contains_key(&setting.clip))
-                    {
-                        if ui.small_button(t(TextKey::AnimTriggerClip)).clicked() {
+                    if let Some(setting) = character.animations.get_mut(&action) {
+                        if ui
+                            .small_button(t(TextKey::CharacterPreviewAnimation3d))
+                            .clicked()
+                        {
                             self.action = Some(action);
                             self.revision = self.revision.wrapping_add(1);
                         }
@@ -515,13 +962,13 @@ impl CharacterPreviewUi {
                             self.action = None;
                         }
                         ui.checkbox(&mut setting.repeat, t(TextKey::Looping));
-                        number(
-                            ui,
-                            t(TextKey::CharacterClipSpeed),
-                            &mut setting.speed,
-                            0.05,
-                            0.05..=10.0,
-                        );
+                        ui.add(
+                            DragValue::new(&mut setting.speed)
+                                .speed(0.05)
+                                .range(0.05..=10.0)
+                                .suffix("×"),
+                        )
+                        .on_hover_text(t(TextKey::CharacterClipSpeed));
                     }
                 });
             });
@@ -529,9 +976,66 @@ impl CharacterPreviewUi {
     }
 }
 
-fn clip_label(info: &ModelInfo3d, index: usize, locale: Locale) -> String {
+struct ActionEditor<'a> {
+    embedded: Option<&'a ModelInfo3d>,
+    clips: &'a mut ModelCache,
+    target: &'a CharacterTarget,
+    root: &'a Path,
+    locale: Locale,
+    picker: &'a mut ModelPicker,
+}
+
+fn assign_source(
+    character: &mut Character3d,
+    action: CharacterAction3d,
+    source: Option<AnimationSource3d>,
+) {
+    if let Some(source) = source {
+        character
+            .animations
+            .entry(action)
+            .or_insert_with(|| ActionAnimation3d::preset(action))
+            .source = source;
+    } else {
+        character.animations.remove(&action);
+    }
+}
+
+fn animation_name(preset: PresetAnimation3d) -> TextKey {
+    match preset {
+        PresetAnimation3d::Idle => TextKey::PresetIdle3d,
+        PresetAnimation3d::Walk => TextKey::PresetWalk3d,
+        PresetAnimation3d::Run => TextKey::PresetRun3d,
+        PresetAnimation3d::Jump => TextKey::PresetJump3d,
+        PresetAnimation3d::Attack => TextKey::PresetAttack3d,
+        PresetAnimation3d::Interact => TextKey::PresetInteract3d,
+        PresetAnimation3d::Wave => TextKey::PresetWave3d,
+    }
+}
+
+fn source_label(
+    source: Option<&AnimationSource3d>,
+    embedded: Option<&ModelInfo3d>,
+    external: Option<&ModelInfo3d>,
+    locale: Locale,
+) -> String {
+    match source {
+        None => tr(locale, TextKey::CharacterNoClip).into(),
+        Some(AnimationSource3d::Preset(preset)) => {
+            message!(CharacterPreset3d, tr(locale, animation_name(*preset))).render(locale)
+        }
+        Some(AnimationSource3d::EmbeddedClip(index)) => {
+            message!(CharacterEmbedded3d, clip_label(embedded, *index, locale)).render(locale)
+        }
+        Some(AnimationSource3d::ExternalClip { clip, .. }) => {
+            message!(CharacterExternal3d, clip_label(external, *clip, locale)).render(locale)
+        }
+    }
+}
+
+fn clip_label(info: Option<&ModelInfo3d>, index: usize, locale: Locale) -> String {
     let number = index.saturating_add(1);
-    match info.clips.get(&index) {
+    match info.and_then(|info| info.clips.get(&index)) {
         Some(Some(name)) => format!("{number} · {name}"),
         Some(None) => message!(CharacterUnnamedClip, number).render(locale),
         None => message!(CharacterMissingClip, number).render(locale),
@@ -939,16 +1443,41 @@ impl Preview {
                 }
             }
         }
-        if let Some(character) = &level.character {
-            if let Some(Ok(info)) = models.get(&character.model) {
-                faces.extend(model_faces(
-                    info,
-                    &character.transform,
-                    &view,
-                    level,
-                    None,
-                    None,
-                ));
+        for character in level.characters() {
+            if let Some(model) = &character.model {
+                if let Some(Ok(info)) = models.get(model) {
+                    faces.extend(model_faces(
+                        info,
+                        &character.transform,
+                        &view,
+                        level,
+                        None,
+                        None,
+                    ));
+                }
+            } else {
+                let material = Material3d {
+                    color: character.color,
+                    ..Material3d::default()
+                };
+                let transform = model_transform(&character.transform);
+                for (size, offset) in [
+                    (Vec3::new(0.48, 0.68, 0.38), Vec3::new(0.0, 0.95, 0.0)),
+                    (Vec3::splat(0.42), Vec3::new(0.0, 1.52, 0.0)),
+                    (Vec3::new(0.17, 0.60, 0.17), Vec3::new(-0.34, 0.95, 0.0)),
+                    (Vec3::new(0.17, 0.60, 0.17), Vec3::new(0.34, 0.95, 0.0)),
+                    (Vec3::new(0.20, 0.62, 0.20), Vec3::new(-0.12, 0.31, 0.0)),
+                    (Vec3::new(0.20, 0.62, 0.20), Vec3::new(0.12, 0.31, 0.0)),
+                ] {
+                    for mut face in primitive(Shape3d::Cube) {
+                        face.iter_mut().for_each(|vertex| {
+                            *vertex = transform.transform_point(*vertex * size + offset);
+                        });
+                        if let Some(face) = project_face(&view, &face, &material, level, None) {
+                            faces.push(face);
+                        }
+                    }
+                }
             }
         }
         faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));

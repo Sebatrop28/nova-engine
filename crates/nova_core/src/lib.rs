@@ -21,8 +21,9 @@ pub use database::{
 };
 pub use input::{InputKey, InputMap, InputState};
 pub use level3d::{
-    ActionAnimation3d, Camera3dConfig, Camera3dPreset, Character3d, CharacterAction3d, Fog3d,
-    Level3d, Material3d, Object3d, Shape3d, SkyLighting3d, SkyPreset3d, Terrain3d, Transform3d,
+    ActionAnimation3d, AnimationSource3d, Camera3dConfig, Camera3dPreset, Character3d,
+    CharacterAction3d, CharacterRole3d, CharacterTemplate3d, Fog3d, Level3d, Material3d, Object3d,
+    PresetAnimation3d, PresetPose3d, Shape3d, SkyLighting3d, SkyPreset3d, Terrain3d, Transform3d,
 };
 pub use mechanics::{
     resolve_mechanic_def, validate_attachment_against_def, validate_mechanic_defs,
