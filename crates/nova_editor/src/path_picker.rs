@@ -174,14 +174,23 @@ impl PathField {
     pub(crate) fn path(&self) -> &Path {
         self.selected
             .as_deref()
-            .unwrap_or_else(|| Path::new(self.text.trim()))
+            .unwrap_or_else(|| Self::text_path(&self.text))
+    }
+
+    fn text_path(text: &str) -> &Path {
+        let trimmed = text.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|path| path.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        Path::new(unquoted)
     }
 
     fn update_selection(&mut self) {
         let previous = self
             .selected
             .as_deref()
-            .unwrap_or_else(|| Path::new(self.text.trim()));
+            .unwrap_or_else(|| Self::text_path(&self.text));
         if let Some(path) = self.picker.take(previous) {
             self.text = path.to_string_lossy().into_owned();
             self.selected = Some(path);
@@ -208,7 +217,7 @@ impl PathField {
                 title,
                 self.selected
                     .as_deref()
-                    .unwrap_or_else(|| Path::new(self.text.trim())),
+                    .unwrap_or_else(|| Self::text_path(&self.text)),
                 fallback,
                 locale,
             );
@@ -221,6 +230,17 @@ impl PathField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_paths_ignore_outer_whitespace_and_one_pair_of_double_quotes() {
+        let field = PathField::from(r#"  "C:\My Scenes\scene.ron"  "#);
+        assert_eq!(field.path(), Path::new(r"C:\My Scenes\scene.ron"));
+        assert_eq!(field.path().extension().unwrap(), "ron");
+        let field = PathField::from("\"\"scene.ron\"\"");
+        assert_eq!(field.path(), Path::new("\"scene.ron\""));
+        let field = PathField::from("\"scene.ron");
+        assert_eq!(field.path(), Path::new("\"scene.ron"));
+    }
 
     #[test]
     fn a_headless_context_can_configure_a_picker_without_an_owner() {
