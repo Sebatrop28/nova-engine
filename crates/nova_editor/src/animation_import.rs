@@ -9,7 +9,7 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, Image, ImageFormat, ImageSampler, ImageType},
 };
-use nova_assets::{AssetId, AssetMetadata, AssetRegistry};
+use nova_assets::{AssetId, AssetRegistry};
 use nova_core::{SpriteAnimation, SpriteClip, SpriteFrames};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -647,21 +647,20 @@ pub(crate) fn import_sprite_sheet_png(
     }
     let bytes = fs::read(source)
         .map_err(|error| format!("could not read {}: {error}", source.display()))?;
+    let decoded = decode_png_rgba(&bytes)?;
+    if columns > decoded.width || rows > decoded.height {
+        return Err(format!(
+            "sprite sheet ({}x{}) is too small for a {columns}x{rows} grid",
+            decoded.width, decoded.height
+        ));
+    }
     let stem = source
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("spritesheet");
     let asset_id = write_and_import_png(asset_root, stem, &bytes)?;
-    let registry = AssetRegistry::load_imported_dir(asset_root)
-        .map_err(|error| format!("could not reload assets: {error}"))?;
-    let record = registry
-        .get(&asset_id)
-        .ok_or_else(|| "imported asset record missing".to_owned())?;
-    let AssetMetadata::Texture2d { width, height, .. } = record.metadata else {
-        return Err("imported file is not a 2D texture".into());
-    };
-    let frame_w = (width / columns).max(1);
-    let frame_h = (height / rows).max(1);
+    let frame_w = decoded.width / columns;
+    let frame_h = decoded.height / rows;
     let frame_count = columns.saturating_mul(rows).max(1);
     let mut clips = BTreeMap::new();
     clips.insert(
