@@ -101,10 +101,8 @@ fn editor_ui(
     (mut layout, mut preferences): (ResMut<EditorLayout>, ResMut<EditorPreferences>),
     logs: Res<LogBuffer>,
     mut editor: Local<Editor>,
-    mut close: MessageReader<WindowCloseRequested>,
-    mut exit: MessageWriter<AppExit>,
-    window: Query<&RawHandleWrapper, With<PrimaryWindow>>,
-    _main_thread: NonSendMarker,
+    (mut close, mut exit): (MessageReader<WindowCloseRequested>, MessageWriter<AppExit>),
+    (window, _main_thread): (Query<&RawHandleWrapper, With<PrimaryWindow>>, NonSendMarker),
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.logs = logs.clone();
