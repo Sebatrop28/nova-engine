@@ -134,13 +134,25 @@ impl MechanicsPanel {
             self.editing = None;
         }
         let old_storage = self.storage;
+        let can_switch = !self.has_unapplied_draft(doc);
         ui.add_enabled_ui(self.picker.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t(TextKey::MechanicStorage));
-                ui.selectable_value(&mut self.storage, Storage::Scene, t(TextKey::MechanicScene));
-                ui.add_enabled_ui(project_available, |ui| {
+                ui.add_enabled_ui(can_switch, |ui| {
+                    ui.selectable_value(
+                        &mut self.storage,
+                        Storage::Scene,
+                        t(TextKey::MechanicScene),
+                    )
+                    .on_disabled_hover_text(t(TextKey::MechanicApplyBeforeSwitch));
+                });
+                ui.add_enabled_ui(project_available && can_switch, |ui| {
                     ui.selectable_value(&mut self.storage, Storage::Project, t(TextKey::Project))
-                        .on_disabled_hover_text(t(TextKey::MechanicProjectUnavailable));
+                        .on_disabled_hover_text(t(if project_available {
+                            TextKey::MechanicApplyBeforeSwitch
+                        } else {
+                            TextKey::MechanicProjectUnavailable
+                        }));
                 });
             });
         });
