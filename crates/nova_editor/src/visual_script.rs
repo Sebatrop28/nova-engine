@@ -11,6 +11,7 @@ use nova_scripting::visual::{
 
 use crate::{
     handle_shortcuts, history_menu,
+    path_picker::{PathField, Pick},
     visual_script_document::{
         graph_compilation_message, graph_validation_message, port_type_key, GraphDocument,
     },
@@ -36,9 +37,9 @@ pub(crate) struct VisualScriptEditor {
 
 enum GraphDialog {
     New,
-    Open(String),
-    Save(String),
-    Export(String),
+    Open(PathField),
+    Save(PathField),
+    Export(PathField),
     Quit,
 }
 
@@ -54,7 +55,7 @@ impl VisualScriptEditor {
                     self.replace(GraphDocument::default());
                 }
             }
-            let graph_path = || scene_dir.join("untitled.vscript.ron").display().to_string();
+            let graph_path = || scene_dir.join("untitled.vscript.ron").into();
             if ui.button(t(TextKey::OpenDialog)).clicked() {
                 self.open_dialog(GraphDialog::Open(graph_path()));
             }
@@ -69,8 +70,8 @@ impl VisualScriptEditor {
                 let path = self
                     .document
                     .path
-                    .as_ref()
-                    .map_or_else(graph_path, |path| path.display().to_string());
+                    .clone()
+                    .map_or_else(graph_path, PathField::from);
                 self.open_dialog(GraphDialog::Save(path));
             }
             ui.separator();
@@ -176,7 +177,7 @@ impl VisualScriptEditor {
         if let Some(path) = self.document.path.clone() {
             self.feedback = self.document.save(&path).err();
         } else {
-            let default_path = scene_dir.join("untitled.vscript.ron").display().to_string();
+            let default_path = scene_dir.join("untitled.vscript.ron").into();
             self.open_dialog(GraphDialog::Save(default_path));
         }
     }
@@ -382,7 +383,7 @@ impl VisualScriptEditor {
                 .and_then(|name| name.strip_suffix(".vscript.ron"))
                 .unwrap_or("compiled");
             self.open_dialog(GraphDialog::Export(
-                scene_dir.join(format!("{name}.rhai")).display().to_string(),
+                scene_dir.join(format!("{name}.rhai")).into(),
             ));
         }
     }
@@ -648,14 +649,14 @@ impl VisualScriptEditor {
         let modal = egui::Modal::new(Id::new("visual_script_files")).show(ctx, |ui| {
             let (title, path, action, writes) = match &mut dialog {
                 GraphDialog::New => (
-                    t(TextKey::NewVisualScript),
+                    TextKey::NewVisualScript,
                     None,
                     t(TextKey::DiscardAndCreate),
                     false,
                 ),
                 GraphDialog::Open(path) => (
-                    t(TextKey::OpenVisualScript),
-                    Some(path),
+                    TextKey::OpenVisualScript,
+                    Some((path, Pick::Open(&["ron"]))),
                     if self.document.dirty() {
                         t(TextKey::DiscardAndOpen)
                     } else {
@@ -664,29 +665,32 @@ impl VisualScriptEditor {
                     false,
                 ),
                 GraphDialog::Save(path) => (
-                    t(TextKey::SaveVisualScript),
-                    Some(path),
+                    TextKey::SaveVisualScript,
+                    Some((path, Pick::Save(&["vscript.ron"]))),
                     t(TextKey::Save),
                     true,
                 ),
-                GraphDialog::Export(path) => {
-                    (t(TextKey::ExportRhai), Some(path), t(TextKey::Export), true)
-                }
+                GraphDialog::Export(path) => (
+                    TextKey::ExportRhai,
+                    Some((path, Pick::Save(&["rhai"]))),
+                    t(TextKey::Export),
+                    true,
+                ),
                 GraphDialog::Quit => (
-                    t(TextKey::QuitEditor),
+                    TextKey::QuitEditor,
                     None,
                     t(TextKey::DiscardGraphAndQuit),
                     false,
                 ),
             };
-            ui.heading(title);
+            ui.heading(t(title));
             let mut valid = true;
             let mut overwrite = false;
-            if let Some(path) = path {
+            if let Some((path, kind)) = path {
                 ui.label(t(TextKey::FilePath));
-                ui.add(egui::TextEdit::singleline(path).desired_width(360.0));
-                valid = !path.trim().is_empty();
-                overwrite = writes && Path::new(path.trim()).exists();
+                path.show(ui, kind, title, Path::new("."), locale);
+                valid = !path.path().as_os_str().is_empty();
+                overwrite = writes && path.path().exists();
             }
             if !writes && self.document.dirty() {
                 ui.colored_label(ui.visuals().warn_fg_color, t(TextKey::DiscardGraphWarning));
@@ -723,10 +727,10 @@ impl VisualScriptEditor {
                     Ok(())
                 }
                 GraphDialog::Open(path) => {
-                    GraphDocument::open(Path::new(path.trim())).map(|doc| self.replace(doc))
+                    GraphDocument::open(path.path()).map(|doc| self.replace(doc))
                 }
-                GraphDialog::Save(path) => self.document.save(Path::new(path.trim())),
-                GraphDialog::Export(path) => self.document.export(Path::new(path.trim())),
+                GraphDialog::Save(path) => self.document.save(path.path()),
+                GraphDialog::Export(path) => self.document.export(path.path()),
                 GraphDialog::Quit => return true,
             };
             match result {

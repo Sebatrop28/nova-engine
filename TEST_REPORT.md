@@ -1,5 +1,17 @@
 # NOVA test report
 
+## Editor path pickers and clipboard
+
+On Ubuntu 22.04.5 LTS, formatting, locked workspace build, and Clippy
+with warnings denied passed. The locked workspace suite passed 310 tests
+(0 failed, 0 ignored). Coverage includes picker selection and cancellation,
+scene save extensions, export parent folders, non-overwriting asset import,
+clipboard shortcut dispatch, and the five translation catalogs.
+
+The existing smoke test ran the runtime without a display and opened and
+closed the editor under Xvfb. The smoke test does not exercise native
+dialogs or verify clipboard contents. Windows coverage is provided by CI.
+
 ## Editor localization
 
 The editor suites check that all five locales supply every catalog entry

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Browse for project folders and manifests, scenes, assets, and export paths
+  in native Windows and Linux dialogs. Text fields remain editable and
+  support clipboard paste.
 - Translate remaining editor labels, generated defaults, and editor-owned
   feedback in English, Spanish, Portuguese, French, and German.
 

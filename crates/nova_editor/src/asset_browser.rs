@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use egui::{Button, Ui};
 use nova_assets::{AssetKind, AssetRegistry};
@@ -6,12 +9,75 @@ use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 use crate::console::LogBuffer;
 use crate::document::Document;
+use crate::path_picker::{PathField, Pick};
+
+const ASSET_EXTENSIONS: &[&str] = &["png", "wav", "ogg", "mp3", "flac"];
 
 #[derive(Default)]
 pub(crate) struct AssetBrowser {
     root: Option<PathBuf>,
     registry: AssetRegistry,
     error: Option<UiMessage>,
+    import_path: Option<PathField>,
+}
+
+fn import_asset(root: &Path, source: &Path) -> Result<(), UiMessage> {
+    let source = source
+        .canonicalize()
+        .map_err(|error| message!(CouldNotResolvePath, source.display(), error))?;
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.contains(['\\', ':']))
+        .filter(|_| {
+            source.extension().is_some_and(|ext| {
+                ASSET_EXTENSIONS
+                    .iter()
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+            }) && source.is_file()
+        })
+        .ok_or_else(|| message!(InvalidAssetSource, source.display()))?;
+    fs::create_dir_all(root)
+        .map_err(|error| message!(CouldNotCreatePath, root.display(), error))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| message!(CouldNotResolvePath, root.display(), error))?;
+    let in_root = source.strip_prefix(&root);
+    let relative = match in_root {
+        Ok(path) => path
+            .iter()
+            .map(|part| part.to_str())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| message!(InvalidAssetSource, source.display()))?
+            .join("/"),
+        Err(_) => {
+            let destination = root.join(name);
+            let sidecar = root.join(format!("{name}.meta.ron"));
+            if sidecar.exists() {
+                return Err(message!(PathAlreadyExists, sidecar.display()));
+            }
+            let mut file = fs::File::open(&source)
+                .map_err(|error| message!(CouldNotOpenPath, source.display(), error))?;
+            let mut copy = tempfile::NamedTempFile::new_in(&root)
+                .map_err(|error| message!(CouldNotCreatePath, root.display(), error))?;
+            io::copy(&mut file, &mut copy)
+                .map_err(|error| message!(CouldNotWritePath, destination.display(), error))?;
+            copy.persist_noclobber(&destination)
+                .map_err(|error| message!(CouldNotWritePath, destination.display(), error.error))?;
+            name.to_owned()
+        }
+    };
+    match AssetRegistry::import_file(&root, &relative) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if !source.starts_with(&root) {
+                let path = root.join(&relative);
+                fs::remove_file(&path)
+                    .map_err(|error| message!(CouldNotDeletePath, path.display(), error))?;
+            }
+            Err(message!(AssetIndexFailed, root.display(), error))
+        }
+    }
 }
 
 impl AssetBrowser {
@@ -38,6 +104,63 @@ impl AssetBrowser {
         }
     }
 
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.import_path.is_some()
+    }
+
+    pub(crate) fn import_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        locale: Locale,
+        logs: &LogBuffer,
+    ) -> bool {
+        let Some(mut path) = self.import_path.take() else {
+            return false;
+        };
+        let t = |key| tr(locale, key);
+        let modal = egui::Modal::new(egui::Id::new("import_asset_file")).show(ctx, |ui| {
+            ui.heading(t(TextKey::ImportAssetFile));
+            ui.label(t(TextKey::FilePath));
+            path.show(
+                ui,
+                Pick::Open(ASSET_EXTENSIONS),
+                TextKey::ImportAssetFile,
+                root,
+                locale,
+            );
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
+            }
+            ui.horizontal(|ui| {
+                (
+                    ui.add_enabled(
+                        !path.path().as_os_str().is_empty(),
+                        Button::new(t(TextKey::ImportAssetFile)),
+                    )
+                    .clicked(),
+                    ui.button(t(TextKey::Cancel)).clicked(),
+                )
+            })
+            .inner
+        });
+        let (import, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            return false;
+        }
+        if import {
+            match import_asset(root, path.path()) {
+                Ok(()) => {
+                    self.reload(root, false, logs);
+                    return true;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.import_path = Some(path);
+        false
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
@@ -49,14 +172,19 @@ impl AssetBrowser {
         let t = |key| tr(locale, key);
         let root = doc.asset_root();
         ui.label(root.display().to_string());
-        let (import, refresh) = ui
+        let (import, refresh, import_file) = ui
             .horizontal_wrapped(|ui| {
                 (
                     ui.button(t(TextKey::ImportAssets)).clicked(),
                     ui.button(t(TextKey::Refresh)).clicked(),
+                    ui.button(t(TextKey::ImportAssetFile)).clicked(),
                 )
             })
             .inner;
+        if import_file {
+            self.import_path = Some(PathField::default());
+            self.error = None;
+        }
         let reloaded = import || refresh || self.root.as_ref() != Some(&root);
         if reloaded {
             self.reload(&root, import, logs);
@@ -107,6 +235,37 @@ impl AssetBrowser {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn chosen_asset_is_indexed_in_project_without_replacing_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("assets");
+        let source = dir.path().join("sound.wav");
+        let sound = b"RIFF\0\0\0\0WAVE";
+        fs::write(&source, sound).unwrap();
+        import_asset(&root, &source).unwrap();
+
+        let imported = root.join("sound.wav");
+        assert_eq!(fs::read(&imported).unwrap(), sound);
+        let id = AssetRegistry::load_imported_dir(&root)
+            .unwrap()
+            .id_for_path("sound.wav")
+            .unwrap()
+            .clone();
+        assert!(import_asset(&root, &source).is_err());
+        assert_eq!(fs::read(&imported).unwrap(), sound);
+        import_asset(&root, &imported).unwrap();
+        assert_eq!(
+            AssetRegistry::load_imported_dir(&root)
+                .unwrap()
+                .id_for_path("sound.wav"),
+            Some(&id)
+        );
+        let invalid = dir.path().join("invalid.png");
+        fs::write(&invalid, []).unwrap();
+        assert!(import_asset(&root, &invalid).is_err());
+        assert!(!root.join("invalid.png").exists());
+    }
 
     #[test]
     fn translated_refresh_wraps_inside_a_narrow_panel() {

@@ -5,12 +5,13 @@ edition.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["png"] }
-bevy_egui.workspace = true
+bevy_egui = { workspace = true, features = ["manage_clipboard"] }
 egui.workspace = true
 egui_dock = { version = "=0.18.0", features = ["serde"] }
 nova_assets.workspace = true
 nova_core.workspace = true
 nova_scripting.workspace = true
+rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 ron.workspace = true
 serde.workspace = true
 tempfile = "=3.27.0"

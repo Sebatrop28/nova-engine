@@ -11,13 +11,14 @@ use nova_core::Scene;
 use nova_editor::i18n::{TextKey, UiMessage};
 
 use crate::document::Document;
+use crate::path_picker::PathField;
 use crate::project::{resolve_sibling_binary, ProjectManifest};
 
 pub(crate) type ExportResult = Result<String, UiMessage>;
 
 pub(crate) enum Target {
     Desktop,
-    Android(String),
+    Android(PathField),
     Wasm,
 }
 
@@ -27,6 +28,14 @@ impl Target {
             Self::Desktop => TextKey::ExportDesktop,
             Self::Android(_) => TextKey::ExportAndroid,
             Self::Wasm => TextKey::ExportWasm,
+        }
+    }
+
+    pub(crate) fn default_directory(&self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop-bundle",
+            Self::Android(_) => "android-project",
+            Self::Wasm => "wasm-bundle",
         }
     }
 
@@ -45,11 +54,9 @@ impl Target {
                 command.args([manifest, &runtime, output]);
             }
             Self::Android(config) => {
-                command.args(["--target", "android"]).args([
-                    manifest,
-                    Path::new(config.trim()),
-                    output,
-                ]);
+                command
+                    .args(["--target", "android"])
+                    .args([manifest, config.path(), output]);
             }
             Self::Wasm => {
                 command.args(["--target", "wasm"]).args([manifest, output]);
