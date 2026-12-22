@@ -498,6 +498,9 @@ fn validate_scene(
                 AssetKind::Texture2d,
                 &context,
             )?;
+            if let Some(animation) = scene.entity_animation(entity) {
+                validate_animation_bounds(registry, id, animation, &context)?;
+            }
         } else if let Some(relative) = &sprite.asset_path {
             if !is_legacy_texture_path(relative)
                 || (packaged.is_some() && relative.contains(['\\', ':']))
@@ -510,6 +513,56 @@ fn validate_scene(
             require_file(&texture, &context)?;
             if let Some(paths) = packaged {
                 paths.require_exact_path(&texture, &context)?;
+            }
+        }
+    }
+    for (name, template) in &scene.characters {
+        if let (Some(sprite), Some(animation)) = (&template.sprite, &template.sprite_animation) {
+            if let Some(id) = &sprite.asset_id {
+                let context = format!("scene {}, character {name:?}", path.display());
+                validate_imported_asset(
+                    registry,
+                    assets,
+                    packaged,
+                    id,
+                    AssetKind::Texture2d,
+                    &context,
+                )?;
+                validate_animation_bounds(registry, id, animation, &context)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_animation_bounds(
+    registry: &AssetRegistry,
+    id: &AssetId,
+    animation: &nova_core::SpriteAnimation,
+    context: &str,
+) -> Result<(), ExportError> {
+    animation
+        .validate()
+        .map_err(|reason| ExportError(format!("{context}: invalid sprite animation: {reason}")))?;
+    let Some(record) = registry.get(id) else {
+        return Ok(());
+    };
+    let nova_assets::AssetMetadata::Texture2d { width, height, .. } = record.metadata else {
+        return Ok(());
+    };
+    for (clip_name, clip) in &animation.clips {
+        for &frame in &clip.frames {
+            let rect = animation.frames.rect(frame).ok_or_else(|| {
+                ExportError(format!(
+                    "{context}: animation clip {clip_name:?} references invalid frame {frame}"
+                ))
+            })?;
+            if rect.origin[0].saturating_add(rect.size[0]) > width
+                || rect.origin[1].saturating_add(rect.size[1]) > height
+            {
+                return Err(ExportError(format!(
+                    "{context}: animation clip {clip_name:?} frame {frame} exceeds texture bounds ({width}x{height})"
+                )));
             }
         }
     }

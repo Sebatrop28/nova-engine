@@ -555,6 +555,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
             spawn_scene,
             start_scripts,
             scripting::apply_playback_commands,
+            animation::evaluate_startup_triggers,
         )
             .chain(),
     );
@@ -562,6 +563,7 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
         FixedUpdate,
         (
             step_physics,
+            animation::evaluate_animation_triggers,
             animation::advance_animations,
             scripting::apply_playback_commands,
         )
@@ -818,6 +820,7 @@ fn step_physics(
     mut physics: ResMut<GamePhysics>,
     mut transforms: Query<&mut Transform>,
     mut health: Query<&mut Vitality>,
+    mut playbacks: Query<&mut animation::SpritePlayback>,
     mut scripts: NonSendMut<scripting::GameScripts>,
 ) {
     let GamePhysics {
@@ -865,20 +868,28 @@ fn step_physics(
     }
     for contact in &contacts {
         let (a, b) = contact.pair;
-        apply_contact_damage(
+        if apply_contact_damage(
             bindings[a].damage,
             &bindings[b],
             &mut bodies[b],
             contact.normal,
             &mut health,
-        );
-        apply_contact_damage(
+        ) {
+            if let Ok(mut playback) = playbacks.get_mut(bindings[a].entity) {
+                playback.push_event(animation::AnimationRuntimeEvent::Attack);
+            }
+        }
+        if apply_contact_damage(
             bindings[b].damage,
             &bindings[a],
             &mut bodies[a],
             -contact.normal,
             &mut health,
-        );
+        ) {
+            if let Ok(mut playback) = playbacks.get_mut(bindings[b].entity) {
+                playback.push_event(animation::AnimationRuntimeEvent::Attack);
+            }
+        }
     }
     let mut current_contacts = BTreeSet::new();
     for contact in contacts {
@@ -886,6 +897,14 @@ fn step_physics(
         if !previous_contacts.contains(&contact.pair) {
             let (a, b) = contact.pair;
             for (receiver, other) in [(&bindings[a], &bindings[b]), (&bindings[b], &bindings[a])] {
+                if let Ok(mut playback) = playbacks.get_mut(receiver.entity) {
+                    let event = if contact.is_trigger {
+                        animation::AnimationRuntimeEvent::TriggerEnter(other.name.clone())
+                    } else {
+                        animation::AnimationRuntimeEvent::CollisionEnter(other.name.clone())
+                    };
+                    playback.push_event(event);
+                }
                 scripts.run_contact(
                     receiver.entity,
                     &other.name,
@@ -905,12 +924,16 @@ fn apply_contact_damage(
     body: &mut physics::Body,
     normal: Vec2,
     health: &mut Query<&mut Vitality>,
-) {
+) -> bool {
     if let (Some(damage), Ok(mut health)) = (damage, health.get_mut(target.entity)) {
-        if health.0.apply_damage(damage.amount.into()) && body.dynamic {
-            body.velocity += normal * damage.knockback;
+        if health.0.apply_damage(damage.amount.into()) {
+            if body.dynamic {
+                body.velocity += normal * damage.knockback;
+            }
+            return true;
         }
     }
+    false
 }
 
 fn local_transform(transform: Transform2D) -> Transform {

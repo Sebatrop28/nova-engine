@@ -22,10 +22,11 @@ pub(crate) enum Panel {
     CharacterStudio,
     StageStudio,
     EnvironmentWorkspace,
+    AnimationStudio,
 }
 
 impl Panel {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
@@ -37,6 +38,7 @@ impl Panel {
         Self::CharacterStudio,
         Self::StageStudio,
         Self::EnvironmentWorkspace,
+        Self::AnimationStudio,
     ];
 }
 
@@ -193,6 +195,7 @@ fn default_dock() -> DockState<Panel> {
         0.62,
         vec![
             Panel::Inspector,
+            Panel::AnimationStudio,
             Panel::CharacterStudio,
             Panel::StageStudio,
             Panel::EnvironmentWorkspace,
@@ -228,6 +231,7 @@ fn decode(text: &str) -> io::Result<DockState<Panel>> {
         (Panel::CharacterStudio, Panel::Inspector),
         (Panel::StageStudio, Panel::Inspector),
         (Panel::EnvironmentWorkspace, Panel::Inspector),
+        (Panel::AnimationStudio, Panel::Inspector),
     ] {
         if !tabs.contains(&panel) {
             let (surface, node, _) = dock.find_tab(&next_to).expect("required panel checked");

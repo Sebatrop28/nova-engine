@@ -944,6 +944,7 @@ fn base_node_name(kind: &NodeKind, locale: Locale) -> &'static str {
             NodeKind::Log { .. } => TextKey::NodeLog,
             NodeKind::PlayAnimation { .. } => TextKey::NodePlayAnimation,
             NodeKind::StopAnimation => TextKey::NodeStopAnimation,
+            NodeKind::TriggerAnimationEvent { .. } => TextKey::NodeTriggerAnimationEvent,
             NodeKind::PlayAudio => TextKey::NodePlayAudio,
             NodeKind::StopAudio => TextKey::NodeStopAudio,
             NodeKind::SetAudioVolume => TextKey::NodeSetAudioVolume,

@@ -9,6 +9,8 @@ macro_rules! message {
     };
 }
 
+mod animation_import;
+mod animation_studio;
 mod asset_browser;
 mod console;
 mod database;
@@ -45,6 +47,7 @@ use nova_core::Scene;
 use nova_editor::command::CommandStack;
 use nova_editor::i18n::{tr, EditorPreferences, EditorTheme, Locale, TextKey, UiMessage};
 
+use animation_studio::AnimationStudio;
 use asset_browser::AssetBrowser;
 use console::{Console, LogBuffer};
 use database::DatabaseEditor;
@@ -177,6 +180,7 @@ fn editor_ui(
             });
             ui.menu_button(t(TextKey::MenuView), |ui| {
                 for (panel, key) in [
+                    (Panel::AnimationStudio, TextKey::AnimationStudio),
                     (Panel::CharacterStudio, TextKey::CharacterStudio),
                     (Panel::StageStudio, TextKey::StageStudio),
                     (Panel::EnvironmentWorkspace, TextKey::EnvironmentWorkspace),
@@ -413,6 +417,7 @@ impl TabViewer for Panels<'_> {
                 Panel::CharacterStudio => TextKey::CharacterStudio,
                 Panel::StageStudio => TextKey::StageStudio,
                 Panel::EnvironmentWorkspace => TextKey::EnvironmentWorkspace,
+                Panel::AnimationStudio => TextKey::AnimationStudio,
             },
         )
         .into()
@@ -499,6 +504,22 @@ impl TabViewer for Panels<'_> {
                 self.workspace(ui);
                 result
             }
+            Panel::AnimationStudio => self
+                .editor
+                .animation_studio
+                .show(
+                    ui,
+                    self.document,
+                    &mut self.editor.viewport,
+                    self.logs,
+                    self.locale,
+                )
+                .map(|assets_changed| {
+                    if assets_changed {
+                        self.editor.viewport.clear_assets();
+                        self.editor.assets.invalidate();
+                    }
+                }),
         };
         if let Err(error) = result {
             self.editor.report(error);
@@ -520,6 +541,7 @@ impl TabViewer for Panels<'_> {
                     | Panel::CharacterStudio
                     | Panel::StageStudio
                     | Panel::EnvironmentWorkspace
+                    | Panel::AnimationStudio
             ),
         ]
     }
@@ -585,6 +607,7 @@ impl EditorMode {
 }
 
 struct Editor {
+    animation_studio: AnimationStudio,
     assets: AssetBrowser,
     console: Console,
     database: DatabaseEditor,
@@ -606,6 +629,7 @@ struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            animation_studio: AnimationStudio::default(),
             assets: AssetBrowser::default(),
             console: Console::default(),
             database: DatabaseEditor::default(),
@@ -667,6 +691,7 @@ impl Editor {
         self.viewport = Viewport::default();
         self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
+        self.animation_studio = AnimationStudio::default();
         self.studio = Studio::default();
         self.error = None;
     }

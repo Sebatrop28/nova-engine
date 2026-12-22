@@ -249,3 +249,46 @@ fn contact_started_animation_shows_its_first_frame_before_advancing() {
         },
     );
 }
+
+#[test]
+fn declarative_trigger_and_custom_event_activate_clips_headlessly() {
+    use nova_core::{AnimationTrigger, AnimationTriggerCondition};
+
+    let mut scene = playback_scene("custom_event.rhai");
+    let owner = scene.entities()[0].id();
+    let zone = scene.spawn("Portal", None).unwrap();
+    *scene.transform_mut(zone).unwrap() = scene.entity(owner).unwrap().transform;
+    for entity in [owner, zone] {
+        *scene.collider_mut(entity).unwrap() = Some(nova_core::Collider::Circle { radius: 2.0 });
+    }
+    *scene.is_trigger_mut(zone).unwrap() = true;
+    let anim = scene.sprite_animation_mut(owner).unwrap().as_mut().unwrap();
+    anim.triggers = vec![
+        AnimationTrigger {
+            condition: AnimationTriggerCondition::OnTriggerEnter {
+                other_name: Some("Portal".into()),
+            },
+            clip: "alternate".into(),
+            return_to_clip: Some("idle".into()),
+            priority: 5,
+        },
+        AnimationTrigger {
+            condition: AnimationTriggerCondition::OnCustomEvent {
+                name: "burst".into(),
+            },
+            clip: "alternate".into(),
+            return_to_clip: None,
+            priority: 10,
+        },
+    ];
+
+    with_playback_app(
+        scene,
+        "custom_event.rhai",
+        r#"fn on_start() { trigger_animation_event("burst"); }"#,
+        |app, entity| {
+            // Startup evaluates OnCustomEvent("burst") queued by on_start()
+            assert_playback(app, entity, 2, false, 0.65);
+        },
+    );
+}

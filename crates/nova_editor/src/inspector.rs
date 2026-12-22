@@ -396,6 +396,7 @@ fn default_animation() -> SpriteAnimation {
         },
         clips: [(initial_clip.clone(), default_clip())].into(),
         initial_clip,
+        triggers: Vec::new(),
     }
 }
 
@@ -510,6 +511,11 @@ fn animation_fields(
         new_clip.clear();
     }
     text_field(ui, t(TextKey::NewClipName), new_clip);
+    egui::CollapsingHeader::new(t(TextKey::AnimTriggersSection))
+        .id_salt("inspector_animation_triggers")
+        .show(ui, |ui| {
+            crate::animation_studio::animation_triggers_ui(ui, animation, locale);
+        });
 }
 
 fn text_field(ui: &mut Ui, label: &str, value: &mut String) {
