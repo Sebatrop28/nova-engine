@@ -6,11 +6,15 @@ use egui::{
 };
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use nova_scripting::visual::{
-    Comparison, GraphCompileError, GraphError, NodeId, NodeKind, PortRef, PortSpec, PortType,
-    RpgNodeKind, RpgVisualScriptGraph,
+    Comparison, NodeId, NodeKind, PortRef, PortSpec, PortType, RpgNodeKind, RpgVisualScriptGraph,
 };
 
-use crate::{handle_shortcuts, history_menu, visual_script_document::GraphDocument};
+use crate::{
+    handle_shortcuts, history_menu,
+    visual_script_document::{
+        graph_compilation_message, graph_validation_message, port_type_key, GraphDocument,
+    },
+};
 
 const NODE_WIDTH: f32 = 165.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -27,7 +31,7 @@ pub(crate) struct VisualScriptEditor {
     pan: Vec2,
     feedback: Option<UiMessage>,
     dialog: Option<GraphDialog>,
-    preview: Option<(RpgVisualScriptGraph, Result<String, PreviewError>)>,
+    preview: Option<(RpgVisualScriptGraph, Result<String, UiMessage>)>,
 }
 
 enum GraphDialog {
@@ -36,20 +40,6 @@ enum GraphDialog {
     Save(String),
     Export(String),
     Quit,
-}
-
-enum PreviewError {
-    Validation(GraphError),
-    Compilation(GraphCompileError),
-}
-
-impl PreviewError {
-    fn message(&self, locale: Locale) -> String {
-        match self {
-            Self::Validation(error) => format!("{}: {error}", tr(locale, TextKey::Validation)),
-            Self::Compilation(error) => format!("{}: {error}", tr(locale, TextKey::Compilation)),
-        }
-    }
 }
 
 impl VisualScriptEditor {
@@ -348,8 +338,12 @@ impl VisualScriptEditor {
         }
         let result = graph
             .validate()
-            .map_err(PreviewError::Validation)
-            .and_then(|()| graph.compile_rhai().map_err(PreviewError::Compilation));
+            .map_err(|error| graph_validation_message(error).with_context(TextKey::Validation))
+            .and_then(|()| {
+                graph.compile_rhai().map_err(|error| {
+                    graph_compilation_message(error).with_context(TextKey::Compilation)
+                })
+            });
         self.preview = Some((graph.clone(), result));
     }
 
@@ -375,7 +369,7 @@ impl VisualScriptEditor {
                 });
             }
             Err(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, error.message(locale));
+                ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
             }
         }
         if export {
@@ -601,11 +595,7 @@ impl VisualScriptEditor {
                     }
                     hit.on_hover_text(format!(
                         "{} · {} · {}",
-                        t(match ty {
-                            PortType::Flow => TextKey::PortFlow,
-                            PortType::Number => TextKey::NodeNumber,
-                            PortType::Bool => TextKey::PortBool,
-                        }),
+                        t(port_type_key(ty)),
                         t(if output {
                             TextKey::PortOutput
                         } else {
@@ -1015,15 +1005,34 @@ mod tests {
 
     #[test]
     fn cached_preview_errors_use_the_current_locale() {
-        let error = PreviewError::Validation(GraphError::Cycle);
-        assert_eq!(
-            error.message(Locale::Fr),
-            format!("Validation: {}", GraphError::Cycle)
-        );
-        assert_eq!(
-            error.message(Locale::De),
-            format!("Validierung: {}", GraphError::Cycle)
-        );
+        let mut editor = VisualScriptEditor::default();
+        let add = editor.document.add(NodeKind::Add, [24.0, 24.0]).unwrap();
+        editor.update_preview();
+        let error = editor.preview.as_ref().unwrap().1.as_ref().unwrap_err();
+        for (locale, expected) in [
+            (
+                Locale::En,
+                format!("Validation: unconnected data input {add}.a"),
+            ),
+            (
+                Locale::Es,
+                format!("Validación: entrada de datos sin conectar {add}.a"),
+            ),
+            (
+                Locale::Pt,
+                format!("Validação: entrada de dados não conectada {add}.a"),
+            ),
+            (
+                Locale::Fr,
+                format!("Validation: entrée de données non connectée {add}.a"),
+            ),
+            (
+                Locale::De,
+                format!("Validierung: nicht verbundener Dateneingang {add}.a"),
+            ),
+        ] {
+            assert_eq!(error.render(locale), expected);
+        }
     }
 
     #[test]

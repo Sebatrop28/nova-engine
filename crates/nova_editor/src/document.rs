@@ -42,7 +42,7 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn startup(locale: Locale) -> Self {
+    pub(crate) fn startup(logs: &LogBuffer) -> Self {
         let path = Path::new(SAMPLE);
         match Self::open(path) {
             Ok(document) => document,
@@ -51,10 +51,7 @@ impl Document {
                 None,
             ),
             Err(error) => {
-                bevy::log::warn!(
-                    "{}",
-                    message!(BundledSampleFallback, SAMPLE, error).render(locale)
-                );
+                logs.warn(message!(BundledSampleFallback, SAMPLE, error));
                 Self::new(
                     Scene::from_ron(SAMPLE_SOURCE).expect("checked-in scene"),
                     None,
@@ -344,7 +341,6 @@ impl Playback {
         document: &Document,
         logs: &LogBuffer,
         ctx: &egui::Context,
-        locale: Locale,
     ) -> Result<Self, UiMessage> {
         let editor = env::current_exe().map_err(|error| UiMessage::from(error.to_string()))?;
         let search_path = env::var_os("PATH");
@@ -376,8 +372,8 @@ impl Playback {
             .stderr
             .take()
             .ok_or(message!(CaptureRuntimeStderrFailed))?;
-        logs.forward_runtime(stdout, false, ctx, locale)
-            .and_then(|_| logs.forward_runtime(stderr, true, ctx, locale))
+        logs.forward_runtime(stdout, false, ctx)
+            .and_then(|_| logs.forward_runtime(stderr, true, ctx))
             .map_err(|error| message!(StartRuntimeLogReaderFailed, error))?;
         Ok(playback)
     }

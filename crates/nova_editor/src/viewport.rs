@@ -14,6 +14,7 @@ use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
 use nova_core::{Collider, EntityId, Scene, Sprite};
 use nova_editor::i18n::{tr, Locale, TextKey};
 
+use crate::console::LogBuffer;
 use crate::document::Document;
 
 const GRID_STEP: f32 = 32.0;
@@ -123,7 +124,7 @@ impl Viewport {
         ui: &mut Ui,
         doc: &mut Document,
         has_inspector_edits: bool,
-        locale: Locale,
+        logs: &LogBuffer,
     ) -> Result<(), String> {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -206,7 +207,7 @@ impl Viewport {
                 if points.iter().all(|point| point.is_finite()) {
                     let tint = sprite_tint(sprite.color);
                     if let Some(texture) =
-                        self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, locale)
+                        self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, logs)
                     {
                         paint_sprite(&painter, points, tint, texture);
                     } else {
@@ -307,16 +308,13 @@ impl Viewport {
         scene_dir: &Path,
         asset_root: &Path,
         sprite: &Sprite,
-        locale: Locale,
+        logs: &LogBuffer,
     ) -> Option<egui::TextureId> {
         let path = if let Some(id) = &sprite.asset_id {
             if !self.loaded_registry {
                 self.assets = AssetRegistry::load_imported_dir(asset_root)
                     .map_err(|error| {
-                        bevy::log::warn!(
-                            "{}",
-                            message!(LoadViewportAssetsFailed, error).render(locale)
-                        );
+                        logs.warn(message!(LoadViewportAssetsFailed, error));
                     })
                     .ok();
                 self.loaded_registry = true;
@@ -331,10 +329,7 @@ impl Viewport {
             .or_insert_with(|| match load_texture(ctx, &path) {
                 Ok(texture) => Some(texture),
                 Err(error) => {
-                    bevy::log::warn!(
-                        "{}",
-                        message!(PreviewAssetFailed, path.display(), error).render(locale)
-                    );
+                    logs.warn(message!(PreviewAssetFailed, path.display(), error));
                     None
                 }
             })
@@ -626,7 +621,9 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        viewport.show(ui, doc, false, Locale::En).unwrap();
+                        viewport
+                            .show(ui, doc, false, &LogBuffer::default())
+                            .unwrap();
                     });
                 },
             );

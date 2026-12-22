@@ -13,6 +13,7 @@ use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::console::LogBuffer;
 use crate::document::Document;
 use crate::layout::config_dir;
 
@@ -185,7 +186,7 @@ struct RecentProjects {
 }
 
 impl RecentProjects {
-    fn load_from(path: &Path, locale: Locale) -> Self {
+    fn load_from(path: &Path, logs: &LogBuffer) -> Self {
         let result = fs::read_to_string(path)
             .and_then(|text| ron::from_str::<Self>(&text).map_err(io::Error::other));
         match result {
@@ -198,10 +199,7 @@ impl RecentProjects {
             }
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
-                    bevy::log::warn!(
-                        "{}",
-                        message!(LoadRecentProjectsFailed, path.display(), error).render(locale)
-                    );
+                    logs.warn(message!(LoadRecentProjectsFailed, path.display(), error));
                 }
                 Self::default()
             }
@@ -330,28 +328,28 @@ struct ProjectDialog {
 }
 
 impl ProjectManager {
-    pub(crate) fn load(document: &Document, locale: Locale) -> Self {
+    pub(crate) fn load(document: &Document, logs: &LogBuffer) -> Self {
         let recents_path = config_dir().map(|dir| dir.join("recent_projects.ron"));
-        Self::load_from(document, recents_path, locale)
+        Self::load_from(document, recents_path, logs)
     }
 
-    fn load_from(document: &Document, recents_path: Option<PathBuf>, locale: Locale) -> Self {
+    fn load_from(document: &Document, recents_path: Option<PathBuf>, logs: &LogBuffer) -> Self {
         let mut manager = Self {
             active: ActiveProject::from_document(document),
             scene_path: document.path.clone(),
             recents: recents_path
                 .as_deref()
                 .map_or_else(RecentProjects::default, |path| {
-                    RecentProjects::load_from(path, locale)
+                    RecentProjects::load_from(path, logs)
                 }),
             recents_path,
             dialog: None,
         };
-        manager.record_active(locale);
+        manager.record_active(logs);
         manager
     }
 
-    pub(crate) fn sync_document(&mut self, document: &Document, locale: Locale) {
+    pub(crate) fn sync_document(&mut self, document: &Document, logs: &LogBuffer) {
         if self.scene_path != document.path {
             self.scene_path.clone_from(&document.path);
             let active = ActiveProject::from_document(document);
@@ -362,16 +360,16 @@ impl ProjectManager {
             });
             self.active = active;
             if switched {
-                self.record_active(locale);
+                self.record_active(logs);
             }
         }
     }
 
-    fn record_active(&mut self, locale: Locale) {
+    fn record_active(&mut self, logs: &LogBuffer) {
         if let Some(project) = &self.active {
             self.recents.record(&project.root, &project.manifest.name);
             if let Err(error) = self.save_recents() {
-                bevy::log::warn!("{}", error.render(locale));
+                logs.warn(error);
             }
         }
     }
@@ -422,6 +420,7 @@ impl ProjectManager {
         ctx: &egui::Context,
         dirty: bool,
         locale: Locale,
+        logs: &LogBuffer,
     ) -> Option<Document> {
         let t = |key| tr(locale, key);
         let mut dialog = self.dialog.take()?;
@@ -534,14 +533,14 @@ impl ProjectManager {
         if let Some(action) = action {
             match action.load() {
                 Ok((project, document)) => {
-                    bevy::log::info!(
-                        "{}",
-                        message!(OpenedProject, project.manifest.name, project.root.display())
-                            .render(locale)
-                    );
+                    logs.info(message!(
+                        OpenedProject,
+                        project.manifest.name,
+                        project.root.display()
+                    ));
                     self.scene_path.clone_from(&document.path);
                     self.active = Some(project);
-                    self.record_active(locale);
+                    self.record_active(logs);
                     return Some(document);
                 }
                 Err(error) => dialog.error = Some(error),
@@ -579,19 +578,22 @@ mod tests {
         let mut manager = ProjectManager::load_from(
             &Document::open(&first_scene).unwrap(),
             Some(recents.clone()),
-            Locale::En,
+            &LogBuffer::default(),
         );
-        manager.sync_document(&Document::open(&alternate).unwrap(), Locale::En);
-        let loaded = RecentProjects::load_from(&recents, Locale::En);
+        manager.sync_document(&Document::open(&alternate).unwrap(), &LogBuffer::default());
+        let loaded = RecentProjects::load_from(&recents, &LogBuffer::default());
         assert_eq!(loaded.entries[0].root, second.root);
         assert_eq!(loaded.entries[0].name, "Second");
         assert_eq!(loaded.entries[1].name, "First");
 
         manager.recents.remove(&second.root);
         manager.save_recents().unwrap();
-        manager.sync_document(&Document::open(&second_scene).unwrap(), Locale::En);
+        manager.sync_document(
+            &Document::open(&second_scene).unwrap(),
+            &LogBuffer::default(),
+        );
         assert_eq!(
-            RecentProjects::load_from(&recents, Locale::En)
+            RecentProjects::load_from(&recents, &LogBuffer::default())
                 .entries
                 .len(),
             1
@@ -604,15 +606,19 @@ mod tests {
         let (project, entry) = create_project(&dir.path().join("game"), "Game").unwrap();
         let recents = dir.path().join("config").join("recent_projects.ron");
         let document = Document::open(&entry).unwrap();
-        let mut manager = ProjectManager::load_from(&document, Some(recents.clone()), Locale::En);
+        let mut manager =
+            ProjectManager::load_from(&document, Some(recents.clone()), &LogBuffer::default());
         assert_eq!(manager.active.as_ref().unwrap().root, project.root);
         assert_eq!(
-            RecentProjects::load_from(&recents, Locale::En).entries[0].name,
+            RecentProjects::load_from(&recents, &LogBuffer::default()).entries[0].name,
             "Game"
         );
-        manager.sync_document(&Document::new(Scene::new("Standalone"), None), Locale::En);
+        manager.sync_document(
+            &Document::new(Scene::new("Standalone"), None),
+            &LogBuffer::default(),
+        );
         assert!(manager.active.is_none());
-        manager.sync_document(&document, Locale::En);
+        manager.sync_document(&document, &LogBuffer::default());
         assert_eq!(manager.active.unwrap().root, project.root);
     }
 
@@ -737,7 +743,7 @@ mod tests {
     fn recents_are_deduplicated_capped_and_persisted_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join("recent_projects.ron");
-        let mut recents = RecentProjects::load_from(&path, Locale::En);
+        let mut recents = RecentProjects::load_from(&path, &LogBuffer::default());
         assert!(recents.entries.is_empty());
         for index in 0..=RECENT_LIMIT {
             recents.record(&dir.path().join(index.to_string()), &index.to_string());
@@ -751,20 +757,22 @@ mod tests {
         assert_eq!(recents.entries.last().unwrap().name, "1");
         assert!(recents.entries.iter().all(|recent| recent.name != "2"));
         recents.save_to(&path).unwrap();
-        let mut loaded = RecentProjects::load_from(&path, Locale::En);
+        let mut loaded = RecentProjects::load_from(&path, &LogBuffer::default());
         assert_eq!(loaded.entries.len(), RECENT_LIMIT);
         assert_eq!(loaded.entries[0].root, root.canonicalize().unwrap());
         assert_eq!(loaded.entries[0].name, "Reopened");
         loaded.remove(&root);
         loaded.save_to(&path).unwrap();
         assert_eq!(
-            RecentProjects::load_from(&path, Locale::En).entries.len(),
+            RecentProjects::load_from(&path, &LogBuffer::default())
+                .entries
+                .len(),
             RECENT_LIMIT - 1
         );
         loaded.remove(&dir.path().join("missing").join("..").join("3"));
         assert_eq!(loaded.entries.len(), RECENT_LIMIT - 2);
         fs::write(&path, "not RON").unwrap();
-        assert!(RecentProjects::load_from(&path, Locale::En)
+        assert!(RecentProjects::load_from(&path, &LogBuffer::default())
             .entries
             .is_empty());
         assert!(recents.save_to(&path.join("not-a-file")).is_err());

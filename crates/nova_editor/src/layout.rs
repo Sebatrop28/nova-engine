@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use egui_dock::{DockState, NodeIndex, Surface, TabDestination};
 pub(crate) use nova_editor::i18n::config_dir;
-use nova_editor::i18n::{EditorPreferences, Locale};
 use serde::{Deserialize, Serialize};
+
+use crate::console::LogBuffer;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum Panel {
@@ -45,7 +46,7 @@ pub(crate) struct EditorLayout {
 }
 
 impl EditorLayout {
-    pub(crate) fn load(locale: Locale) -> Self {
+    pub(crate) fn load(logs: &LogBuffer) -> Self {
         let path = layout_path();
         let dock = path
             .as_deref()
@@ -54,10 +55,7 @@ impl EditorLayout {
                     Ok(dock) => Some(dock),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                     Err(error) => {
-                        warn!(
-                            "{}",
-                            message!(LoadLayoutFailed, path.display(), error).render(locale)
-                        );
+                        logs.warn(message!(LoadLayoutFailed, path.display(), error));
                         None
                     }
                 },
@@ -161,16 +159,13 @@ impl EditorLayout {
 pub(crate) fn save_on_exit(
     mut exit: MessageReader<AppExit>,
     layout: Res<EditorLayout>,
-    preferences: Res<EditorPreferences>,
+    logs: Res<LogBuffer>,
 ) {
     let (Some(_), Some(path)) = (exit.read().next(), layout.path.as_deref()) else {
         return;
     };
     if let Err(error) = layout.save(path) {
-        warn!(
-            "{}",
-            message!(SaveLayoutFailed, path.display(), error).render(preferences.locale())
-        );
+        logs.warn(message!(SaveLayoutFailed, path.display(), error));
     }
 }
 

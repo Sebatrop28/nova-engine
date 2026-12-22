@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::prelude::{warn, Resource};
+use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -75,12 +75,16 @@ pub fn tr(locale: Locale, key: TextKey) -> &'static str {
 #[derive(Clone, Debug)]
 pub enum UiMessage {
     Raw(String),
-    Catalog(TextKey, Vec<String>),
+    Catalog(TextKey, Vec<Self>),
     Context(TextKey, Box<Self>),
 }
 
 impl UiMessage {
     pub fn new(key: TextKey, args: impl Into<Vec<String>>) -> Self {
+        Self::Catalog(key, args.into().into_iter().map(Self::Raw).collect())
+    }
+
+    pub fn with_messages(key: TextKey, args: impl Into<Vec<Self>>) -> Self {
         Self::Catalog(key, args.into())
     }
 
@@ -102,7 +106,7 @@ impl UiMessage {
                     rendered.push_str(before);
                     let (index, after) = placeholder.split_once('}').expect("closed placeholder");
                     let index: usize = index.parse().expect("numeric placeholder");
-                    rendered.push_str(&args[index]);
+                    rendered.push_str(&args[index].render(locale));
                     rest = after;
                 }
                 rendered.push_str(rest);
@@ -653,6 +657,17 @@ catalog! {
     ExportStarted => ("Starting export to {0}", "Iniciando la exportación a {0}", "Iniciando a exportação para {0}", "Début de l’exportation vers {0}", "Export nach {0} wird gestartet"),
     ExporterExited => ("nova_export exited with {0}: {1}", "nova_export terminó con {0}: {1}", "nova_export foi encerrado com {0}: {1}", "nova_export s’est arrêté avec le statut {0} : {1}", "nova_export wurde mit Status {0} beendet: {1}"),
     GraphFileExtension => ("Expected a file name ending in {0}", "Se esperaba un nombre de archivo que terminara en {0}", "Esperava-se um nome de arquivo terminado em {0}", "Le nom du fichier doit se terminer par {0}", "Der Dateiname muss auf {0} enden"),
+    GraphDuplicateNode => ("duplicate node ID {0}", "ID de nodo duplicado: {0}", "ID de nó duplicado: {0}", "Identifiant de nœud en double : {0}", "Doppelte Knoten-ID {0}"),
+    GraphDuplicateEvent => ("nodes {0} and {1} define the same event", "los nodos {0} y {1} definen el mismo evento", "os nós {0} e {1} definem o mesmo evento", "les nœuds {0} et {1} définissent le même événement", "die Knoten {0} und {1} definieren dasselbe Ereignis"),
+    GraphNonFiniteNumber => ("node {0} has a non-finite numeric literal", "el nodo {0} contiene un literal numérico no finito", "o nó {0} contém um literal numérico não finito", "le nœud {0} contient un littéral numérique non fini", "Knoten {0} enthält ein nicht endliches Zahlenliteral"),
+    GraphInvalidRpgFields => ("node {0} has invalid RPG fields", "el nodo {0} contiene campos RPG no válidos", "o nó {0} contém campos de RPG inválidos", "le nœud {0} contient des champs RPG non valides", "Knoten {0} enthält ungültige RPG-Felder"),
+    GraphMissingNode => ("connection references missing node {0}", "la conexión hace referencia al nodo inexistente {0}", "a conexão faz referência ao nó inexistente {0}", "la connexion référence le nœud manquant {0}", "die Verbindung verweist auf den fehlenden Knoten {0}"),
+    GraphTypeMismatch => ("cannot connect {0} ({1}) to {2} ({3})", "no se puede conectar {0} ({1}) a {2} ({3})", "não é possível conectar {0} ({1}) a {2} ({3})", "impossible de relier {0} ({1}) à {2} ({3})", "{0} ({1}) kann nicht mit {2} ({3}) verbunden werden"),
+    GraphMultipleDataInputs => ("multiple connections to data input {0}", "varias conexiones a la entrada de datos {0}", "várias conexões com a entrada de dados {0}", "plusieurs connexions vers l’entrée de données {0}", "mehrere Verbindungen zum Dateneingang {0}"),
+    GraphMultipleFlowOutputs => ("multiple connections from flow output {0}", "varias conexiones desde la salida de flujo {0}", "várias conexões a partir da saída de fluxo {0}", "plusieurs connexions depuis la sortie de flux {0}", "mehrere Verbindungen vom Ablaufausgang {0}"),
+    GraphMissingDataInput => ("unconnected data input {0}", "entrada de datos sin conectar {0}", "entrada de dados não conectada {0}", "entrée de données non connectée {0}", "nicht verbundener Dateneingang {0}"),
+    GraphCycle => ("graph contains a cycle", "el grafo contiene un ciclo", "o grafo contém um ciclo", "le graphe contient un cycle", "der Graph enthält einen Zyklus"),
+    GraphUpdateDataInStart => ("node {0} requires OnUpdate.dt but can execute from OnStart", "el nodo {0} necesita OnUpdate.dt, pero puede ejecutarse desde OnStart", "o nó {0} precisa de OnUpdate.dt, mas pode ser executado a partir de OnStart", "le nœud {0} nécessite OnUpdate.dt, mais peut s’exécuter depuis OnStart", "Knoten {0} benötigt OnUpdate.dt, kann aber von OnStart ausgeführt werden"),
     IncompatibleGraphPorts => ("Cannot connect {0} to {1}: the port types do not match", "No se puede conectar {0} a {1}: los tipos de puerto no coinciden", "Não é possível conectar {0} a {1}: os tipos de porta não correspondem", "Impossible de relier {0} à {1} : les types de port diffèrent", "{0} kann nicht mit {1} verbunden werden: Die Anschlusstypen stimmen nicht überein"),
     InvalidAudioClip => ("AudioSource clip: {0}", "Clip de la fuente de audio: {0}", "Clipe da fonte de áudio: {0}", "Clip de la source audio : {0}", "Clip der Audioquelle: {0}"),
     InvalidEntryScene => ("Invalid entry scene {0}: expected a .ron scene under scenes/ with a portable ASCII path.", "Escena inicial no válida {0}: se esperaba una escena .ron dentro de scenes/ con una ruta ASCII portátil.", "Cena inicial inválida {0}: esperava-se uma cena .ron em scenes/ com um caminho ASCII portátil.", "Scène de démarrage non valide {0} : une scène .ron dans scenes/ avec un chemin ASCII portable est attendue.", "Ungültige Startszene {0}: Erwartet wird eine .ron-Szene unter scenes/ mit einem portablen ASCII-Pfad."),
@@ -738,26 +753,23 @@ pub struct EditorPreferences {
 }
 
 impl EditorPreferences {
-    pub fn load() -> Self {
+    pub fn load(warn: impl FnOnce(UiMessage)) -> Self {
         config_dir().map_or_else(Self::default, |dir| {
-            Self::load_from(&dir.join("preferences.ron"))
+            Self::load_from(&dir.join("preferences.ron"), warn)
         })
     }
 
-    pub fn load_from(path: &Path) -> Self {
+    pub fn load_from(path: &Path, warn: impl FnOnce(UiMessage)) -> Self {
         let locale = match fs::read_to_string(path)
             .and_then(|text| ron::from_str(&text).map_err(io::Error::other))
         {
             Ok(SavedPreferences::V1(data)) => data.locale,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Locale::default(),
             Err(error) => {
-                warn!(
-                    "{}",
-                    UiMessage::new(
-                        TextKey::LoadPreferencesFailed,
-                        [path.display().to_string(), error.to_string()],
-                    )
-                );
+                warn(UiMessage::new(
+                    TextKey::LoadPreferencesFailed,
+                    [path.display().to_string(), error.to_string()],
+                ));
                 Locale::default()
             }
         };
@@ -788,18 +800,14 @@ impl EditorPreferences {
         self.locale
     }
 
-    pub fn set_locale(&mut self, locale: Locale) {
+    pub fn set_locale(&mut self, locale: Locale, warn: impl FnOnce(UiMessage)) {
         self.locale = locale;
         if let Some(path) = &self.path {
             if let Err(error) = self.save_to(path) {
-                warn!(
-                    "{}",
-                    UiMessage::new(
-                        TextKey::SavePreferencesFailed,
-                        [path.display().to_string(), error.to_string()],
-                    )
-                    .render(locale)
-                );
+                warn(UiMessage::new(
+                    TextKey::SavePreferencesFailed,
+                    [path.display().to_string(), error.to_string()],
+                ));
             }
         }
     }
@@ -910,10 +918,10 @@ mod tests {
     fn every_locale_round_trips_and_is_saved_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nova-editor").join("preferences.ron");
-        let mut preferences = EditorPreferences::load_from(&path);
+        let mut preferences = EditorPreferences::load_from(&path, |_| ());
         for locale in [Locale::Es, Locale::Pt, Locale::Fr, Locale::De, Locale::En] {
-            preferences.set_locale(locale);
-            let loaded = EditorPreferences::load_from(&path);
+            preferences.set_locale(locale, |_| ());
+            let loaded = EditorPreferences::load_from(&path, |_| ());
             assert_eq!(loaded.locale(), locale);
             assert_eq!(
                 loaded.t(TextKey::MenuLanguage),
@@ -926,11 +934,17 @@ mod tests {
     fn missing_or_corrupt_preferences_default_to_english() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.ron");
-        assert_eq!(EditorPreferences::load_from(&path).locale(), Locale::En);
+        assert_eq!(
+            EditorPreferences::load_from(&path, |_| ()).locale(),
+            Locale::En
+        );
         fs::write(&path, "V1(locale: Broken)").unwrap();
-        let mut preferences = EditorPreferences::load_from(&path);
+        let mut preferences = EditorPreferences::load_from(&path, |_| ());
         assert_eq!(preferences.locale(), Locale::En);
-        preferences.set_locale(Locale::De);
-        assert_eq!(EditorPreferences::load_from(&path).locale(), Locale::De);
+        preferences.set_locale(Locale::De, |_| ());
+        assert_eq!(
+            EditorPreferences::load_from(&path, |_| ()).locale(),
+            Locale::De
+        );
     }
 }

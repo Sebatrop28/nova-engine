@@ -75,20 +75,18 @@ fn main() -> AppExit {
                 ..default()
             }),
     );
-    let preferences = EditorPreferences::load();
-    app.insert_resource(EditorLayout::load(preferences.locale()))
+    let logs = app.world().resource::<LogBuffer>().clone();
+    let preferences = EditorPreferences::load(|message| logs.warn(message));
+    app.insert_resource(EditorLayout::load(&logs))
         .insert_resource(preferences)
         .add_plugins(EguiPlugin::default())
-        .add_systems(
-            Startup,
-            |mut commands: Commands, preferences: Res<EditorPreferences>| {
-                commands.spawn(Camera2d);
-                let document = Document::startup(preferences.locale());
-                commands.insert_resource(ProjectManager::load(&document, preferences.locale()));
-                commands.insert_resource(document);
-                info!("{}", preferences.t(TextKey::EditorStarted));
-            },
-        )
+        .add_systems(Startup, |mut commands: Commands, logs: Res<LogBuffer>| {
+            commands.spawn(Camera2d);
+            let document = Document::startup(&logs);
+            commands.insert_resource(ProjectManager::load(&document, &logs));
+            commands.insert_resource(document);
+            logs.info(message!(EditorStarted));
+        })
         .add_systems(EguiPrimaryContextPass, editor_ui)
         .add_systems(Last, layout::save_on_exit)
         .run()
@@ -104,8 +102,8 @@ fn editor_ui(
     mut exit: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    editor.locale = preferences.locale();
-    editor.poll_playback(ctx, preferences.locale());
+    editor.logs = logs.clone();
+    editor.poll_playback(ctx);
     editor.poll_export(ctx);
     if close.read().last().is_some() {
         projects.close();
@@ -177,8 +175,7 @@ fn editor_ui(
                             .selectable_label(locale == choice, choice.native_name())
                             .clicked()
                         {
-                            preferences.set_locale(choice);
-                            editor.locale = choice;
+                            preferences.set_locale(choice, |message| logs.warn(message));
                             ctx.request_repaint();
                             ui.close();
                         }
@@ -194,7 +191,7 @@ fn editor_ui(
             );
             ui.label(format!("{}{}", document.scene().name, dirty))
                 .on_hover_text(path);
-            projects.sync_document(&document, preferences.locale());
+            projects.sync_document(&document, &logs);
             projects.status(ui, preferences.locale());
         });
     });
@@ -244,7 +241,7 @@ fn editor_ui(
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
         let unsaved = editor.has_unsaved_changes(&document);
-        if let Some(replacement) = projects.modal(ctx, unsaved, preferences.locale()) {
+        if let Some(replacement) = projects.modal(ctx, unsaved, preferences.locale(), &logs) {
             editor.replace(&mut document, replacement);
         }
         if !projects.is_open() && editor.visual_script.file_dialog(ctx, preferences.locale()) {
@@ -361,7 +358,7 @@ impl TabViewer for Panels<'_> {
                 let pending_edits = self.editor.inspector.has_pending_edits(self.document);
                 self.editor
                     .assets
-                    .show(ui, self.document, pending_edits, self.locale)
+                    .show(ui, self.document, pending_edits, self.locale, self.logs)
                     .map(|refreshed| {
                         if refreshed {
                             self.editor.viewport.clear_assets();
@@ -444,7 +441,7 @@ struct Editor {
     export: Option<(TextKey, Receiver<ExportResult>)>,
     dialog: Option<FileDialog>,
     error: Option<UiMessage>,
-    locale: Locale,
+    logs: LogBuffer,
 }
 
 impl Default for Editor {
@@ -464,7 +461,7 @@ impl Default for Editor {
             export: None,
             dialog: None,
             error: None,
-            locale: Locale::default(),
+            logs: LogBuffer::default(),
         }
     }
 }
@@ -486,7 +483,7 @@ enum QuitDecision {
 impl Editor {
     fn report(&mut self, error: impl Into<UiMessage>) {
         let error = error.into();
-        warn!("{}", error.render(self.locale));
+        self.logs.warn(error.clone());
         self.error = Some(error);
     }
 
@@ -518,10 +515,7 @@ impl Editor {
             match self.database.save_in_root(&root) {
                 Ok(path) => {
                     self.error = None;
-                    info!(
-                        "{}",
-                        message!(SavedFile, path.display()).render(self.locale)
-                    );
+                    self.logs.info(message!(SavedFile, path.display()));
                 }
                 Err(error) => self.report(error),
             }
@@ -542,10 +536,7 @@ impl Editor {
             match self.tilemap.save_in_root(&root) {
                 Ok(path) => {
                     self.error = None;
-                    info!(
-                        "{}",
-                        message!(SavedFile, path.display()).render(self.locale)
-                    );
+                    self.logs.info(message!(SavedFile, path.display()));
                 }
                 Err(error) => self.report(error),
             }
@@ -635,14 +626,11 @@ impl Editor {
                 .on_disabled_hover_text(t(TextKey::WaitForExport))
                 .clicked()
             {
-                match self.launch_playback(document, logs, ui.ctx(), locale) {
+                match self.launch_playback(document, logs, ui.ctx()) {
                     Ok(playback) => {
                         self.playback = Some(playback);
                         self.error = None;
-                        info!(
-                            "{}",
-                            message!(PlayingScene, document.scene().name).render(locale)
-                        );
+                        logs.info(message!(PlayingScene, document.scene().name));
                     }
                     Err(error) => self.report(error),
                 }
@@ -652,7 +640,7 @@ impl Editor {
                 .clicked()
             {
                 self.playback = None;
-                info!("{}", t(TextKey::PlaybackStopped));
+                logs.info(message!(PlaybackStopped));
             }
             ui.menu_button(t(TextKey::Export), |ui| {
                 for (mut target, directory) in [
@@ -860,10 +848,7 @@ impl Editor {
                 }
                 self.viewport.clear_assets();
                 self.error = None;
-                info!(
-                    "{}",
-                    message!(SavedFile, path.display()).render(self.locale)
-                );
+                self.logs.info(message!(SavedFile, path.display()));
                 true
             }
             Err(error) => {
@@ -881,15 +866,14 @@ impl Editor {
         document: &Document,
         logs: &LogBuffer,
         ctx: &egui::Context,
-        locale: Locale,
     ) -> Result<Playback, UiMessage> {
         if let Some(map) = self.tilemap.play_map() {
             let mut scene = document.scene().clone();
             scene.tilemap = Some(map.clone());
             let preview = Document::new(scene, document.path.clone());
-            Playback::launch(&preview, logs, ctx, locale)
+            Playback::launch(&preview, logs, ctx)
         } else {
-            Playback::launch(document, logs, ctx, locale)
+            Playback::launch(document, logs, ctx)
         }
     }
 
@@ -909,10 +893,7 @@ impl Editor {
                 return false;
             }
             match self.tilemap.save_in_root(&root) {
-                Ok(path) => info!(
-                    "{}",
-                    message!(SavedFile, path.display()).render(self.locale)
-                ),
+                Ok(path) => self.logs.info(message!(SavedFile, path.display())),
                 Err(error) => {
                     self.report(error);
                     return false;
@@ -926,10 +907,7 @@ impl Editor {
                 return false;
             }
             match self.database.save_in_root(&root) {
-                Ok(path) => info!(
-                    "{}",
-                    message!(SavedFile, path.display()).render(self.locale)
-                ),
+                Ok(path) => self.logs.info(message!(SavedFile, path.display())),
                 Err(error) => {
                     self.report(error);
                     return false;
@@ -1037,11 +1015,8 @@ impl Editor {
                     play_snapshot.map(Path::to_path_buf),
                 ) {
                     Ok(worker) => {
-                        info!(
-                            "{}",
-                            message!(ExportStarted, output.display())
-                                .with_context(label_key)
-                                .render(locale)
+                        self.logs.info(
+                            message!(ExportStarted, output.display()).with_context(label_key),
                         );
                         self.export = Some((label_key, worker));
                     }
@@ -1134,7 +1109,7 @@ impl Editor {
                     let path = PathBuf::from(path.trim());
                     match Document::open(&path) {
                         Ok(scene) => {
-                            info!("{}", message!(OpenedFile, path.display()).render(locale));
+                            self.logs.info(message!(OpenedFile, path.display()));
                             self.replace(document, scene);
                             return;
                         }
@@ -1175,21 +1150,18 @@ impl Editor {
             if self.playback.is_some() {
                 if ui.button(t(TextKey::Stop)).clicked() {
                     self.playback = None;
-                    info!("{}", t(TextKey::PlaybackStopped));
+                    logs.info(message!(PlaybackStopped));
                 }
             } else if ui
                 .add_enabled(self.export.is_none(), Button::new(t(TextKey::Play)))
                 .on_disabled_hover_text(t(TextKey::WaitForExport))
                 .clicked()
             {
-                match self.launch_playback(document, logs, ui.ctx(), locale) {
+                match self.launch_playback(document, logs, ui.ctx()) {
                     Ok(playback) => {
                         self.playback = Some(playback);
                         self.error = None;
-                        info!(
-                            "{}",
-                            message!(PlayingScene, document.scene().name).render(locale)
-                        );
+                        logs.info(message!(PlayingScene, document.scene().name));
                     }
                     Err(error) => self.report(error),
                 }
@@ -1197,12 +1169,12 @@ impl Editor {
             self.viewport.view_controls(ui, locale);
         });
         let pending_edits = self.inspector.has_pending_edits(document);
-        if let Err(error) = self.viewport.show(ui, document, pending_edits, locale) {
+        if let Err(error) = self.viewport.show(ui, document, pending_edits, logs) {
             self.report(error);
         }
     }
 
-    fn poll_playback(&mut self, ctx: &egui::Context, locale: Locale) {
+    fn poll_playback(&mut self, ctx: &egui::Context) {
         let Some(playback) = &mut self.playback else {
             return;
         };
@@ -1211,7 +1183,7 @@ impl Editor {
             Ok(Some(status)) => {
                 self.playback = None;
                 if status.success() {
-                    info!("{}", tr(locale, TextKey::PlaybackEnded));
+                    self.logs.info(message!(PlaybackEnded));
                 } else {
                     self.report(message!(RuntimeExited, status));
                 }

@@ -6,14 +6,63 @@ use std::{
 };
 
 use nova_editor::command::{Command, CommandStack};
-use nova_editor::i18n::UiMessage;
+use nova_editor::i18n::{TextKey, UiMessage};
 use nova_scripting::visual::{
-    Connection, NodeId, PortRef, PortType, RpgNodeKind, RpgVisualNode, RpgVisualScriptGraph,
-    VisualNode, VISUAL_SCRIPT_VERSION,
+    Connection, GraphCompileError, GraphError, NodeId, PortRef, PortType, RpgNodeKind,
+    RpgVisualNode, RpgVisualScriptGraph, VisualNode, VISUAL_SCRIPT_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::document::HISTORY_LIMIT;
+
+pub(crate) fn port_type_key(ty: PortType) -> TextKey {
+    match ty {
+        PortType::Flow => TextKey::PortFlow,
+        PortType::Number => TextKey::NodeNumber,
+        PortType::Bool => TextKey::PortBool,
+    }
+}
+
+pub(crate) fn graph_validation_message(error: GraphError) -> UiMessage {
+    match error {
+        GraphError::UnsupportedVersion { version } => message!(UnsupportedGraphVersion, version),
+        GraphError::DuplicateNode { node } => message!(GraphDuplicateNode, node),
+        GraphError::DuplicateEvent { first, second } => {
+            message!(GraphDuplicateEvent, first, second)
+        }
+        GraphError::NonFiniteNumber { node } => message!(GraphNonFiniteNumber, node),
+        GraphError::InvalidRpgFields { node } => message!(GraphInvalidRpgFields, node),
+        GraphError::MissingNode { node } => message!(GraphMissingNode, node),
+        GraphError::UnknownOutput { port } => message!(UnknownGraphOutput, port),
+        GraphError::UnknownInput { port } => message!(UnknownGraphInput, port),
+        GraphError::TypeMismatch {
+            from,
+            to,
+            output,
+            input,
+        } => UiMessage::with_messages(
+            TextKey::GraphTypeMismatch,
+            [
+                from.to_string().into(),
+                UiMessage::new(port_type_key(output), []),
+                to.to_string().into(),
+                UiMessage::new(port_type_key(input), []),
+            ],
+        ),
+        GraphError::MultipleDataInputs { port } => message!(GraphMultipleDataInputs, port),
+        GraphError::MultipleFlowOutputs { port } => message!(GraphMultipleFlowOutputs, port),
+        GraphError::MissingDataInput { port } => message!(GraphMissingDataInput, port),
+        GraphError::Cycle => message!(GraphCycle),
+        GraphError::UpdateDataInStart { node } => message!(GraphUpdateDataInStart, node),
+    }
+}
+
+pub(crate) fn graph_compilation_message(error: GraphCompileError) -> UiMessage {
+    match error {
+        GraphCompileError::Invalid(error) => graph_validation_message(error),
+        error => error.to_string().into(),
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct GraphState {
@@ -161,7 +210,7 @@ impl GraphDocument {
             .state
             .graph
             .compile_rhai()
-            .map_err(|error| UiMessage::from(error.to_string()))?;
+            .map_err(graph_compilation_message)?;
         write_file(path, &source).map_err(|error| UiMessage::from(error.to_string()))
     }
 
@@ -335,6 +384,26 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_type_mismatch_translates_types_without_changing_port_ids() {
+        let message = graph_validation_message(GraphError::TypeMismatch {
+            from: PortRef {
+                node: 4,
+                port: "value".into(),
+            },
+            to: PortRef {
+                node: 2,
+                port: "a".into(),
+            },
+            output: PortType::Bool,
+            input: PortType::Number,
+        });
+        assert_eq!(
+            message.render(nova_editor::i18n::Locale::Es),
+            "no se puede conectar 4.value (Booleano) a 2.a (Número)"
+        );
+    }
     use nova_scripting::visual::{NodeKind, VisualScriptGraph};
 
     fn port(node: NodeId, name: &str) -> PortRef {

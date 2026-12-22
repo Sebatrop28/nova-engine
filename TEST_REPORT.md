@@ -3,8 +3,9 @@
 ## Editor localization
 
 The editor suites check that all five locales supply every catalog entry
-and preserve message placeholders. Regression tests also verify that cached
-Visual Script feedback switches languages, and that the RPG editor uses the
+and preserve message placeholders. Regression tests verify that cached Visual
+Script validation details and editor-owned console history switch languages,
+that raw console output stays unchanged, and that the RPG editor uses the
 selected language for skill targets and newly generated names.
 
 ## Lantern Trail example
