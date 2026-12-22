@@ -453,8 +453,7 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
         const MAX_CLIP_ENTRIES: usize = 512;
         let total_cs: f32 = normalized_delays.iter().map(|&d| d as f32).sum();
         let min_step_cs = (100.0 / 30.0_f32).max(min_cs as f32);
-        let budget_step_cs =
-            total_cs / (MAX_CLIP_ENTRIES.saturating_sub(frames.len()).max(1) as f32);
+        let budget_step_cs = total_cs / (MAX_CLIP_ENTRIES as f32);
         let step_cs = min_step_cs.max(budget_step_cs);
         let fps = (100.0 / step_cs).round().clamp(1.0, 30.0) as u32;
         let effective_step_cs = 100.0 / (fps as f32);
