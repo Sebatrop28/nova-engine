@@ -747,6 +747,12 @@ mod tests {
 
     #[test]
     fn translated_grid_height_wraps_inside_a_narrow_panel() {
+        for locale in [Locale::Es, Locale::Zh, Locale::Ja] {
+            assert_translated_grid_fields_fit(locale);
+        }
+    }
+
+    fn assert_translated_grid_fields_fit(locale: Locale) {
         let mut animation = default_animation();
         animation.frames = SpriteFrames::Grid {
             frame_size: [32, 64],
@@ -765,7 +771,7 @@ mod tests {
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
         let output = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                animation_fields(ui, &mut animation, &mut new_clip, Locale::Es);
+                animation_fields(ui, &mut animation, &mut new_clip, locale);
             });
         });
         let field = |value| {
@@ -794,9 +800,11 @@ mod tests {
         };
         let width = field("32");
         let height = field("64");
-        let label = field(tr(Locale::Es, TextKey::GridFrame));
-        assert!(height.top() >= label.bottom());
-        assert!(height.top() >= width.top());
+        let label = field(tr(locale, TextKey::GridFrame));
+        if locale == Locale::Es {
+            assert!(height.top() >= label.bottom());
+            assert!(height.top() >= width.top());
+        }
     }
 
     #[test]

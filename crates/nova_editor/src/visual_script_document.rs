@@ -403,6 +403,14 @@ mod tests {
             message.render(nova_editor::i18n::Locale::Es),
             "no se puede conectar 4.value (Booleano) a 2.a (Número)"
         );
+        assert_eq!(
+            message.render(nova_editor::i18n::Locale::Zh),
+            "无法将 4.value (布尔值) 连接到 2.a (数字)"
+        );
+        assert_eq!(
+            message.render(nova_editor::i18n::Locale::Ja),
+            "4.value (真偽値) から 2.a (数値) に接続できません"
+        );
     }
     use nova_scripting::visual::{NodeKind, VisualScriptGraph};
 

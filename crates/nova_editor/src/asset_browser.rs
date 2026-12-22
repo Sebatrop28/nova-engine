@@ -273,6 +273,12 @@ mod tests {
 
     #[test]
     fn translated_refresh_wraps_inside_a_narrow_panel() {
+        for locale in [Locale::Fr, Locale::Zh, Locale::Ja] {
+            assert_translated_asset_buttons_fit(locale);
+        }
+    }
+
+    fn assert_translated_asset_buttons_fit(locale: Locale) {
         let dir = tempfile::tempdir().unwrap();
         let mut doc = Document::new(
             nova_core::Scene::new("Test"),
@@ -289,7 +295,7 @@ mod tests {
         let output = egui::Context::default().run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 browser
-                    .show(ui, &mut doc, false, Locale::Fr, &LogBuffer::default())
+                    .show(ui, &mut doc, false, locale, &LogBuffer::default())
                     .unwrap();
             });
         });
@@ -298,7 +304,7 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text() == tr(Locale::Fr, key) => {
+                    egui::Shape::Text(text) if text.galley.text() == tr(locale, key) => {
                         let bounds = text.visual_bounding_rect();
                         assert!(clipped.clip_rect.contains_rect(bounds));
                         Some(bounds)
@@ -307,7 +313,11 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert!(button(TextKey::Refresh).top() >= button(TextKey::ImportAssets).bottom());
+        let refresh = button(TextKey::Refresh);
+        let import = button(TextKey::ImportAssets);
+        if locale == Locale::Fr {
+            assert!(refresh.top() >= import.bottom());
+        }
     }
 
     #[test]
