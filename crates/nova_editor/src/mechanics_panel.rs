@@ -1,6 +1,6 @@
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
 };
 
@@ -258,16 +258,9 @@ impl MechanicsPanel {
                 }
                 MechanicScriptSource::File(path) => {
                     field(ui, t(TextKey::ScriptPath), path);
-                    if MechanicScriptSource::is_valid_file_path(path) {
-                        let scene_path = doc.scene_dir().join(&*path);
-                        let resolved = if scene_path.is_file() {
-                            scene_path
-                        } else {
-                            doc.project_root()
-                                .map_or(scene_path, |root| root.join(&*path))
-                        };
-                        file_source = fs::read_to_string(resolved).ok();
-                    }
+                    file_source =
+                        read_file_preview(&doc.scene_dir(), doc.project_root().as_deref(), path)
+                            .ok();
                     missing_file = file_source.is_none();
                     if let Some(mut source) = file_source.as_deref() {
                         ui.add(
@@ -429,6 +422,37 @@ impl MechanicsPanel {
             ui.weak(t(TextKey::InspectEmpty));
         }
         Ok(())
+    }
+}
+
+fn read_file_preview(
+    scene_root: &Path,
+    project_root: Option<&Path>,
+    relative: &str,
+) -> io::Result<String> {
+    fn read_under(root: &Path, relative: &str) -> io::Result<String> {
+        let mut path = root.to_path_buf();
+        for component in relative.split('/') {
+            path.push(component);
+            if fs::symlink_metadata(&path)?.is_symlink() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        let path = path.canonicalize()?;
+        if !path.starts_with(root.canonicalize()?) || !path.is_file() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        fs::read_to_string(path)
+    }
+
+    if !MechanicScriptSource::is_valid_file_path(relative) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    match read_under(scene_root, relative) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            project_root.map_or(Err(error), |root| read_under(root, relative))
+        }
+        result => result,
     }
 }
 
@@ -705,6 +729,34 @@ pub(crate) fn attachments(
 mod tests {
     use super::*;
     use nova_scripting::mechanics::find_mechanic_template;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_preview_refuses_symlinks_before_project_fallback() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let scene = root.path().join("scenes");
+        fs::create_dir(&scene).unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let external = root.path().join("external.rhai");
+        fs::write(&external, "external").unwrap();
+        fs::write(project.join("script.rhai"), "project").unwrap();
+        assert_eq!(
+            read_file_preview(&scene, Some(&project), "script.rhai").unwrap(),
+            "project"
+        );
+        symlink(&external, scene.join("script.rhai")).unwrap();
+        assert_eq!(
+            read_file_preview(&scene, Some(&project), "script.rhai")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        symlink(root.path(), project.join("outside")).unwrap();
+        assert!(read_file_preview(&scene, Some(&project), "outside/external.rhai").is_err());
+    }
 
     #[test]
     fn mechanic_edit_and_delete_preserve_compatible_overrides_and_are_undoable() {
