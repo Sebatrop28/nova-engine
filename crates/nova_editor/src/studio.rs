@@ -58,51 +58,48 @@ impl Studio {
         let t = |key| tr(locale, key);
         ui.heading(t(TextKey::CharacterStudio));
         ui.label(t(TextKey::CharacterStudioHelp));
-        let old = self.character.clone();
-        if self
+        let mut selected = self
             .character
             .as_ref()
-            .is_none_or(|key| !doc.scene().characters.contains_key(key))
-        {
-            self.character = doc.scene().characters.keys().next().cloned();
+            .filter(|key| doc.scene().characters.contains_key(*key))
+            .or_else(|| doc.scene().characters.keys().next())
+            .cloned();
+        let new = ui
+            .horizontal_wrapped(|ui| {
+                ComboBox::from_id_salt("character")
+                    .selected_text(selected.as_ref().map_or(t(TextKey::NoCharacters), |key| {
+                        doc.scene().characters[key].name.as_str()
+                    }))
+                    .show_ui(ui, |ui| {
+                        for (key, template) in &doc.scene().characters {
+                            ui.selectable_value(&mut selected, Some(key.clone()), &template.name)
+                                .on_hover_text(key);
+                        }
+                    });
+                ui.button(t(TextKey::NewCharacter)).clicked()
+            })
+            .inner;
+        if new || self.character != selected {
+            self.commit_character_name(doc)?;
         }
-        let mut result = Ok(());
-        ui.horizontal_wrapped(|ui| {
-            ComboBox::from_id_salt("character")
-                .selected_text(
-                    self.character
-                        .as_ref()
-                        .map_or(t(TextKey::NoCharacters), |key| {
-                            doc.scene().characters[key].name.as_str()
-                        }),
-                )
-                .show_ui(ui, |ui| {
-                    for (key, template) in &doc.scene().characters {
-                        ui.selectable_value(&mut self.character, Some(key.clone()), &template.name)
-                            .on_hover_text(key);
-                    }
-                });
-            if ui.button(t(TextKey::NewCharacter)).clicked() {
-                let (number, key) = next_character(doc);
-                result = doc.set_character(
-                    &key,
-                    CharacterTemplate {
-                        name: message!(DefaultActorName, number).render(locale),
-                        sprite: None,
-                        sprite_animation: None,
-                        stats: Default::default(),
-                        properties: Default::default(),
-                        script: None,
-                    },
-                );
-                if result.is_ok() {
-                    self.character = Some(key);
-                }
-            }
-        });
-        result.map_err(|error| message!(CharacterEditFailed, error))?;
-        if old != self.character {
-            self.edited_name = None;
+        if new {
+            let (number, key) = next_character(doc);
+            doc.set_character(
+                &key,
+                CharacterTemplate {
+                    name: message!(DefaultActorName, number).render(locale),
+                    sprite: None,
+                    sprite_animation: None,
+                    stats: Default::default(),
+                    properties: Default::default(),
+                    script: None,
+                },
+            )
+            .map_err(|error| message!(CharacterEditFailed, error))?;
+            selected = Some(key);
+        }
+        if self.character != selected {
+            self.character = selected;
             self.sprite = PathField::default();
             self.script = PathField::default();
         }
@@ -119,7 +116,7 @@ impl Studio {
         let label = ui.text_edit_singleline(&mut name);
         if label.has_focus() {
             self.edited_name = Some(name);
-        } else if label.lost_focus() && !name.trim().is_empty() {
+        } else if !name.trim().is_empty() {
             template.name = name;
         }
         ui.separator();
@@ -410,6 +407,28 @@ impl Studio {
             return Ok(Some(StudioAction::Viewport));
         }
         Ok(open.then_some(StudioAction::OpenStage))
+    }
+
+    fn pending_character_name<'a>(&'a self, doc: &Document) -> Option<(&'a str, &'a str)> {
+        let key = self.character.as_deref()?;
+        let name = self.edited_name.as_deref()?;
+        let template = doc.scene().characters.get(key)?;
+        (!name.trim().is_empty() && name != template.name).then_some((key, name))
+    }
+
+    pub(crate) fn has_pending_character_name(&self, doc: &Document) -> bool {
+        self.pending_character_name(doc).is_some()
+    }
+
+    pub(crate) fn commit_character_name(&mut self, doc: &mut Document) -> Result<(), UiMessage> {
+        if let Some((key, name)) = self.pending_character_name(doc) {
+            let mut template = doc.scene().characters[key].clone();
+            template.name = name.into();
+            doc.set_character(key, template)
+                .map_err(|error| message!(CharacterEditFailed, error))?;
+        }
+        self.edited_name = None;
+        Ok(())
     }
 
     pub(crate) fn editing_rhai(&self) -> bool {
@@ -717,6 +736,107 @@ fn save_rhai(doc: &mut Document, draft: &RhaiDraft) -> Result<(), UiMessage> {
 mod tests {
     use super::*;
     use nova_core::{Scene, SpriteAnimation, SpriteClip, SpriteFrames};
+
+    fn editor_with_pending_rename(path: &Path) -> (crate::Editor, Document) {
+        let mut doc = Document::new(Scene::new("Studio"), Some(path.into()));
+        doc.set_character(
+            "hero",
+            CharacterTemplate {
+                name: "Hero".into(),
+                sprite: None,
+                sprite_animation: None,
+                stats: Default::default(),
+                properties: Default::default(),
+                script: None,
+            },
+        )
+        .unwrap();
+        let mut editor = crate::Editor::default();
+        editor.studio.character = Some("hero".into());
+        editor.studio.edited_name = Some("Renamed Hero".into());
+        (editor, doc)
+    }
+
+    #[test]
+    fn studio_regression_new_character_commits_previous_rename() {
+        let (mut editor, mut doc) = editor_with_pending_rename(Path::new("scene.ron"));
+        let pending = editor.studio.edited_name.take();
+        let ctx = egui::Context::default();
+        let mut render = |events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        editor
+                            .studio
+                            .characters(
+                                ui,
+                                &mut doc,
+                                &mut editor.viewport,
+                                &editor.logs,
+                                Locale::En,
+                            )
+                            .unwrap();
+                    });
+                },
+            )
+        };
+        let output = render(vec![]);
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                (text.galley.text() == tr(Locale::En, TextKey::NewCharacter))
+                    .then(|| text.pos + text.galley.rect.center().to_vec2())
+            })
+            .unwrap();
+        editor.studio.edited_name = pending;
+        let _ = ctx.run(
+            egui::RawInput {
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    editor
+                        .studio
+                        .characters(ui, &mut doc, &mut editor.viewport, &editor.logs, Locale::En)
+                        .unwrap();
+                });
+            },
+        );
+        assert_eq!(doc.scene().characters.len(), 2);
+        assert_eq!(doc.scene().characters["hero"].name, "Renamed Hero");
+    }
+
+    #[test]
+    fn studio_regression_toolbar_save_writes_pending_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let (mut editor, mut doc) = editor_with_pending_rename(&path);
+        let mut layout = crate::EditorLayout::load(&editor.logs);
+        layout.reset();
+        layout.show_panel(crate::Panel::CharacterStudio);
+        editor.save_active(&mut doc, &layout);
+        assert_eq!(
+            Scene::load(&path).unwrap().characters["hero"].name,
+            "Renamed Hero"
+        );
+    }
 
     #[test]
     fn reimporting_the_same_sprite_preserves_inherited_animation() {

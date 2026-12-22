@@ -979,6 +979,10 @@ impl Editor {
     }
 
     fn save(&mut self, document: &mut Document, path: &Path) -> bool {
+        if let Err(error) = self.studio.commit_character_name(document) {
+            self.report(error);
+            return false;
+        }
         let embedded_map = self.tilemap.embedded_map().cloned();
         let old_map = embedded_map.map(|map| document.replace_tilemap(Some(map)));
         match document.save(path) {
@@ -1018,7 +1022,10 @@ impl Editor {
     }
 
     fn has_unsaved_changes(&self, document: &Document) -> bool {
-        document.dirty() || self.tilemap.dirty() || self.database.dirty()
+        document.dirty()
+            || self.studio.has_pending_character_name(document)
+            || self.tilemap.dirty()
+            || self.database.dirty()
     }
 
     fn save_project_data(&mut self, document: &Document) -> bool {
@@ -1078,7 +1085,9 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
-                let scene_dirty = document.dirty() || self.tilemap.embedded_map().is_some();
+                let scene_dirty = document.dirty()
+                    || self.studio.has_pending_character_name(document)
+                    || self.tilemap.embedded_map().is_some();
                 if scene_dirty && document.path.is_none() {
                     self.dialog = Some(FileDialog::Save {
                         path: "untitled.ron".into(),
