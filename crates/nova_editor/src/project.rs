@@ -9,10 +9,11 @@ use std::{
 };
 
 use nova_core::Scene;
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::console::LogBuffer;
 use crate::document::Document;
 use crate::layout::config_dir;
 
@@ -30,11 +31,11 @@ pub(crate) struct ProjectManifest {
 }
 
 impl ProjectManifest {
-    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+    pub(crate) fn read(path: &Path) -> Result<Self, UiMessage> {
         let source = fs::read_to_string(path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+            .map_err(|error| message!(CouldNotReadPath, path.display(), error))?;
         ron::from_str(&source)
-            .map_err(|error| format!("Invalid project manifest {}: {error}", path.display()))
+            .map_err(|error| message!(InvalidProjectManifest, path.display(), error))
     }
 }
 
@@ -53,25 +54,28 @@ impl ActiveProject {
     }
 }
 
-pub(crate) fn create_project(root: &Path, name: &str) -> Result<(ActiveProject, PathBuf), String> {
+pub(crate) fn create_project(
+    root: &Path,
+    name: &str,
+) -> Result<(ActiveProject, PathBuf), UiMessage> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Project name cannot be blank.".into());
+        return Err(message!(BlankProjectName));
     }
     if root.as_os_str().is_empty() {
-        return Err("Enter a directory for the project.".into());
+        return Err(message!(EnterProjectDirectory));
     }
     fs::create_dir_all(root)
-        .map_err(|error| format!("Could not create {}: {error}", root.display()))?;
+        .map_err(|error| message!(CouldNotCreatePath, root.display(), error))?;
     let root = fs::canonicalize(root)
-        .map_err(|error| format!("Could not resolve {}: {error}", root.display()))?;
+        .map_err(|error| message!(CouldNotResolvePath, root.display(), error))?;
     let manifest_path = root.join(MANIFEST);
     let entry = root.join(MAIN_SCENE);
     for path in [&manifest_path, &entry] {
         match fs::symlink_metadata(path) {
-            Ok(_) => return Err(format!("{} already exists.", path.display())),
+            Ok(_) => return Err(message!(PathAlreadyExists, path.display())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("Could not check {}: {error}", path.display())),
+            Err(error) => return Err(message!(CouldNotCheckPath, path.display(), error)),
         }
     }
     for folder in ["scenes", "assets", "scripts"] {
@@ -81,7 +85,7 @@ pub(crate) fn create_project(root: &Path, name: &str) -> Result<(ActiveProject, 
             Err(error)
                 if error.kind() == io::ErrorKind::AlreadyExists
                     && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) => {}
-            Err(error) => return Err(format!("Could not create {}: {error}", path.display())),
+            Err(error) => return Err(message!(CouldNotCreatePath, path.display(), error)),
         }
     }
     let manifest = ProjectManifest {
@@ -89,20 +93,21 @@ pub(crate) fn create_project(root: &Path, name: &str) -> Result<(ActiveProject, 
         name: name.into(),
         entry_scene: MAIN_SCENE.into(),
     };
-    let manifest_text = ron::to_string(&manifest).map_err(|error| error.to_string())?;
+    let manifest_text =
+        ron::to_string(&manifest).map_err(|error| UiMessage::from(error.to_string()))?;
     let scene_text = Scene::new(name)
         .to_ron()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| UiMessage::from(error.to_string()))?;
     write_file(&entry, &scene_text, false)
-        .map_err(|error| format!("Could not write {}: {error}", entry.display()))?;
+        .map_err(|error| message!(CouldNotWritePath, entry.display(), error))?;
     write_file(&manifest_path, &manifest_text, false)
-        .map_err(|error| format!("Could not write {}: {error}", manifest_path.display()))?;
+        .map_err(|error| message!(CouldNotWritePath, manifest_path.display(), error))?;
     Ok((ActiveProject { root, manifest }, entry))
 }
 
-pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), String> {
+pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), UiMessage> {
     if path.as_os_str().is_empty() {
-        return Err("Enter a project directory or project.ron path.".into());
+        return Err(message!(EnterProjectPath));
     }
     let directory = if !path.is_dir() && path.file_name() == Some(OsStr::new(MANIFEST)) {
         path.parent()
@@ -112,22 +117,20 @@ pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), Stri
         path
     };
     if !directory.is_dir() {
-        return Err(format!(
-            "Project directory not found: {}",
-            directory.display()
-        ));
+        return Err(message!(ProjectDirectoryNotFound, directory.display()));
     }
     let root = fs::canonicalize(directory)
-        .map_err(|error| format!("Could not resolve {}: {error}", directory.display()))?;
+        .map_err(|error| message!(CouldNotResolvePath, directory.display(), error))?;
     let manifest = ProjectManifest::read(&root.join(MANIFEST))?;
     if manifest.version != VERSION {
-        return Err(format!(
-            "Unsupported project version {}; expected {VERSION}.",
-            manifest.version
+        return Err(message!(
+            UnsupportedProjectVersion,
+            manifest.version,
+            VERSION
         ));
     }
     if manifest.name.trim().is_empty() {
-        return Err("Project name cannot be blank.".into());
+        return Err(message!(BlankProjectName));
     }
     let entry = &manifest.entry_scene;
     if !entry.starts_with("scenes/")
@@ -139,21 +142,16 @@ pub(crate) fn open_project(path: &Path) -> Result<(ActiveProject, PathBuf), Stri
         || entry.ends_with(".meta.ron")
         || entry.to_ascii_lowercase().ends_with(".vscript.ron")
     {
-        return Err(format!(
-            "Invalid entry scene {entry:?}: expected a .ron scene under scenes/ with a portable ASCII path."
-        ));
+        return Err(message!(InvalidEntryScene, format!("{entry:?}")));
     }
     let entry = root.join(entry);
     if !entry.is_file() {
-        return Err(format!("Entry scene not found: {}", entry.display()));
+        return Err(message!(EntrySceneNotFound, entry.display()));
     }
     let resolved = fs::canonicalize(&entry)
-        .map_err(|error| format!("Could not resolve {}: {error}", entry.display()))?;
+        .map_err(|error| message!(CouldNotResolvePath, entry.display(), error))?;
     if !resolved.starts_with(root.join("scenes")) {
-        return Err(format!(
-            "Entry scene must stay under scenes/: {}",
-            entry.display()
-        ));
+        return Err(message!(EntrySceneOutsideScenes, entry.display()));
     }
     Ok((ActiveProject { root, manifest }, entry))
 }
@@ -188,7 +186,7 @@ struct RecentProjects {
 }
 
 impl RecentProjects {
-    fn load_from(path: &Path) -> Self {
+    fn load_from(path: &Path, logs: &LogBuffer) -> Self {
         let result = fs::read_to_string(path)
             .and_then(|text| ron::from_str::<Self>(&text).map_err(io::Error::other));
         match result {
@@ -201,10 +199,7 @@ impl RecentProjects {
             }
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
-                    bevy::log::warn!(
-                        "Could not load recent projects at {}: {error}",
-                        path.display()
-                    );
+                    logs.warn(message!(LoadRecentProjectsFailed, path.display(), error));
                 }
                 Self::default()
             }
@@ -261,7 +256,7 @@ pub(crate) fn resolve_sibling_binary(
     exe_path: &Path,
     name: &str,
     path_env: Option<&OsStr>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, UiMessage> {
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
     let sibling = exe_path.with_file_name(&name);
     let nested = exe_path.with_file_name("bin").join(&name);
@@ -275,7 +270,7 @@ pub(crate) fn resolve_sibling_binary(
         )
         .find(|path| is_executable_file(path))
         .map(|path| std::path::absolute(&path).unwrap_or(path))
-        .ok_or_else(|| format!("Could not find {name}. Place it next to nova_editor or on PATH."))
+        .ok_or_else(|| message!(ToolNotFound, name))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -302,13 +297,13 @@ enum ProjectAction {
 }
 
 impl ProjectAction {
-    fn load(self) -> Result<(ActiveProject, Document), String> {
+    fn load(self) -> Result<(ActiveProject, Document), UiMessage> {
         let (project, entry) = match self {
             Self::Create { root, name } => create_project(&root, &name),
             Self::Open(path) => open_project(&path),
         }?;
         let document = Document::open(&entry)
-            .map_err(|error| format!("Could not open {}: {error}", entry.display()))?;
+            .map_err(|error| message!(CouldNotOpenPath, entry.display(), error))?;
         Ok((project, document))
     }
 }
@@ -329,30 +324,32 @@ struct ProjectDialog {
     open_path: String,
     focus: Option<ProjectSection>,
     pending: Option<ProjectAction>,
-    error: Option<String>,
+    error: Option<UiMessage>,
 }
 
 impl ProjectManager {
-    pub(crate) fn load(document: &Document) -> Self {
+    pub(crate) fn load(document: &Document, logs: &LogBuffer) -> Self {
         let recents_path = config_dir().map(|dir| dir.join("recent_projects.ron"));
-        Self::load_from(document, recents_path)
+        Self::load_from(document, recents_path, logs)
     }
 
-    fn load_from(document: &Document, recents_path: Option<PathBuf>) -> Self {
+    fn load_from(document: &Document, recents_path: Option<PathBuf>, logs: &LogBuffer) -> Self {
         let mut manager = Self {
             active: ActiveProject::from_document(document),
             scene_path: document.path.clone(),
             recents: recents_path
                 .as_deref()
-                .map_or_else(RecentProjects::default, RecentProjects::load_from),
+                .map_or_else(RecentProjects::default, |path| {
+                    RecentProjects::load_from(path, logs)
+                }),
             recents_path,
             dialog: None,
         };
-        manager.record_active();
+        manager.record_active(logs);
         manager
     }
 
-    pub(crate) fn sync_document(&mut self, document: &Document) {
+    pub(crate) fn sync_document(&mut self, document: &Document, logs: &LogBuffer) {
         if self.scene_path != document.path {
             self.scene_path.clone_from(&document.path);
             let active = ActiveProject::from_document(document);
@@ -363,28 +360,25 @@ impl ProjectManager {
             });
             self.active = active;
             if switched {
-                self.record_active();
+                self.record_active(logs);
             }
         }
     }
 
-    fn record_active(&mut self) {
+    fn record_active(&mut self, logs: &LogBuffer) {
         if let Some(project) = &self.active {
             self.recents.record(&project.root, &project.manifest.name);
             if let Err(error) = self.save_recents() {
-                bevy::log::warn!("{error}");
+                logs.warn(error);
             }
         }
     }
 
-    fn save_recents(&self) -> Result<(), String> {
+    fn save_recents(&self) -> Result<(), UiMessage> {
         if let Some(path) = &self.recents_path {
-            self.recents.save_to(path).map_err(|error| {
-                format!(
-                    "Could not save recent projects at {}: {error}",
-                    path.display()
-                )
-            })?;
+            self.recents
+                .save_to(path)
+                .map_err(|error| message!(SaveRecentProjectsFailed, path.display(), error))?;
         }
         Ok(())
     }
@@ -426,6 +420,7 @@ impl ProjectManager {
         ctx: &egui::Context,
         dirty: bool,
         locale: Locale,
+        logs: &LogBuffer,
     ) -> Option<Document> {
         let t = |key| tr(locale, key);
         let mut dialog = self.dialog.take()?;
@@ -528,7 +523,7 @@ impl ProjectManager {
                 dialog.error = self.save_recents().err();
             }
             if let Some(error) = &dialog.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
             }
             close = ui.button(t(TextKey::Close)).clicked();
         });
@@ -538,14 +533,14 @@ impl ProjectManager {
         if let Some(action) = action {
             match action.load() {
                 Ok((project, document)) => {
-                    bevy::log::info!(
-                        "Opened project {} at {}",
+                    logs.info(message!(
+                        OpenedProject,
                         project.manifest.name,
                         project.root.display()
-                    );
+                    ));
                     self.scene_path.clone_from(&document.path);
                     self.active = Some(project);
-                    self.record_active();
+                    self.record_active(logs);
                     return Some(document);
                 }
                 Err(error) => dialog.error = Some(error),
@@ -583,17 +578,26 @@ mod tests {
         let mut manager = ProjectManager::load_from(
             &Document::open(&first_scene).unwrap(),
             Some(recents.clone()),
+            &LogBuffer::default(),
         );
-        manager.sync_document(&Document::open(&alternate).unwrap());
-        let loaded = RecentProjects::load_from(&recents);
+        manager.sync_document(&Document::open(&alternate).unwrap(), &LogBuffer::default());
+        let loaded = RecentProjects::load_from(&recents, &LogBuffer::default());
         assert_eq!(loaded.entries[0].root, second.root);
         assert_eq!(loaded.entries[0].name, "Second");
         assert_eq!(loaded.entries[1].name, "First");
 
         manager.recents.remove(&second.root);
         manager.save_recents().unwrap();
-        manager.sync_document(&Document::open(&second_scene).unwrap());
-        assert_eq!(RecentProjects::load_from(&recents).entries.len(), 1);
+        manager.sync_document(
+            &Document::open(&second_scene).unwrap(),
+            &LogBuffer::default(),
+        );
+        assert_eq!(
+            RecentProjects::load_from(&recents, &LogBuffer::default())
+                .entries
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -602,12 +606,19 @@ mod tests {
         let (project, entry) = create_project(&dir.path().join("game"), "Game").unwrap();
         let recents = dir.path().join("config").join("recent_projects.ron");
         let document = Document::open(&entry).unwrap();
-        let mut manager = ProjectManager::load_from(&document, Some(recents.clone()));
+        let mut manager =
+            ProjectManager::load_from(&document, Some(recents.clone()), &LogBuffer::default());
         assert_eq!(manager.active.as_ref().unwrap().root, project.root);
-        assert_eq!(RecentProjects::load_from(&recents).entries[0].name, "Game");
-        manager.sync_document(&Document::new(Scene::new("Standalone"), None));
+        assert_eq!(
+            RecentProjects::load_from(&recents, &LogBuffer::default()).entries[0].name,
+            "Game"
+        );
+        manager.sync_document(
+            &Document::new(Scene::new("Standalone"), None),
+            &LogBuffer::default(),
+        );
         assert!(manager.active.is_none());
-        manager.sync_document(&document);
+        manager.sync_document(&document, &LogBuffer::default());
         assert_eq!(manager.active.unwrap().root, project.root);
     }
 
@@ -631,14 +642,22 @@ mod tests {
         let (_, entry) = open_project(&root).unwrap();
         fs::write(entry, "not a scene").unwrap();
         let open = dialog.request(ProjectAction::Open(root), false).unwrap();
-        assert!(open.load().err().unwrap().contains("Could not open"));
+        assert!(open
+            .load()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Could not open"));
     }
 
     #[test]
     fn creates_a_project_without_overwriting_existing_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("new");
-        assert!(create_project(&root, " ").unwrap_err().contains("blank"));
+        assert!(create_project(&root, " ")
+            .unwrap_err()
+            .to_string()
+            .contains("blank"));
         assert!(!root.exists());
         assert!(create_project(Path::new(""), "Game").is_err());
         let file = dir.path().join("file");
@@ -657,10 +676,12 @@ mod tests {
         assert_eq!(Scene::load(scene).unwrap(), Scene::new("Game"));
         assert!(create_project(&root, "Other")
             .unwrap_err()
+            .to_string()
             .contains("project.ron"));
         fs::remove_file(root.join(MANIFEST)).unwrap();
         assert!(create_project(&root, "Other")
             .unwrap_err()
+            .to_string()
             .contains("main.ron"));
         assert_eq!(Scene::load(root.join(MAIN_SCENE)).unwrap().name, "Game");
     }
@@ -701,7 +722,10 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            assert!(open_project(dir.path()).unwrap_err().contains(message));
+            assert!(open_project(dir.path())
+                .unwrap_err()
+                .to_string()
+                .contains(message));
         }
         fs::write(
             &manifest_path,
@@ -710,6 +734,7 @@ mod tests {
         .unwrap();
         assert!(open_project(dir.path())
             .unwrap_err()
+            .to_string()
             .contains("Invalid project manifest"));
         assert!(open_project(Path::new("")).is_err());
     }
@@ -718,7 +743,7 @@ mod tests {
     fn recents_are_deduplicated_capped_and_persisted_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join("recent_projects.ron");
-        let mut recents = RecentProjects::load_from(&path);
+        let mut recents = RecentProjects::load_from(&path, &LogBuffer::default());
         assert!(recents.entries.is_empty());
         for index in 0..=RECENT_LIMIT {
             recents.record(&dir.path().join(index.to_string()), &index.to_string());
@@ -732,20 +757,24 @@ mod tests {
         assert_eq!(recents.entries.last().unwrap().name, "1");
         assert!(recents.entries.iter().all(|recent| recent.name != "2"));
         recents.save_to(&path).unwrap();
-        let mut loaded = RecentProjects::load_from(&path);
+        let mut loaded = RecentProjects::load_from(&path, &LogBuffer::default());
         assert_eq!(loaded.entries.len(), RECENT_LIMIT);
         assert_eq!(loaded.entries[0].root, root.canonicalize().unwrap());
         assert_eq!(loaded.entries[0].name, "Reopened");
         loaded.remove(&root);
         loaded.save_to(&path).unwrap();
         assert_eq!(
-            RecentProjects::load_from(&path).entries.len(),
+            RecentProjects::load_from(&path, &LogBuffer::default())
+                .entries
+                .len(),
             RECENT_LIMIT - 1
         );
         loaded.remove(&dir.path().join("missing").join("..").join("3"));
         assert_eq!(loaded.entries.len(), RECENT_LIMIT - 2);
         fs::write(&path, "not RON").unwrap();
-        assert!(RecentProjects::load_from(&path).entries.is_empty());
+        assert!(RecentProjects::load_from(&path, &LogBuffer::default())
+            .entries
+            .is_empty());
         assert!(recents.save_to(&path.join("not-a-file")).is_err());
     }
 
@@ -778,7 +807,7 @@ mod tests {
         }
         let error = resolve_sibling_binary(&editor, name, Some(&path)).unwrap_err();
         for word in [&filename, "nova_editor", "PATH"] {
-            assert!(error.contains(word));
+            assert!(error.to_string().contains(word));
         }
         assert!(resolve_sibling_binary(&editor, name, None).is_err());
     }

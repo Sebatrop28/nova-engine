@@ -6,12 +6,13 @@ use std::thread::{self, JoinHandle};
 
 use bevy::log::BoxedLayer;
 use bevy::prelude::{App, Resource};
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 const LOG_LIMIT: usize = 512;
+const LOCALIZED_LOG_TARGET: &str = "nova_editor::localized";
 const LEVELS: [(Level, TextKey); 5] = [
     (Level::TRACE, TextKey::AllLevels),
     (Level::DEBUG, TextKey::DebugAndAbove),
@@ -40,6 +41,24 @@ impl LogBuffer {
             records.pop_front();
         }
         records.push_back(Arc::new(record));
+    }
+
+    pub(crate) fn info(&self, message: UiMessage) {
+        tracing::info!(target: LOCALIZED_LOG_TARGET, "{message}");
+        self.push_editor(Level::INFO, message);
+    }
+
+    pub(crate) fn warn(&self, message: UiMessage) {
+        tracing::warn!(target: LOCALIZED_LOG_TARGET, "{message}");
+        self.push_editor(Level::WARN, message);
+    }
+
+    fn push_editor(&self, level: Level, message: UiMessage) {
+        self.push(LogRecord {
+            level,
+            target: "nova_editor".into(),
+            message,
+        });
     }
 
     fn clear(&self) {
@@ -85,11 +104,15 @@ impl LogBuffer {
                                     line.pop();
                                 }
                             }
-                            (level, String::from_utf8_lossy(&line).into_owned(), false)
+                            (
+                                level,
+                                String::from_utf8_lossy(&line).into_owned().into(),
+                                false,
+                            )
                         }
                         Err(error) => (
                             Level::WARN,
-                            format!("Could not read nova_runtime {name}: {error}"),
+                            message!(ReadRuntimeStreamFailed, name, error),
                             true,
                         ),
                     };
@@ -107,10 +130,16 @@ impl LogBuffer {
     }
 }
 
+impl Default for LogBuffer {
+    fn default() -> Self {
+        Self::new(LOG_LIMIT)
+    }
+}
+
 struct LogRecord {
     level: Level,
     target: String,
-    message: String,
+    message: UiMessage,
 }
 
 #[derive(Default)]
@@ -142,6 +171,9 @@ struct ConsoleLayer(LogBuffer);
 
 impl<S: Subscriber> Layer<S> for ConsoleLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        if event.metadata().target() == LOCALIZED_LOG_TARGET {
+            return;
+        }
         let mut fields = EventFields::default();
         event.record(&mut fields);
         fields.message.push_str(&fields.fields);
@@ -150,13 +182,13 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
             target: fields
                 .log_target
                 .unwrap_or_else(|| event.metadata().target().into()),
-            message: fields.message,
+            message: fields.message.into(),
         });
     }
 }
 
 pub(crate) fn log_layer(app: &mut App) -> Option<BoxedLayer> {
-    let buffer = LogBuffer::new(LOG_LIMIT);
+    let buffer = LogBuffer::default();
     app.insert_resource(buffer.clone());
     Some(Box::new(ConsoleLayer(buffer)))
 }
@@ -213,7 +245,7 @@ impl Console {
                     ui.horizontal_top(|ui| {
                         ui.monospace(format!("{:<5}", record.level));
                         ui.weak(&record.target);
-                        ui.monospace(&record.message);
+                        ui.monospace(record.message.render(locale));
                     });
                 }
             });
@@ -238,8 +270,8 @@ mod tests {
         let all = buffer.matching(Level::TRACE);
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].target, "nova_test");
-        assert_eq!(all[0].message, "current");
-        assert_eq!(all[1].message, "warning code=42");
+        assert_eq!(all[0].message.render(Locale::En), "current");
+        assert_eq!(all[1].message.render(Locale::En), "warning code=42");
         let warnings = buffer.matching(Level::WARN);
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].level, Level::WARN);
@@ -247,6 +279,41 @@ mod tests {
 
         buffer.clear();
         assert!(buffer.matching(Level::TRACE).is_empty());
+    }
+
+    #[test]
+    fn console_retranslates_existing_editor_entries_but_preserves_raw_output() {
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::registry().with(ConsoleLayer(buffer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            buffer.info(message!(EditorStarted));
+            tracing::info!(target: "external", "Verbatim output");
+        });
+        assert_eq!(buffer.matching(Level::TRACE).len(), 2);
+
+        let ctx = egui::Context::default();
+        let mut console = Console::default();
+        for (locale, startup) in [
+            (Locale::En, "NOVA Editor started"),
+            (Locale::Es, "Se inició NOVA Editor"),
+        ] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| console.show(ui, &buffer, locale));
+            });
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&startup));
+            assert!(labels.contains(&"Verbatim output"));
+            if locale == Locale::Es {
+                assert!(!labels.contains(&"NOVA Editor started"));
+            }
+        }
     }
 
     #[test]
@@ -271,7 +338,7 @@ mod tests {
             let actual: Vec<_> = records
                 .iter()
                 .filter(|record| record.level == level)
-                .map(|record| record.message.as_str())
+                .map(|record| record.message.render(Locale::En))
                 .collect();
             assert_eq!(actual, expected);
         }
@@ -304,6 +371,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert!(records[0]
             .message
+            .render(Locale::En)
             .starts_with("Could not read nova_runtime stdout:"));
     }
 

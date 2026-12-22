@@ -14,6 +14,7 @@ use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
 use nova_core::{Collider, EntityId, Scene, Sprite};
 use nova_editor::i18n::{tr, Locale, TextKey};
 
+use crate::console::LogBuffer;
 use crate::document::Document;
 
 const GRID_STEP: f32 = 32.0;
@@ -123,6 +124,7 @@ impl Viewport {
         ui: &mut Ui,
         doc: &mut Document,
         has_inspector_edits: bool,
+        logs: &LogBuffer,
     ) -> Result<(), String> {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -204,7 +206,9 @@ impl Viewport {
                 let points = quad(Vec2::from_array(sprite.size)).map(project);
                 if points.iter().all(|point| point.is_finite()) {
                     let tint = sprite_tint(sprite.color);
-                    if let Some(texture) = self.texture(ui.ctx(), &scene_dir, &asset_root, sprite) {
+                    if let Some(texture) =
+                        self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, logs)
+                    {
                         paint_sprite(&painter, points, tint, texture);
                     } else {
                         let mut fill = points.to_vec();
@@ -304,12 +308,13 @@ impl Viewport {
         scene_dir: &Path,
         asset_root: &Path,
         sprite: &Sprite,
+        logs: &LogBuffer,
     ) -> Option<egui::TextureId> {
         let path = if let Some(id) = &sprite.asset_id {
             if !self.loaded_registry {
                 self.assets = AssetRegistry::load_imported_dir(asset_root)
                     .map_err(|error| {
-                        bevy::log::warn!("Could not load viewport assets: {error}");
+                        logs.warn(message!(LoadViewportAssetsFailed, error));
                     })
                     .ok();
                 self.loaded_registry = true;
@@ -324,7 +329,7 @@ impl Viewport {
             .or_insert_with(|| match load_texture(ctx, &path) {
                 Ok(texture) => Some(texture),
                 Err(error) => {
-                    bevy::log::warn!("Could not preview {}: {error}", path.display());
+                    logs.warn(message!(PreviewAssetFailed, path.display(), error));
                     None
                 }
             })
@@ -616,7 +621,9 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        viewport.show(ui, doc, false).unwrap();
+                        viewport
+                            .show(ui, doc, false, &LogBuffer::default())
+                            .unwrap();
                     });
                 },
             );

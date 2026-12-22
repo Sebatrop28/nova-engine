@@ -6,13 +6,63 @@ use std::{
 };
 
 use nova_editor::command::{Command, CommandStack};
+use nova_editor::i18n::{TextKey, UiMessage};
 use nova_scripting::visual::{
-    Connection, NodeId, PortRef, PortType, RpgNodeKind, RpgVisualNode, RpgVisualScriptGraph,
-    VisualNode, VISUAL_SCRIPT_VERSION,
+    Connection, GraphCompileError, GraphError, NodeId, PortRef, PortType, RpgNodeKind,
+    RpgVisualNode, RpgVisualScriptGraph, VisualNode, VISUAL_SCRIPT_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::document::HISTORY_LIMIT;
+
+pub(crate) fn port_type_key(ty: PortType) -> TextKey {
+    match ty {
+        PortType::Flow => TextKey::PortFlow,
+        PortType::Number => TextKey::NodeNumber,
+        PortType::Bool => TextKey::PortBool,
+    }
+}
+
+pub(crate) fn graph_validation_message(error: GraphError) -> UiMessage {
+    match error {
+        GraphError::UnsupportedVersion { version } => message!(UnsupportedGraphVersion, version),
+        GraphError::DuplicateNode { node } => message!(GraphDuplicateNode, node),
+        GraphError::DuplicateEvent { first, second } => {
+            message!(GraphDuplicateEvent, first, second)
+        }
+        GraphError::NonFiniteNumber { node } => message!(GraphNonFiniteNumber, node),
+        GraphError::InvalidRpgFields { node } => message!(GraphInvalidRpgFields, node),
+        GraphError::MissingNode { node } => message!(GraphMissingNode, node),
+        GraphError::UnknownOutput { port } => message!(UnknownGraphOutput, port),
+        GraphError::UnknownInput { port } => message!(UnknownGraphInput, port),
+        GraphError::TypeMismatch {
+            from,
+            to,
+            output,
+            input,
+        } => UiMessage::with_messages(
+            TextKey::GraphTypeMismatch,
+            [
+                from.to_string().into(),
+                UiMessage::new(port_type_key(output), []),
+                to.to_string().into(),
+                UiMessage::new(port_type_key(input), []),
+            ],
+        ),
+        GraphError::MultipleDataInputs { port } => message!(GraphMultipleDataInputs, port),
+        GraphError::MultipleFlowOutputs { port } => message!(GraphMultipleFlowOutputs, port),
+        GraphError::MissingDataInput { port } => message!(GraphMissingDataInput, port),
+        GraphError::Cycle => message!(GraphCycle),
+        GraphError::UpdateDataInStart { node } => message!(GraphUpdateDataInStart, node),
+    }
+}
+
+pub(crate) fn graph_compilation_message(error: GraphCompileError) -> UiMessage {
+    match error {
+        GraphCompileError::Invalid(error) => graph_validation_message(error),
+        error => error.to_string().into(),
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct GraphState {
@@ -85,26 +135,26 @@ impl GraphDocument {
         }
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path) -> Result<Self, UiMessage> {
         #[derive(Deserialize)]
         struct Layout {
             #[serde(default)]
             editor_positions: BTreeMap<NodeId, [f32; 2]>,
         }
         check_extension(path, ".vscript.ron")?;
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let path = std::path::absolute(path).map_err(|error| UiMessage::from(error.to_string()))?;
+        let text = fs::read_to_string(&path).map_err(|error| UiMessage::from(error.to_string()))?;
         let Layout { editor_positions } =
-            ron::from_str(&text).map_err(|error| error.to_string())?;
-        let graph =
-            RpgVisualScriptGraph::from_ron_draft(&text).map_err(|error| error.to_string())?;
+            ron::from_str(&text).map_err(|error| UiMessage::from(error.to_string()))?;
+        let graph = RpgVisualScriptGraph::from_ron_draft(&text)
+            .map_err(|error| UiMessage::from(error.to_string()))?;
         if graph.version != VISUAL_SCRIPT_VERSION {
-            return Err(format!("unsupported graph version {}", graph.version));
+            return Err(message!(UnsupportedGraphVersion, graph.version));
         }
         Ok(Self::new(graph, editor_positions, Some(path)))
     }
 
-    pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn save(&mut self, path: &Path) -> Result<(), UiMessage> {
         #[derive(Serialize)]
         struct GraphFile<'a, T> {
             version: u32,
@@ -113,7 +163,7 @@ impl GraphDocument {
             editor_positions: &'a BTreeMap<NodeId, [f32; 2]>,
         }
         check_extension(path, ".vscript.ron")?;
-        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let path = std::path::absolute(path).map_err(|error| UiMessage::from(error.to_string()))?;
         let graph = &self.state.graph;
         let base_nodes: Option<Vec<_>> = graph
             .nodes
@@ -147,21 +197,21 @@ impl GraphDocument {
                 ron::ser::PrettyConfig::default(),
             )
         }
-        .map_err(|error| error.to_string())?;
-        write_file(&path, &text).map_err(|error| error.to_string())?;
+        .map_err(|error| UiMessage::from(error.to_string()))?;
+        write_file(&path, &text).map_err(|error| UiMessage::from(error.to_string()))?;
         self.path = Some(path);
         self.saved = self.state.clone();
         Ok(())
     }
 
-    pub(crate) fn export(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn export(&self, path: &Path) -> Result<(), UiMessage> {
         check_extension(path, ".rhai")?;
         let source = self
             .state
             .graph
             .compile_rhai()
-            .map_err(|error| error.to_string())?;
-        write_file(path, &source).map_err(|error| error.to_string())
+            .map_err(graph_compilation_message)?;
+        write_file(path, &source).map_err(|error| UiMessage::from(error.to_string()))
     }
 
     pub(crate) fn dirty(&self) -> bool {
@@ -180,7 +230,7 @@ impl GraphDocument {
         &mut self,
         kind: impl Into<RpgNodeKind>,
         position: [f32; 2],
-    ) -> Result<NodeId, String> {
+    ) -> Result<NodeId, UiMessage> {
         let graph = &self.state.graph;
         let reserved: BTreeSet<_> = graph
             .nodes
@@ -195,7 +245,7 @@ impl GraphDocument {
             .collect();
         let id = (1..=NodeId::MAX)
             .find(|id| !reserved.contains(id))
-            .ok_or("No free node IDs")?;
+            .ok_or(message!(NoFreeNodeIds))?;
         self.edit(|state| {
             state.graph.nodes.push(RpgVisualNode {
                 id,
@@ -245,7 +295,7 @@ impl GraphDocument {
         });
     }
 
-    pub(crate) fn connect(&mut self, from: PortRef, to: PortRef) -> Result<(), String> {
+    pub(crate) fn connect(&mut self, from: PortRef, to: PortRef) -> Result<(), UiMessage> {
         let port_type = |port: &PortRef, output: bool| {
             let node = self
                 .state
@@ -263,15 +313,13 @@ impl GraphDocument {
                 .find(|spec| spec.name == port.port)
                 .map(|spec| spec.ty)
         };
-        let output = port_type(&from, true).ok_or_else(|| format!("Unknown output {from}"))?;
-        let input = port_type(&to, false).ok_or_else(|| format!("Unknown input {to}"))?;
+        let output = port_type(&from, true).ok_or_else(|| message!(UnknownGraphOutput, from))?;
+        let input = port_type(&to, false).ok_or_else(|| message!(UnknownGraphInput, to))?;
         if output != input {
-            return Err(format!(
-                "Cannot connect {from} ({output:?}) to {to} ({input:?})"
-            ));
+            return Err(message!(IncompatibleGraphPorts, from, to));
         }
         if from.node == to.node {
-            return Err("Cannot connect a node to itself".into());
+            return Err(message!(ConnectNodeToSelf));
         }
         let connections = &self.state.graph.connections;
         let edge = Connection { from, to };
@@ -282,7 +330,7 @@ impl GraphDocument {
             (output == PortType::Flow && other.from == edge.from)
                 || (input != PortType::Flow && other.to == edge.to)
         }) {
-            return Err("Disconnect the existing wire from the occupied port first".into());
+            return Err(message!(DisconnectOccupiedPort));
         }
         self.edit(|state| state.graph.connections.push(edge));
         Ok(())
@@ -309,7 +357,7 @@ impl GraphDocument {
     }
 }
 
-fn check_extension(path: &Path, suffix: &str) -> Result<(), String> {
+fn check_extension(path: &Path, suffix: &str) -> Result<(), UiMessage> {
     if path
         .file_name()
         .and_then(|name| name.to_str())
@@ -317,7 +365,7 @@ fn check_extension(path: &Path, suffix: &str) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err(format!("Expected a file name ending in {suffix}"))
+        Err(message!(GraphFileExtension, suffix))
     }
 }
 
@@ -336,6 +384,26 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_type_mismatch_translates_types_without_changing_port_ids() {
+        let message = graph_validation_message(GraphError::TypeMismatch {
+            from: PortRef {
+                node: 4,
+                port: "value".into(),
+            },
+            to: PortRef {
+                node: 2,
+                port: "a".into(),
+            },
+            output: PortType::Bool,
+            input: PortType::Number,
+        });
+        assert_eq!(
+            message.render(nova_editor::i18n::Locale::Es),
+            "no se puede conectar 4.value (Booleano) a 2.a (Número)"
+        );
+    }
     use nova_scripting::visual::{NodeKind, VisualScriptGraph};
 
     fn port(node: NodeId, name: &str) -> PortRef {

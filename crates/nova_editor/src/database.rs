@@ -10,7 +10,7 @@ use nova_core::{
     Enemy, Item, ItemEffect, Quest, QuestObjective, QuestReward, RpgDatabase, Skill, Stats,
     SwitchDef, TargetScope, VariableDef,
 };
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 pub(crate) use nova_core::DATABASE_FILE_NAME as DATABASE_FILENAME;
 
@@ -58,23 +58,23 @@ fn next_id(ids: impl Iterator<Item = u32>) -> u32 {
 }
 
 pub(crate) trait DatabaseEdits {
-    fn add_actor(&mut self) -> usize;
-    fn add_class(&mut self) -> usize;
-    fn add_skill(&mut self) -> usize;
-    fn add_item(&mut self) -> usize;
-    fn add_enemy(&mut self) -> usize;
-    fn add_quest(&mut self) -> usize;
-    fn add_switch(&mut self) -> usize;
-    fn add_variable(&mut self) -> usize;
-    fn add_dialogue(&mut self) -> usize;
+    fn add_actor(&mut self, locale: Locale) -> usize;
+    fn add_class(&mut self, locale: Locale) -> usize;
+    fn add_skill(&mut self, locale: Locale) -> usize;
+    fn add_item(&mut self, locale: Locale) -> usize;
+    fn add_enemy(&mut self, locale: Locale) -> usize;
+    fn add_quest(&mut self, locale: Locale) -> usize;
+    fn add_switch(&mut self, locale: Locale) -> usize;
+    fn add_variable(&mut self, locale: Locale) -> usize;
+    fn add_dialogue(&mut self, locale: Locale) -> usize;
 }
 
 impl DatabaseEdits for RpgDatabase {
-    fn add_actor(&mut self) -> usize {
+    fn add_actor(&mut self, locale: Locale) -> usize {
         let id = next_id(self.actors.iter().map(|entry| entry.id));
         self.actors.push(Actor {
             id,
-            name: format!("Actor {id}"),
+            name: message!(DefaultActorName, id).render(locale),
             class_id: self.classes.first().map_or(0, |c| c.id),
             starting_level: 1,
             stats: Stats {
@@ -93,11 +93,11 @@ impl DatabaseEdits for RpgDatabase {
         self.actors.len() - 1
     }
 
-    fn add_class(&mut self) -> usize {
+    fn add_class(&mut self, locale: Locale) -> usize {
         let id = next_id(self.classes.iter().map(|entry| entry.id));
         self.classes.push(Class {
             id,
-            name: format!("Class {id}"),
+            name: message!(DefaultClassName, id).render(locale),
             stat_growth: Stats {
                 max_hp: 12,
                 max_mp: 6,
@@ -118,11 +118,11 @@ impl DatabaseEdits for RpgDatabase {
         self.classes.len() - 1
     }
 
-    fn add_skill(&mut self) -> usize {
+    fn add_skill(&mut self, locale: Locale) -> usize {
         let id = next_id(self.skills.iter().map(|entry| entry.id));
         self.skills.push(Skill {
             id,
-            name: format!("Skill {id}"),
+            name: message!(DefaultSkillName, id).render(locale),
             mp_cost: 5,
             tp_cost: 0,
             target: TargetScope::OneEnemy,
@@ -132,11 +132,11 @@ impl DatabaseEdits for RpgDatabase {
         self.skills.len() - 1
     }
 
-    fn add_item(&mut self) -> usize {
+    fn add_item(&mut self, locale: Locale) -> usize {
         let id = next_id(self.items.iter().map(|entry| entry.id));
         self.items.push(Item {
             id,
-            name: format!("Item {id}"),
+            name: message!(DefaultItemName, id).render(locale),
             price: 25,
             consumable: true,
             effect: Some(ItemEffect::RestoreHp(25)),
@@ -144,11 +144,11 @@ impl DatabaseEdits for RpgDatabase {
         self.items.len() - 1
     }
 
-    fn add_enemy(&mut self) -> usize {
+    fn add_enemy(&mut self, locale: Locale) -> usize {
         let id = next_id(self.enemies.iter().map(|entry| entry.id));
         self.enemies.push(Enemy {
             id,
-            name: format!("Enemy {id}"),
+            name: message!(DefaultEnemyName, id).render(locale),
             stats: Stats {
                 max_hp: 40,
                 attack: 10,
@@ -164,11 +164,11 @@ impl DatabaseEdits for RpgDatabase {
         self.enemies.len() - 1
     }
 
-    fn add_quest(&mut self) -> usize {
+    fn add_quest(&mut self, locale: Locale) -> usize {
         let id = next_id(self.quests.iter().map(|entry| entry.id));
         self.quests.push(Quest {
             id,
-            name: format!("Quest {id}"),
+            name: message!(DefaultQuestName, id).render(locale),
             description: String::new(),
             objectives: Vec::new(),
             reward: QuestReward {
@@ -180,31 +180,31 @@ impl DatabaseEdits for RpgDatabase {
         self.quests.len() - 1
     }
 
-    fn add_switch(&mut self) -> usize {
+    fn add_switch(&mut self, locale: Locale) -> usize {
         let id = next_id(self.switches.iter().map(|entry| entry.id));
         self.switches.push(SwitchDef {
             id,
-            name: format!("Switch {id}"),
+            name: message!(DefaultSwitchName, id).render(locale),
             default: false,
         });
         self.switches.len() - 1
     }
 
-    fn add_variable(&mut self) -> usize {
+    fn add_variable(&mut self, locale: Locale) -> usize {
         let id = next_id(self.variables.iter().map(|entry| entry.id));
         self.variables.push(VariableDef {
             id,
-            name: format!("Variable {id}"),
+            name: message!(DefaultVariableName, id).render(locale),
             default: 0,
         });
         self.variables.len() - 1
     }
 
-    fn add_dialogue(&mut self) -> usize {
+    fn add_dialogue(&mut self, locale: Locale) -> usize {
         let id = next_id(self.dialogue_trees.iter().map(|entry| entry.id));
         self.dialogue_trees.push(DialogueTree {
             id,
-            name: format!("Dialogue {id}"),
+            name: message!(DefaultDialogueName, id).render(locale),
             start_node_id: 1,
             nodes: vec![new_dialogue_node(1)],
         });
@@ -233,7 +233,7 @@ pub(crate) struct DatabaseEditor {
     selected: Option<usize>,
     filter: String,
     loaded_root: Option<PathBuf>,
-    load_error: Option<String>,
+    load_error: Option<UiMessage>,
 }
 
 impl Default for DatabaseEditor {
@@ -275,7 +275,7 @@ impl DatabaseEditor {
                     self.saved = starter.clone();
                     self.db = starter;
                     self.clamp_selection();
-                    self.load_error = Some(format!("Could not load {}: {error}", path.display()));
+                    self.load_error = Some(message!(CouldNotLoadPath, path.display(), error));
                 }
             }
             return;
@@ -287,19 +287,19 @@ impl DatabaseEditor {
         self.clamp_selection();
     }
 
-    pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, UiMessage> {
         if let Some(err) = &self.load_error {
             return Err(err.clone());
         }
         let path = root.join(DATABASE_FILENAME);
         save_database(&self.db, &path)
-            .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+            .map_err(|error| message!(CouldNotSavePath, path.display(), error))?;
         self.saved = self.db.clone();
         self.loaded_root = Some(root.to_path_buf());
         Ok(path)
     }
 
-    fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
+    fn reload_from_root(&mut self, root: &Path) -> Result<(), UiMessage> {
         let path = root.join(DATABASE_FILENAME);
         if !path.exists() {
             if self.load_error.is_some() {
@@ -312,7 +312,7 @@ impl DatabaseEditor {
             return Ok(());
         }
         let loaded = RpgDatabase::load(&path)
-            .map_err(|error| format!("Could not load {}: {error}", path.display()))?;
+            .map_err(|error| message!(CouldNotLoadPath, path.display(), error))?;
         self.load_error = None;
         self.saved = loaded.clone();
         self.db = loaded;
@@ -347,7 +347,7 @@ impl DatabaseEditor {
         ui: &mut Ui,
         project_root: &Path,
         locale: Locale,
-    ) -> Result<(), String> {
+    ) -> Result<(), UiMessage> {
         self.sync_project_root(project_root);
         let t = |key| tr(locale, key);
         let mut error = None;
@@ -395,14 +395,16 @@ impl DatabaseEditor {
         ui.separator();
 
         if let Some(load_error) = &self.load_error {
-            ui.colored_label(ui.visuals().error_fg_color, load_error);
+            ui.colored_label(ui.visuals().error_fg_color, load_error.render(locale));
             ui.separator();
         }
 
         if self.section == DatabaseSection::SwitchesAndVariables {
-            self.show_switches_and_variables(ui, locale)?;
+            self.show_switches_and_variables(ui, locale)
+                .map_err(UiMessage::from)?;
         } else {
-            self.show_list_and_detail(ui, locale)?;
+            self.show_list_and_detail(ui, locale)
+                .map_err(UiMessage::from)?;
         }
 
         if let Some(err) = error {
@@ -424,7 +426,7 @@ impl DatabaseEditor {
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button(t(TextKey::DbAdd)).clicked() {
-                        let idx = self.add_entry_in_current_section();
+                        let idx = self.add_entry_in_current_section(locale);
                         self.selected = Some(idx);
                     }
                     let has_sel = self.selected.is_some();
@@ -537,7 +539,7 @@ impl DatabaseEditor {
             columns[0].horizontal(|ui| {
                 ui.strong(t(TextKey::DbSwitches));
                 if ui.button(t(TextKey::DbAdd)).clicked() {
-                    self.db.add_switch();
+                    self.db.add_switch(locale);
                 }
             });
             columns[0].separator();
@@ -570,7 +572,7 @@ impl DatabaseEditor {
             columns[1].horizontal(|ui| {
                 ui.strong(t(TextKey::DbVariables));
                 if ui.button(t(TextKey::DbAdd)).clicked() {
-                    self.db.add_variable();
+                    self.db.add_variable(locale);
                 }
             });
             columns[1].separator();
@@ -653,16 +655,16 @@ impl DatabaseEditor {
         }
     }
 
-    fn add_entry_in_current_section(&mut self) -> usize {
+    fn add_entry_in_current_section(&mut self, locale: Locale) -> usize {
         match self.section {
-            DatabaseSection::Actors => self.db.add_actor(),
-            DatabaseSection::Classes => self.db.add_class(),
-            DatabaseSection::Skills => self.db.add_skill(),
-            DatabaseSection::Items => self.db.add_item(),
-            DatabaseSection::Enemies => self.db.add_enemy(),
-            DatabaseSection::Quests => self.db.add_quest(),
-            DatabaseSection::Dialogues => self.db.add_dialogue(),
-            DatabaseSection::SwitchesAndVariables => self.db.add_switch(),
+            DatabaseSection::Actors => self.db.add_actor(locale),
+            DatabaseSection::Classes => self.db.add_class(locale),
+            DatabaseSection::Skills => self.db.add_skill(locale),
+            DatabaseSection::Items => self.db.add_item(locale),
+            DatabaseSection::Enemies => self.db.add_enemy(locale),
+            DatabaseSection::Quests => self.db.add_quest(locale),
+            DatabaseSection::Dialogues => self.db.add_dialogue(locale),
+            DatabaseSection::SwitchesAndVariables => self.db.add_switch(locale),
         }
     }
 
@@ -931,6 +933,16 @@ fn show_class_editor(ui: &mut Ui, entry: &mut Class, locale: Locale) {
         });
 }
 
+fn skill_target_key(target: TargetScope) -> TextKey {
+    match target {
+        TargetScope::User => TextKey::TargetUser,
+        TargetScope::OneAlly => TextKey::TargetOneAlly,
+        TargetScope::AllAllies => TextKey::TargetAllAllies,
+        TargetScope::OneEnemy => TextKey::TargetOneEnemy,
+        TargetScope::AllEnemies => TextKey::TargetAllEnemies,
+    }
+}
+
 fn show_skill_editor(ui: &mut Ui, entry: &mut Skill, locale: Locale) {
     let targets = [
         TargetScope::User,
@@ -949,10 +961,14 @@ fn show_skill_editor(ui: &mut Ui, entry: &mut Skill, locale: Locale) {
             ui.end_row();
             ui.label(tr(locale, TextKey::DbTargetScope));
             egui::ComboBox::from_id_salt("target")
-                .selected_text(format!("{:?}", entry.target))
+                .selected_text(tr(locale, skill_target_key(entry.target)))
                 .show_ui(ui, |ui| {
                     for target in targets {
-                        ui.selectable_value(&mut entry.target, target, format!("{target:?}"));
+                        ui.selectable_value(
+                            &mut entry.target,
+                            target,
+                            tr(locale, skill_target_key(target)),
+                        );
                     }
                 });
             ui.end_row();
@@ -1170,16 +1186,16 @@ mod tests {
         for section in DatabaseSection::ALL {
             editor.section = section;
             if section == DatabaseSection::SwitchesAndVariables {
-                let sw = editor.db.add_switch();
+                let sw = editor.db.add_switch(Locale::En);
                 editor.db.switches[sw].name = "DoorOpen".into();
                 editor.db.switches[sw].default = true;
-                let var = editor.db.add_variable();
+                let var = editor.db.add_variable(Locale::En);
                 editor.db.variables[var].name = "Score".into();
                 editor.db.variables[var].default = 42;
                 assert_eq!(editor.db.switches.len(), 1);
                 assert_eq!(editor.db.variables.len(), 1);
             } else {
-                let first = editor.add_entry_in_current_section();
+                let first = editor.add_entry_in_current_section(Locale::En);
                 assert_eq!(first, 0);
                 let second = editor.duplicate_entry_in_current_section(first);
                 assert_eq!(second, 1);
@@ -1199,7 +1215,7 @@ mod tests {
     fn database_ron_round_trip_in_project_directory() {
         let dir = tempfile::tempdir().unwrap();
         let mut editor = DatabaseEditor::default();
-        let idx = editor.db.add_actor();
+        let idx = editor.db.add_actor(Locale::En);
         editor.db.actors[idx].name = "Mage".into();
         editor.db.actors[idx].stats.max_mp = 90;
         assert!(editor.dirty());
@@ -1210,6 +1226,21 @@ mod tests {
 
         let loaded = RpgDatabase::load(&saved_path).unwrap();
         assert_eq!(loaded, editor.db);
+    }
+
+    #[test]
+    fn new_records_and_skill_targets_use_the_editor_locale() {
+        let mut db = RpgDatabase::from_ron("(version: 1)").unwrap();
+        let index = db.add_skill(Locale::Es);
+        let skill = &mut db.skills[index];
+        assert_eq!(skill.name, "Habilidad 1");
+        let output = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| show_skill_editor(ui, skill, Locale::Es));
+        });
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Un enemigo"
+        )));
+        assert_eq!(skill.target, TargetScope::OneEnemy);
     }
 
     #[test]
@@ -1272,7 +1303,7 @@ mod tests {
     #[test]
     fn removing_a_quest_switch_objective_allows_deleting_its_switch() {
         let mut db = RpgDatabase::starter_defaults();
-        let switch_index = db.add_switch();
+        let switch_index = db.add_switch(Locale::En);
         let switch_id = db.switches[switch_index].id;
         let target = RecordRef::Switch(switch_id);
         let unrelated = db.quests[0].objectives.clone();

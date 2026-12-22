@@ -10,7 +10,7 @@ use nova_core::tilemap::{nova_palette_tile, NovaPaletteTile, DEFAULT_TILE_COLOR,
 pub(crate) use nova_core::TileLayerKind;
 use nova_core::{TileCell, TileCells, TileLayer, Tilemap, Tileset};
 use nova_editor::command::{Command, CommandStack};
-use nova_editor::i18n::{tr, Locale, TextKey};
+use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 const HISTORY_LIMIT: usize = 128;
 const DEFAULT_WIDTH: u32 = 20;
@@ -420,7 +420,7 @@ pub(crate) struct TilemapEditor {
     rect_anchor: Option<(u32, u32)>,
     loaded_root: Option<PathBuf>,
     embedded: bool,
-    load_error: Option<String>,
+    load_error: Option<UiMessage>,
     width_input: u32,
     height_input: u32,
 }
@@ -526,7 +526,7 @@ impl TilemapEditor {
                     self.saved = default.clone();
                     self.draft = default;
                     self.history = CommandStack::new(HISTORY_LIMIT);
-                    self.load_error = Some(format!("Could not load {}: {error}", path.display()));
+                    self.load_error = Some(message!(CouldNotLoadPath, path.display(), error));
                 }
             }
             return;
@@ -570,20 +570,20 @@ impl TilemapEditor {
         self.saved = self.draft.clone();
     }
 
-    pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, UiMessage> {
         if let Some(err) = &self.load_error {
             return Err(err.clone());
         }
         let path = root.join("tilemap.ron");
         self.draft
             .save(&path)
-            .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+            .map_err(|error| message!(CouldNotSavePath, path.display(), error))?;
         self.saved = self.draft.clone();
         self.loaded_root = Some(root.to_path_buf());
         Ok(path)
     }
 
-    pub(crate) fn reload_from_root(&mut self, root: &Path) -> Result<(), String> {
+    pub(crate) fn reload_from_root(&mut self, root: &Path) -> Result<(), UiMessage> {
         let path = root.join("tilemap.ron");
         if !path.exists() {
             if self.load_error.is_some() {
@@ -598,7 +598,7 @@ impl TilemapEditor {
             return Ok(());
         }
         let loaded = TilemapDraft::load(&path)
-            .map_err(|err| format!("Could not load {}: {err}", path.display()))?;
+            .map_err(|err| message!(CouldNotLoadPath, path.display(), err))?;
         self.load_error = None;
         self.width_input = loaded.width;
         self.height_input = loaded.height;
@@ -613,7 +613,7 @@ impl TilemapEditor {
         ui: &mut Ui,
         project_root: &Path,
         locale: Locale,
-    ) -> Result<(), String> {
+    ) -> Result<(), UiMessage> {
         if !self.embedded {
             self.sync_project_root(project_root);
         }
@@ -621,7 +621,7 @@ impl TilemapEditor {
 
         let mut error = None;
         if let Some(load_error) = &self.load_error {
-            ui.colored_label(ui.visuals().error_fg_color, load_error);
+            ui.colored_label(ui.visuals().error_fg_color, load_error.render(locale));
             ui.separator();
         }
         ui.horizontal_wrapped(|ui| {

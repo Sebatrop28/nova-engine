@@ -8,12 +8,12 @@ use std::{
 };
 
 use nova_core::Scene;
-use nova_editor::i18n::TextKey;
+use nova_editor::i18n::{TextKey, UiMessage};
 
 use crate::document::Document;
 use crate::project::{resolve_sibling_binary, ProjectManifest};
 
-pub(crate) type ExportResult = Result<String, String>;
+pub(crate) type ExportResult = Result<String, UiMessage>;
 
 pub(crate) enum Target {
     Desktop,
@@ -36,7 +36,7 @@ impl Target {
         search_path: Option<&std::ffi::OsStr>,
         manifest: &Path,
         output: &Path,
-    ) -> Result<Command, String> {
+    ) -> Result<Command, UiMessage> {
         let exporter = resolve_sibling_binary(editor, "nova_export", search_path)?;
         let mut command = Command::new(exporter);
         match self {
@@ -64,12 +64,12 @@ pub(crate) fn start(
     target: Target,
     output: PathBuf,
     play_snapshot: Option<PathBuf>,
-) -> Result<Receiver<ExportResult>, String> {
+) -> Result<Receiver<ExportResult>, UiMessage> {
     let scene_path = document
         .path
         .clone()
         .filter(|_| !document.dirty())
-        .ok_or("Save the current scene before exporting.")?;
+        .ok_or(message!(SaveSceneBeforeExport))?;
     let scene = document.scene().clone();
     let (send, receive) = mpsc::channel();
     thread::Builder::new()
@@ -83,7 +83,7 @@ pub(crate) fn start(
                 &target,
             ));
         })
-        .map_err(|error| format!("Could not start the export worker: {error}"))?;
+        .map_err(|error| message!(StartExportWorkerFailed, error))?;
     Ok(receive)
 }
 
@@ -94,12 +94,13 @@ fn run(
     play_snapshot: Option<&Path>,
     target: &Target,
 ) -> ExportResult {
-    let scene_on_disk = Scene::load(scene_path).map_err(|error| error.to_string())?;
+    let scene_on_disk =
+        Scene::load(scene_path).map_err(|error| UiMessage::from(error.to_string()))?;
     if scene_on_disk != *scene {
-        return Err("The scene changed on disk. Reopen or save it before exporting.".into());
+        return Err(message!(ExportSceneChanged));
     }
     let root = crate::document::find_project_root(scene_path.parent().unwrap_or(Path::new(".")))
-        .ok_or("No project.ron found. Save the scene under a project’s scenes/ directory.")?;
+        .ok_or(message!(ExportProjectMissing))?;
     let entry = scene_entry(&root, scene_path)?;
     if let Some(snapshot) = play_snapshot {
         let project = root.canonicalize().unwrap_or_else(|_| root.clone());
@@ -110,9 +111,7 @@ fn run(
             .iter()
             .any(|dir| snapshot.starts_with(project.join(dir)))
         {
-            return Err(
-                "Stop Play before exporting. Its temporary scene is inside this project.".into(),
-            );
+            return Err(message!(StopPlayBeforeExport));
         }
     }
     let manifest_path = root.join("project.ron");
@@ -122,24 +121,25 @@ fn run(
         None
     } else {
         manifest.entry_scene = entry;
-        let text = ron::to_string(&manifest).map_err(|error| error.to_string())?;
+        let text = ron::to_string(&manifest).map_err(|error| UiMessage::from(error.to_string()))?;
         let mut file = tempfile::Builder::new()
             .prefix(".nova-export-")
             .suffix(".ron")
             .tempfile_in(&root)
-            .map_err(|error| format!("Could not write a temporary export manifest: {error}"))?;
+            .map_err(|error| message!(WriteExportManifestFailed, error))?;
         file.write_all(text.as_bytes())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| UiMessage::from(error.to_string()))?;
         Some(file.into_temp_path())
     };
     let manifest_path = override_manifest.as_deref().unwrap_or(&manifest_path);
-    let editor = env::current_exe().map_err(|error| error.to_string())?;
+    let editor = env::current_exe().map_err(|error| UiMessage::from(error.to_string()))?;
     let search_path = env::var_os("PATH");
     let mut command = target.command(&editor, search_path.as_deref(), manifest_path, output)?;
     let result = command.output().map_err(|error| {
-        format!(
-            "Could not run {}: {error}",
-            Path::new(command.get_program()).display()
+        message!(
+            RunToolFailed,
+            Path::new(command.get_program()).display(),
+            error
         )
     })?;
     let stdout = String::from_utf8_lossy(&result.stdout);
@@ -147,22 +147,12 @@ fn run(
     if result.status.success() {
         Ok(stdout.trim().to_owned())
     } else {
-        Err(format!(
-            "nova_export exited with {}: {}",
-            result.status,
-            stderr.trim()
-        ))
+        Err(message!(ExporterExited, result.status, stderr.trim()))
     }
 }
 
-fn scene_entry(root: &Path, scene_path: &Path) -> Result<String, String> {
-    let invalid = || {
-        format!(
-            "{} must be a .ron scene under {}/scenes/.",
-            scene_path.display(),
-            root.display()
-        )
-    };
+fn scene_entry(root: &Path, scene_path: &Path) -> Result<String, UiMessage> {
+    let invalid = || message!(ExportScenePath, scene_path.display(), root.display());
     let relative = scene_path.strip_prefix(root).map_err(|_| invalid())?;
     if !relative.starts_with("scenes") {
         return Err(invalid());
@@ -206,7 +196,7 @@ mod tests {
         .is_err());
         let dir = tempfile::tempdir().unwrap();
         doc.save(&dir.path().join("scene.ron")).unwrap();
-        doc.create(None).unwrap();
+        doc.create(None, nova_editor::i18n::Locale::En).unwrap();
         assert!(start(&doc, Target::Desktop, "bundle".into(), None).is_err());
         assert!(start(&doc, Target::Wasm, "bundle".into(), None).is_err());
         assert!(start(
@@ -234,6 +224,7 @@ mod tests {
         assert!(
             run(&entry, &scene, &output, Some(&snapshot), &Target::Desktop)
                 .unwrap_err()
+                .to_string()
                 .starts_with("Stop Play")
         );
         assert!(!output.exists());
@@ -303,6 +294,7 @@ mod tests {
         assert!(Target::Desktop
             .command(&editor, None, manifest, output)
             .unwrap_err()
+            .to_string()
             .contains("nova_runtime"));
         let runtime = tool(dir.path(), "nova_runtime");
         let command = Target::Desktop

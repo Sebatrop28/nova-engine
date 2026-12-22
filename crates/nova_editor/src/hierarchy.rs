@@ -22,7 +22,7 @@ impl Hierarchy {
         let mut action = Ok(());
         ui.horizontal(|ui| {
             if ui.button(t(TextKey::AddRoot)).clicked() {
-                action = doc.create(None);
+                action = doc.create(None, locale);
             }
             if ui
                 .add_enabled(
@@ -31,7 +31,7 @@ impl Hierarchy {
                 )
                 .clicked()
             {
-                action = doc.create(doc.selection);
+                action = doc.create(doc.selection, locale);
             }
         });
 
