@@ -44,7 +44,8 @@ impl DisplayPreview {
         document: &Document,
         locale: Locale,
     ) -> Result<(), UiMessage> {
-        let path = document.project_manifest_path();
+        let manifest_path = document.project_manifest_path();
+        let path = manifest_path.as_deref();
         if self.manifest.as_deref() != path {
             self.manifest = path.map(ToOwned::to_owned);
             self.saved = path

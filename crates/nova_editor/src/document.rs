@@ -269,11 +269,8 @@ impl Document {
         Ok(self.asset_root())
     }
 
-    pub(crate) fn project_manifest_path(&self) -> Option<&Path> {
-        self.mechanics
-            .as_ref()
-            .filter(|project| project.editable)
-            .map(|project| project.manifest.as_path())
+    pub(crate) fn project_manifest_path(&self) -> Option<PathBuf> {
+        project_manifest_for_scene(self.path.as_deref())
     }
 
     pub(crate) fn project_root(&self) -> Option<PathBuf> {
@@ -767,13 +764,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (_, entry) = crate::project::create_project(root.path(), "Game").unwrap();
         let path = entry.parent().unwrap().parent().unwrap().join(MANIFEST);
+        std::fs::remove_file(&path).unwrap();
+        let doc = Document::new(Scene::load(&entry).unwrap(), Some(entry));
+        assert!(!doc.can_edit_project_mechanics());
         std::fs::write(
             &path,
             r#"(version: 1, name: "Game", entry_scene: "scenes/main.ron", input_map: Some((bindings: {"jump": [KeyJ]})))"#,
         )
         .unwrap();
-        let doc = Document::new(Scene::load(&entry).unwrap(), Some(entry));
-        assert_eq!(doc.project_manifest_path(), Some(path.as_path()));
+        assert_eq!(doc.project_manifest_path().as_deref(), Some(path.as_path()));
         let mut manifest = ProjectManifest::read(&path).unwrap();
         let display = DisplaySettings {
             orientation: DisplayOrientation::Portrait,
