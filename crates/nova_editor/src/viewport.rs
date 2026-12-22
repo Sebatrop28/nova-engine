@@ -12,12 +12,13 @@ use bevy::{
 use egui::{pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Ui};
 use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
 use nova_core::{
-    AtmospherePreset, Collider, EntityId, Environment, Scene, Sprite, StageBackground,
+    AtmospherePreset, Collider, EntityId, Environment, Scene, Sprite, StageBackground, Tilemap,
 };
 use nova_editor::i18n::{tr, Locale, TextKey};
 
 use crate::console::LogBuffer;
 use crate::document::Document;
+use crate::tilemap::{paint_camera_frame, primary_pan};
 
 const GRID_STEP: f32 = 32.0;
 const MIN_ZOOM: f32 = 0.01;
@@ -31,6 +32,7 @@ pub(crate) struct Viewport {
     snap_to_grid: bool,
     show_grid: bool,
     drag: Option<MoveDrag>,
+    space_pan: bool,
     fit_stage: bool,
 }
 
@@ -81,6 +83,7 @@ impl Default for Viewport {
             snap_to_grid: false,
             show_grid: true,
             drag: None,
+            space_pan: false,
             fit_stage: false,
         }
     }
@@ -143,6 +146,7 @@ impl Viewport {
         &mut self,
         ui: &mut Ui,
         doc: &mut Document,
+        map: Option<&Tilemap>,
         has_inspector_edits: bool,
         logs: &LogBuffer,
     ) -> Result<(), String> {
@@ -150,10 +154,12 @@ impl Viewport {
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let primary = egui::PointerButton::Primary;
         let rect = response.rect;
-        let starting = response.drag_started_by(primary);
+        let panning = primary_pan(&response, &mut self.space_pan);
+        let starting = response.drag_started_by(primary) && !panning;
         if self.drag.is_none() && !starting {
             if response.dragged_by(egui::PointerButton::Middle)
                 || response.dragged_by(egui::PointerButton::Secondary)
+                || panning && response.dragged_by(primary)
             {
                 self.pan += response.drag_delta();
             }
@@ -267,12 +273,38 @@ impl Viewport {
         let scene = doc.scene();
         let click = response
             .interact_pointer_pos()
-            .filter(|_| response.clicked_by(primary));
+            .filter(|_| response.clicked_by(primary) && !panning);
         let drag_origin = (starting && !cancelled)
             .then(|| ui.input(|input| input.pointer.press_origin()))
             .flatten();
         let pick = click.or(drag_origin);
         let zoom = self.zoom;
+        if let Some(map) = map.or(scene.tilemap.as_ref()) {
+            let [width, height] = map.world_size();
+            painter.rect_stroke(
+                Rect::from_min_size(origin, vec2(width, height) * zoom),
+                0.0,
+                Stroke::new(1.5_f32, Color32::from_rgb(100, 128, 168)),
+                egui::StrokeKind::Inside,
+            );
+            let explicit = scene
+                .entities()
+                .iter()
+                .find(|entity| entity.camera.is_some());
+            let camera = explicit.and_then(|entity| entity.camera.as_ref());
+            let target_name = camera
+                .and_then(|camera| camera.follow_target.as_deref())
+                .or_else(|| map.camera.follow_player.then_some("Player"));
+            let target = target_name
+                .and_then(|name| scene.entities().iter().find(|entity| entity.name == name));
+            let center = target.or(explicit).map_or([0.0; 2], |entity| {
+                transforms[&entity.id()].translation.to_array()
+            });
+            let scale = camera.map_or(1.0, |camera| camera.zoom.recip());
+            let clamp =
+                map.camera.clamp_to_bounds || camera.is_some_and(|camera| camera.clamp_to_tilemap);
+            paint_camera_frame(&painter, map, origin, zoom, center, scale, clamp);
+        }
         let mut hit = None;
         let mut highlight = Vec::new();
         let mut handle = None;
@@ -713,7 +745,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         viewport
-                            .show(ui, doc, false, &LogBuffer::default())
+                            .show(ui, doc, None, false, &LogBuffer::default())
                             .unwrap();
                     });
                 },

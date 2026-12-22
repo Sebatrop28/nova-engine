@@ -128,6 +128,9 @@ fn cli_generates_a_relocatable_web_project_without_a_toolchain() {
     assert!(!read("build/Cargo.toml").contains("nova_editor"));
     assert!(moved.join("build/Cargo.lock").is_file());
     assert!(moved.join("build/crates/nova_runtime/src/web.rs").is_file());
+    assert!(moved
+        .join("build/crates/nova_runtime/src/camera.rs")
+        .is_file());
     assert_eq!(
         read("build/crates/nova_core/src/combat.rs"),
         include_str!("../../nova_core/src/combat.rs")

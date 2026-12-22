@@ -39,6 +39,7 @@ pub(crate) fn snapshot(output: &Path) -> Result<(), ExportError> {
         "crates/nova_runtime/build.rs",
         "crates/nova_runtime/src/animation.rs",
         "crates/nova_runtime/src/audio.rs",
+        "crates/nova_runtime/src/camera.rs",
         "crates/nova_runtime/src/input.rs",
         "crates/nova_runtime/src/level3d.rs",
         "crates/nova_runtime/src/lib.rs",

@@ -461,7 +461,7 @@ mod tests {
     fn headless_3d_level_has_camera_fog_sun_ground_and_props() {
         let mut scene = Scene::new("3D");
         let legacy_camera = scene.spawn("2D camera", None).unwrap();
-        *scene.camera_mut(legacy_camera).unwrap() = Some(nova_core::Camera2D { zoom: 1.0 });
+        *scene.camera_mut(legacy_camera).unwrap() = Some(nova_core::Camera2D::default());
         let level = scene.level_3d.insert(Level3d::default());
         level.terrain.elevation = -3.0;
         level.lighting.fog.enabled = true;

@@ -1479,7 +1479,10 @@ impl Editor {
             return;
         }
         let pending_edits = self.inspector.has_pending_edits(document);
-        if let Err(error) = self.viewport.show(ui, document, pending_edits, logs) {
+        if let Err(error) =
+            self.viewport
+                .show(ui, document, self.tilemap.view_map(), pending_edits, logs)
+        {
             self.report(error);
         }
     }

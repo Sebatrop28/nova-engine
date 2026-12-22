@@ -1,5 +1,6 @@
 mod animation;
 mod audio;
+mod camera;
 mod input;
 mod level3d;
 mod mechanics;
@@ -523,6 +524,7 @@ fn run(args: Args) -> Result<AppExit, String> {
     }
 
     let title = scene.name.clone();
+    let resolution = camera::window_resolution(&scene);
     let script_root = file_path.clone();
     let file_path = file_path
         .to_str()
@@ -579,7 +581,7 @@ fn run(args: Args) -> Result<AppExit, String> {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title,
-                        resolution: (800, 540).into(),
+                        resolution: resolution.into(),
                         ..default()
                     }),
                     ..default()
@@ -635,6 +637,10 @@ fn runtime_app(scene: Scene, script_root: PathBuf) -> App {
             audio::sync_audio,
         )
             .chain(),
+    );
+    app.add_systems(
+        PostUpdate,
+        camera::follow.before(TransformSystems::Propagate),
     );
     #[cfg(nova_runtime_rpg)]
     rpg_runtime::install(&mut app);
@@ -703,6 +709,7 @@ fn spawn_scene(
         let _ = &mut background;
     }
     let mut entities = HashMap::new();
+    let mut camera_id = None;
     let mut has_camera = if let Some(level) = &scene.0.level_3d {
         level3d::spawn(&mut commands, level, assets_3d, asset_server.as_deref());
         true
@@ -745,7 +752,7 @@ fn spawn_scene(
         if let Some(source) = &entity.audio_source {
             spawned.insert(audio.playback(entity.id(), source));
         }
-        if let Some(camera) = entity.camera.filter(|_| !has_camera) {
+        if let Some(camera) = entity.camera.as_ref().filter(|_| !has_camera) {
             spawned.insert((
                 Camera2d,
                 Projection::Orthographic(OrthographicProjection {
@@ -754,6 +761,7 @@ fn spawn_scene(
                 }),
             ));
             has_camera = true;
+            camera_id = Some((spawned.id(), Some(camera)));
         }
         entities.insert(entity.id(), spawned.id());
     }
@@ -765,10 +773,28 @@ fn spawn_scene(
         }
     }
     if !has_camera {
+        let mut camera = commands.spawn(Camera2d);
         #[cfg(nova_runtime_rpg)]
-        commands.spawn((rpg_runtime::SceneOwned, Camera2d));
-        #[cfg(not(nova_runtime_rpg))]
-        commands.spawn(Camera2d);
+        camera.insert(rpg_runtime::SceneOwned);
+        camera_id = Some((camera.id(), None));
+        let _ = &mut camera;
+    }
+    if let Some((id, explicit)) = camera_id {
+        let map = scene.0.tilemap.as_ref();
+        let target_name = explicit
+            .and_then(|camera| camera.follow_target.as_deref())
+            .or_else(|| map.filter(|map| map.camera.follow_player).map(|_| "Player"));
+        let target = target_name.and_then(|name| {
+            scene
+                .0
+                .entities()
+                .iter()
+                .find(|entity| entity.name == name)
+                .map(|entity| entities[&entity.id()])
+        });
+        if let Some(follow) = camera::MapCamera::new(map, explicit, target) {
+            commands.entity(id).insert(follow);
+        }
     }
     physics.attach(&scene.0, &entities);
     if let Some(map) = &scene.0.tilemap {
@@ -1260,7 +1286,10 @@ mod tests {
             color: [0.4, 0.2, 1.0, 1.0],
             size: [12.0, 30.0],
         });
-        *scene.camera_mut(camera).unwrap() = Some(nova_core::Camera2D { zoom: 2.0 });
+        *scene.camera_mut(camera).unwrap() = Some(nova_core::Camera2D {
+            zoom: 2.0,
+            ..nova_core::Camera2D::default()
+        });
 
         let mut app = headless_app(scene);
         app.update();
