@@ -446,9 +446,22 @@ impl Studio {
         let t = |key| tr(locale, key);
         let modal = egui::Modal::new(egui::Id::new("character_rhai")).show(ctx, |ui| {
             ui.heading(t(TextKey::EditFunction));
+            let actions = ui
+                .horizontal_wrapped(|ui| {
+                    (
+                        ui.button(t(TextKey::Save)).clicked(),
+                        ui.button(t(TextKey::DiscardChanges)).clicked(),
+                    )
+                })
+                .inner;
             ui.monospace(&draft.relative);
+            if let Some(error) = &draft.error {
+                ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
+            }
             egui::ScrollArea::vertical()
-                .max_height(340.0)
+                .max_height(
+                    (ui.clip_rect().bottom() - ui.next_widget_position().y).clamp(0.0, 340.0),
+                )
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut draft.source)
@@ -457,16 +470,7 @@ impl Studio {
                             .desired_rows(14),
                     );
                 });
-            if let Some(error) = &draft.error {
-                ui.colored_label(ui.visuals().error_fg_color, error.render(locale));
-            }
-            ui.horizontal(|ui| {
-                (
-                    ui.button(t(TextKey::Save)).clicked(),
-                    ui.button(t(TextKey::DiscardChanges)).clicked(),
-                )
-            })
-            .inner
+            actions
         });
         if modal.inner.1 {
             return;
@@ -939,6 +943,71 @@ mod tests {
             assert_eq!(
                 studio.rhai.as_ref().map(|draft| draft.source.as_str()),
                 Some("fn on_start() { print(42); }")
+            );
+        }
+    }
+
+    #[test]
+    fn short_rhai_dialog_keeps_save_and_discard_reachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hero.rhai");
+        let mut doc = Document::new(Scene::new("Studio"), Some(dir.path().join("scene.ron")));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 220.0));
+        for action in [TextKey::DiscardChanges, TextKey::Save] {
+            fs::write(&path, "").unwrap();
+            let ctx = egui::Context::default();
+            let source = "print(42);\n".repeat(40);
+            let mut studio = Studio {
+                rhai: Some(RhaiDraft {
+                    character: "hero".into(),
+                    relative: "hero.rhai".into(),
+                    source: source.clone(),
+                    new: false,
+                    error: None,
+                }),
+                ..Default::default()
+            };
+            let mut render = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        studio.rhai_dialog(ctx, &mut doc, Locale::En);
+                    },
+                )
+            };
+            let _ = render(vec![]);
+            let output = render(vec![]);
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    (text.galley.text() == tr(Locale::En, action))
+                        .then(|| text.pos + text.galley.rect.center().to_vec2())
+                        .filter(|pos| screen.contains(*pos) && shape.clip_rect.contains(*pos))
+                })
+                .expect("Rhai action must be visible in the short window");
+            let _ = render(
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect(),
+            );
+            assert!(!studio.editing_rhai());
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                if action == TextKey::Save { &source } else { "" }
             );
         }
     }
