@@ -1372,7 +1372,11 @@ mod tests {
         assert!(db.enemy_troops.is_empty());
 
         let saved = db.to_ron().unwrap();
-        assert!(saved.starts_with("(\n    version: "));
+        let mut lines = saved.lines();
+        assert_eq!(lines.next(), Some("("));
+        assert!(lines
+            .next()
+            .is_some_and(|line| line.starts_with("    version: ")));
         assert_eq!(RpgDatabase::from_ron(&saved).unwrap(), db);
     }
 
