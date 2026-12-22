@@ -1,6 +1,7 @@
 mod animation;
 mod audio;
 mod input;
+mod level3d;
 mod mechanics;
 mod physics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -613,7 +614,7 @@ fn spawn_scene(
     mut commands: Commands,
     scene: Res<GameScene>,
     (textures, audio, mut clear_color): (Res<SpriteTextures>, Res<AudioAssets>, ResMut<ClearColor>),
-    asset_server: Option<Res<AssetServer>>,
+    (asset_server, assets_3d): (Option<Res<AssetServer>>, level3d::RenderAssets3d),
     mut physics: ResMut<GamePhysics>,
     (mut scripts, mut mechanics, project_mechanics): (
         NonSendMut<scripting::GameScripts>,
@@ -658,7 +659,12 @@ fn spawn_scene(
         let _ = &mut background;
     }
     let mut entities = HashMap::new();
-    let mut has_camera = false;
+    let mut has_camera = if let Some(level) = &scene.0.level_3d {
+        level3d::spawn(&mut commands, level, assets_3d);
+        true
+    } else {
+        false
+    };
     for entity in scene.0.entities() {
         let mut spawned = commands.spawn((
             Name::new(entity.name.clone()),
