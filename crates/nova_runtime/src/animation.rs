@@ -267,10 +267,17 @@ impl SpritePlayback {
 
 pub(crate) fn evaluate_startup_triggers(
     input: Res<GameInput>,
-    mut sprites: Query<(&mut SpritePlayback, &mut Sprite, Option<&Transform>)>,
+    mut sprites: Query<(
+        &mut SpritePlayback,
+        &mut Sprite,
+        Option<&GlobalTransform>,
+        Option<&Transform>,
+    )>,
 ) {
-    for (mut playback, mut sprite, transform) in &mut sprites {
-        let pos = transform.map(|t| t.translation.truncate());
+    for (mut playback, mut sprite, global, transform) in &mut sprites {
+        let pos = global
+            .map(|g| g.translation().truncate())
+            .or_else(|| transform.map(|t| t.translation.truncate()));
         if playback.evaluate_triggers(0.0, pos, input.0.as_ref()) {
             let rect = playback.frame_rect();
             if sprite.rect != rect {
@@ -283,11 +290,18 @@ pub(crate) fn evaluate_startup_triggers(
 pub(crate) fn evaluate_animation_triggers(
     time: Res<Time<Fixed>>,
     input: Res<GameInput>,
-    mut sprites: Query<(&mut SpritePlayback, &mut Sprite, Option<&Transform>)>,
+    mut sprites: Query<(
+        &mut SpritePlayback,
+        &mut Sprite,
+        Option<&GlobalTransform>,
+        Option<&Transform>,
+    )>,
 ) {
     let dt = time.delta_secs();
-    for (mut playback, mut sprite, transform) in &mut sprites {
-        let pos = transform.map(|t| t.translation.truncate());
+    for (mut playback, mut sprite, global, transform) in &mut sprites {
+        let pos = global
+            .map(|g| g.translation().truncate())
+            .or_else(|| transform.map(|t| t.translation.truncate()));
         if playback.evaluate_triggers(dt, pos, input.0.as_ref()) {
             let rect = playback.frame_rect();
             if sprite.rect != rect {
