@@ -202,6 +202,17 @@ fn read_model(
         return Err("model bytes do not match the GLB/glTF file extension".into());
     }
     let gltf = gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
+    for mesh in gltf.meshes() {
+        for primitive in mesh.primitives() {
+            let mode = primitive.mode();
+            if matches!(
+                mode,
+                gltf::mesh::Mode::LineLoop | gltf::mesh::Mode::TriangleFan
+            ) {
+                return Err(format!("unsupported glTF primitive mode {mode:?}"));
+            }
+        }
+    }
     let root = path.parent().ok_or("model has no containing directory")?;
     let mut dependencies = BTreeSet::new();
     let mut buffers = Vec::new();
@@ -470,6 +481,26 @@ mod tests {
         let (model, _) = import_model(&root, &source).unwrap();
         assert!(root.join(&model.path).with_file_name("mesh.bin").is_file());
         assert_eq!(model.inspect(&root).unwrap().triangles.len(), 1);
+    }
+
+    #[test]
+    fn rejects_primitive_modes_unsupported_by_bevy_even_with_valid_triangles() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("Level.gltf");
+        let root = temp.path().join("assets");
+        fs::write(temp.path().join("mesh.bin"), triangle()).unwrap();
+        for (mode, name) in [(2, "LineLoop"), (6, "TriangleFan")] {
+            let model = document(r#", "uri": "mesh.bin""#).replace(
+                r#"{"attributes": {"POSITION": 0}}"#,
+                &format!(
+                    r#"{{"attributes": {{"POSITION": 0}}}}, {{"attributes": {{"POSITION": 0}}, "mode": {mode}}}"#
+                ),
+            );
+            fs::write(&source, model).unwrap();
+            assert!(import_model(&root, &source)
+                .unwrap_err()
+                .contains(&format!("unsupported glTF primitive mode {name}")));
+        }
     }
 
     #[test]
