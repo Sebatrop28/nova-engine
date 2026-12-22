@@ -56,6 +56,8 @@ struct MechanicBinding {
     instance: ScriptInstance,
     unwrapped_rotation: f64,
     last_rotation: Quat,
+    init_transform_changed: bool,
+    init_health_changed: bool,
     failed: bool,
 }
 
@@ -230,6 +232,9 @@ impl GameMechanics {
                         }));
                     instance
                 };
+                let initial_transform = to_script_transform(transform);
+                let init_transform_changed = instance.transform() != initial_transform;
+                let init_health_changed = instance.health() != health;
                 let binding = MechanicBinding {
                     scene_entity_id,
                     entity_name: entity_name.to_owned(),
@@ -238,6 +243,8 @@ impl GameMechanics {
                     instance,
                     unwrapped_rotation: transform.rotation as f64,
                     last_rotation: Quat::from_rotation_z(transform.rotation),
+                    init_transform_changed,
+                    init_health_changed,
                     failed: false,
                 };
                 if expect_world {
@@ -436,18 +443,23 @@ fn run_hook(
         *binding.instance.rpg_state_mut() = rpg.0.clone();
     }
     if let Some(entity) = binding.entity {
-        binding
-            .instance
-            .set_health(health.get(entity).ok().map(|health| health.0));
-        if let Ok(transform) = transforms.get(entity) {
-            let rotation = if transform.rotation == binding.last_rotation {
-                binding.unwrapped_rotation
-            } else {
-                transform.rotation.to_euler(EulerRot::ZYX).0 as f64
-            };
+        let is_start = matches!(hook, Hook::Start);
+        if !is_start || !binding.init_health_changed {
             binding
                 .instance
-                .set_transform(from_bevy_transform(transform, rotation));
+                .set_health(health.get(entity).ok().map(|health| health.0));
+        }
+        if !is_start || !binding.init_transform_changed {
+            if let Ok(transform) = transforms.get(entity) {
+                let rotation = if transform.rotation == binding.last_rotation {
+                    binding.unwrapped_rotation
+                } else {
+                    transform.rotation.to_euler(EulerRot::ZYX).0 as f64
+                };
+                binding
+                    .instance
+                    .set_transform(from_bevy_transform(transform, rotation));
+            }
         }
     }
     let (phase, result) = match hook {
