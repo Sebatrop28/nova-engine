@@ -454,12 +454,20 @@ impl TabViewer for Panels<'_> {
                     self.logs,
                     self.locale,
                 )
-                .map(|action| *self.studio_action = action),
+                .map(|action| {
+                    if let Some(action) = action {
+                        *self.studio_action = Some(action);
+                    }
+                }),
             Panel::StageStudio => self
                 .editor
                 .studio
                 .stage(ui, self.document, &mut self.editor.viewport, self.locale)
-                .map(|action| *self.studio_action = action),
+                .map(|action| {
+                    if let Some(action) = action {
+                        *self.studio_action = Some(action);
+                    }
+                }),
             Panel::EnvironmentWorkspace => {
                 let result = studio::environment(ui, self.document, self.locale);
                 self.workspace(ui);
@@ -1376,6 +1384,32 @@ impl Editor {
 mod tests {
     use super::*;
     use document::HISTORY_LIMIT;
+
+    #[test]
+    fn studio_regression_idle_panel_does_not_erase_a_queued_action() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new(Scene::new("Studio"), None);
+        let logs = LogBuffer::default();
+        let mut preferences = EditorPreferences::default();
+        for mut tab in [Panel::CharacterStudio, Panel::StageStudio] {
+            let mut action = Some(StudioAction::ResetLayout);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    Panels {
+                        editor: &mut editor,
+                        document: &mut doc,
+                        logs: &logs,
+                        locale: Locale::En,
+                        preferences: &mut preferences,
+                        studio_action: &mut action,
+                    }
+                    .ui(ui, &mut tab);
+                });
+            });
+            assert!(matches!(action, Some(StudioAction::ResetLayout)));
+        }
+    }
 
     #[test]
     fn native_keyboard_handler_emits_clipboard_shortcuts() {
