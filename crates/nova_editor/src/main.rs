@@ -1051,6 +1051,12 @@ impl Editor {
     }
 
     fn save(&mut self, document: &mut Document, path: &Path) -> bool {
+        if document.project_mechanics_dirty()
+            && std::path::absolute(path).ok().as_ref() != document.path.as_ref()
+        {
+            self.report(message!(SaveProjectMechanicsBeforeSaveAs));
+            return false;
+        }
         if let Err(error) = self.studio.commit_character_name(document) {
             self.report(error);
             return false;
@@ -1192,19 +1198,16 @@ impl Editor {
                     });
                     return false;
                 }
-                if !self.save_project_data(document) {
-                    self.dialog = Some(FileDialog::Quit);
-                    return false;
-                }
-                if !scene_dirty {
+                if (!scene_dirty
+                    || document
+                        .path
+                        .clone()
+                        .is_some_and(|path| self.save(document, &path)))
+                    && self.save_project_data(document)
+                {
                     return true;
                 }
-                if let Some(path) = document.path.clone() {
-                    if self.save(document, &path) {
-                        return true;
-                    }
-                    self.dialog = Some(FileDialog::Quit);
-                }
+                self.dialog = Some(FileDialog::Quit);
                 false
             }
         }
@@ -1613,6 +1616,56 @@ mod tests {
     use nova_editor::command::Command;
 
     struct AppendToName(char);
+
+    #[test]
+    fn save_as_cannot_persist_shared_deletion_without_saving_original_scene() {
+        use nova_core::MechanicAttachment;
+        use nova_scripting::mechanics::find_mechanic_template;
+
+        let root = tempfile::tempdir().unwrap();
+        let (.., original_path) = project::create_project(root.path(), "Project").unwrap();
+        let manifest_path = root.path().join("project.ron");
+        let mut manifest = project::ProjectManifest::read(&manifest_path).unwrap();
+        let def = find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        manifest.mechanics.push(def.clone());
+        manifest.save(&manifest_path).unwrap();
+        let mut scene = Scene::load(&original_path).unwrap();
+        scene.world_mechanics.push(MechanicAttachment::new(&def.id));
+        scene.save(&original_path).unwrap();
+        let mut doc = Document::open(&original_path).unwrap();
+        doc.edit_project_mechanics(|scene, defs| {
+            scene.world_mechanics.clear();
+            defs.clear();
+        })
+        .unwrap();
+
+        let mut editor = Editor::default();
+        let copy = original_path.with_file_name("copy.ron");
+        assert!(!editor.save(&mut doc, &copy));
+        assert!(!copy.exists());
+        assert_eq!(
+            Scene::load(&original_path).unwrap().world_mechanics.len(),
+            1
+        );
+        assert_eq!(
+            project::ProjectManifest::read(&manifest_path)
+                .unwrap()
+                .mechanics,
+            vec![def]
+        );
+        assert!(editor.save(&mut doc, &original_path));
+        assert!(Scene::load(&original_path)
+            .unwrap()
+            .world_mechanics
+            .is_empty());
+        assert!(project::ProjectManifest::read(&manifest_path)
+            .unwrap()
+            .mechanics
+            .is_empty());
+        assert!(editor.save(&mut doc, &copy));
+    }
 
     #[test]
     fn dirty_quit_cancels_discards_or_saves() {
