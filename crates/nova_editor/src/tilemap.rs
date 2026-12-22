@@ -1333,6 +1333,44 @@ fn minimap_rect(canvas: Rect, world_size: egui::Vec2) -> Rect {
     Rect::from_min_max(corner - size, corner)
 }
 
+fn minimap_block_cells(
+    tiles: &Tilemap,
+    layers: &[(usize, &TileLayer)],
+    skip_x: u32,
+    skip_y: u32,
+) -> Vec<Option<TileCell>> {
+    let columns = tiles.width.div_ceil(skip_x) as usize;
+    let mut blocks = vec![None; columns * tiles.height.div_ceil(skip_y) as usize];
+    let mut visit = |x: u32, y: u32, cell| {
+        if x >= tiles.width || y >= tiles.height {
+            return;
+        }
+        let index = (y / skip_y) as usize * columns + (x / skip_x) as usize;
+        blocks[index].get_or_insert(cell);
+    };
+    for &(_, layer) in layers.iter().rev() {
+        if !layer.visible || layer.kind == TileLayerKind::Collision {
+            continue;
+        }
+        match &layer.cells {
+            TileCells::Sparse(cells) => {
+                for (&(x, y), &cell) in cells {
+                    visit(x, y, cell);
+                }
+            }
+            TileCells::Dense(cells) => {
+                let width = tiles.width as usize;
+                for (index, &cell) in cells.iter().enumerate() {
+                    if let Some(cell) = cell {
+                        visit((index % width) as u32, (index / width) as u32, cell);
+                    }
+                }
+            }
+        }
+    }
+    blocks
+}
+
 fn paint_minimap(
     painter: &egui::Painter,
     minimap: Rect,
@@ -1346,30 +1384,29 @@ fn paint_minimap(
     let skip_x = tiles.width.div_ceil(64);
     let skip_y = tiles.height.div_ceil(48);
     let pixel = minimap.size() / vec2(tiles.width as f32, tiles.height as f32);
-    for y in (0..tiles.height).step_by(skip_y as usize) {
-        for x in (0..tiles.width).step_by(skip_x as usize) {
-            let cell = layers
-                .iter()
-                .rev()
-                .filter(|(_, layer)| layer.visible && layer.kind != TileLayerKind::Collision)
-                .find_map(|(index, _)| tiles.get(*index, x, y));
-            if let Some(cell) = cell {
-                let [r, g, b] = (cell.tileset_id == 0)
-                    .then(|| nova_palette_tile(cell.tile_id))
-                    .flatten()
-                    .map_or(DEFAULT_TILE_COLOR, |tile| tile.color);
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        minimap.min + vec2(x as f32, y as f32) * pixel,
-                        vec2(
-                            skip_x.min(tiles.width - x) as f32,
-                            skip_y.min(tiles.height - y) as f32,
-                        ) * pixel,
-                    ),
-                    0.0,
-                    Color32::from_rgb(r, g, b),
-                );
-            }
+    let columns = tiles.width.div_ceil(skip_x);
+    for (index, cell) in minimap_block_cells(tiles, layers, skip_x, skip_y)
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(cell) = cell {
+            let x = (index as u32 % columns) * skip_x;
+            let y = (index as u32 / columns) * skip_y;
+            let [r, g, b] = (cell.tileset_id == 0)
+                .then(|| nova_palette_tile(cell.tile_id))
+                .flatten()
+                .map_or(DEFAULT_TILE_COLOR, |tile| tile.color);
+            painter.rect_filled(
+                Rect::from_min_size(
+                    minimap.min + vec2(x as f32, y as f32) * pixel,
+                    vec2(
+                        skip_x.min(tiles.width - x) as f32,
+                        skip_y.min(tiles.height - y) as f32,
+                    ) * pixel,
+                ),
+                0.0,
+                Color32::from_rgb(r, g, b),
+            );
         }
     }
     let project = |point| minimap.min + (point - map.min) / map.size() * minimap.size();
@@ -1433,6 +1470,34 @@ fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &NovaPaletteTil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_blocks_include_isolated_tiles_and_prefer_the_top_visible_layer() {
+        let mut map = TilemapDraft::new(129, 97, 32);
+        assert!(map.set(TileLayerKind::Decoration, 1, 1, Some(2)));
+        assert!(map.set(TileLayerKind::Collision, 0, 1, Some(4)));
+        assert!(map.set(TileLayerKind::Overhead, 2, 1, Some(5)));
+        map.layer_mut(TileLayerKind::Overhead).visible = false;
+        let mut dense = vec![None; 129 * 97];
+        dense[96 * 129 + 128] = Some(TileCell {
+            tileset_id: 0,
+            tile_id: 3,
+        });
+        dense[0] = Some(TileCell {
+            tileset_id: 0,
+            tile_id: 1,
+        });
+        dense[7 * 129 + 7] = dense[0];
+        map.layer_mut(TileLayerKind::Ground).cells = TileCells::Dense(dense);
+        let mut layers: Vec<_> = map.layers.iter().enumerate().collect();
+        layers.sort_by_key(|(_, layer)| layer.z_order);
+        let tiles = minimap_block_cells(map.core(), &layers, 3, 3);
+        assert_eq!(tiles[0].unwrap().tile_id, 2);
+        assert_eq!(tiles[2 * 43 + 2].unwrap().tile_id, 1);
+        assert_eq!(tiles.last().unwrap().unwrap().tile_id, 3);
+        assert_eq!(tiles.iter().flatten().count(), 3);
+        assert_eq!(tiles[1], None);
+    }
 
     #[test]
     fn extended_map_painting_uses_the_panned_and_zoomed_cell_coordinates() {
