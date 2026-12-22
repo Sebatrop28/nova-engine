@@ -1,0 +1,10 @@
+(
+    version: 1,
+    switches: [
+        (id: 1, name: "has_lantern"),
+        (id: 2, name: "in_ruins"),
+        (id: 3, name: "amber_spark"),
+        (id: 4, name: "mint_spark"),
+        (id: 5, name: "beacon_lit"),
+    ],
+)

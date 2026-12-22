@@ -1,0 +1,11 @@
+{
+    0: [KeyD],
+    145: [KeyD, KeyE],
+    146: [KeyD],
+    470: [KeyD, KeyE],
+    471: [KeyD],
+    750: [KeyD, KeyE],
+    751: [KeyD],
+    830: [KeyE],
+    831: [],
+}

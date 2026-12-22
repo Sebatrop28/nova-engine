@@ -40,10 +40,14 @@ impl Drop for Fixture {
 }
 
 fn runtime(cwd: &Path) -> Command {
+    runtime_with_ticks(cwd, "2")
+}
+
+fn runtime_with_ticks(cwd: &Path, ticks: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nova_runtime"));
     command
         .current_dir(cwd)
-        .args(["--headless", "--ticks", "2"])
+        .args(["--headless", "--ticks", ticks])
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env("RUST_LOG", "info")
@@ -57,6 +61,37 @@ fn logs(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+#[test]
+fn lantern_trail_replay_transfers_to_ruins_and_lights_beacon() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lantern_trail");
+    let output = runtime_with_ticks(&project, "840")
+        .args(["--input-replay", "replays/lantern.ron"])
+        .output()
+        .unwrap();
+    let logs = logs(&output);
+    assert!(output.status.success(), "{logs}");
+    assert!(
+        !logs
+            .lines()
+            .any(|line| line.contains("WARN") || line.contains("ERROR")),
+        "{logs}"
+    );
+    let mut remaining = logs.as_str();
+    for milestone in [
+        "Starting scene: Lantern Trail | 01 - Aldea del Valle",
+        "Lantern received from Alba",
+        "Starting scene: Lantern Trail | 02 - Ruinas del Faro",
+        "Amber spark collected",
+        "Mint spark collected",
+        "Lantern Trail complete",
+    ] {
+        let (_, after) = remaining
+            .split_once(milestone)
+            .unwrap_or_else(|| panic!("missing or out-of-order milestone {milestone:?}:\n{logs}"));
+        remaining = after;
+    }
 }
 
 #[test]

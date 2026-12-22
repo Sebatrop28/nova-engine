@@ -1,0 +1,2 @@
+(schema_version: 1, id: "trail-gate", kind: Texture2d,
+ metadata: Texture2d(width: 24, height: 24, bit_depth: 8, color_type: 6),)

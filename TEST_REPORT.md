@@ -1,5 +1,15 @@
 # NOVA test report
 
+## Lantern Trail example
+
+On Linux x86-64, the workspace suite passed 299 tests (0 failures, 0 ignored).
+The headless project replay loads the village, collects Alba's lantern,
+transfers to the ruins, then collects both sparks and lights the beacon.
+The Linux desktop export passed the same replay, and both maps and the
+ending were exercised in the windowed runtime using Mesa software rendering.
+Android and WebAssembly project generation succeeded; APK and browser
+execution were not tested. Browser map transfers are not supported.
+
 ## v0.3.0-alpha RPG integration
 
 Local checks ran on Ubuntu 22.04.5 LTS (x86-64), with Rust 1.100.0.
