@@ -1,5 +1,5 @@
 use bevy::{math::Mat2, prelude::*, transform::helper::TransformHelper, window::PrimaryWindow};
-use nova_core::{Camera2D, Tilemap};
+use nova_core::{Camera2D, DisplaySettings, Tilemap};
 
 #[derive(Component)]
 pub(super) struct MapCamera {
@@ -52,7 +52,13 @@ fn viewport_size(map: Option<&Tilemap>) -> [f32; 2] {
     })
 }
 
-pub(super) fn window_resolution(scene: &nova_core::Scene) -> (u32, u32) {
+pub(super) fn window_resolution(
+    scene: &nova_core::Scene,
+    display: Option<DisplaySettings>,
+) -> (u32, u32) {
+    if let Some(display) = display {
+        return display.oriented_resolution();
+    }
     scene
         .tilemap
         .as_ref()

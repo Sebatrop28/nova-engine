@@ -269,6 +269,10 @@ impl Document {
         Ok(self.asset_root())
     }
 
+    pub(crate) fn project_manifest_path(&self) -> Option<PathBuf> {
+        project_manifest_for_scene(self.path.as_deref())
+    }
+
     pub(crate) fn project_root(&self) -> Option<PathBuf> {
         find_project_root(&self.scene_dir())
     }
@@ -737,7 +741,9 @@ mod tests {
             name: "Project".into(),
             entry_scene: "scenes/test.ron".into(),
             asset_root: None,
+            input_map: None,
             mechanics: vec![def.clone()],
+            display: None,
         }
         .save(&manifest_path)
         .unwrap();
@@ -749,6 +755,34 @@ mod tests {
         doc.save(&scenes.join("test.ron")).unwrap();
         assert_eq!(doc.project_mechanics(), &[def]);
         assert!(doc.can_edit_project_mechanics());
+    }
+
+    #[test]
+    fn display_settings_can_be_saved_without_losing_the_project_input_map() {
+        use nova_core::{DisplayOrientation, DisplaySettings, InputKey};
+
+        let root = tempfile::tempdir().unwrap();
+        let (_, entry) = crate::project::create_project(root.path(), "Game").unwrap();
+        let path = entry.parent().unwrap().parent().unwrap().join(MANIFEST);
+        std::fs::remove_file(&path).unwrap();
+        let doc = Document::new(Scene::load(&entry).unwrap(), Some(entry));
+        assert!(!doc.can_edit_project_mechanics());
+        std::fs::write(
+            &path,
+            r#"(version: 1, name: "Game", entry_scene: "scenes/main.ron", input_map: Some((bindings: {"jump": [KeyJ]})))"#,
+        )
+        .unwrap();
+        assert_eq!(doc.project_manifest_path().as_deref(), Some(path.as_path()));
+        let mut manifest = ProjectManifest::read(&path).unwrap();
+        let display = DisplaySettings {
+            orientation: DisplayOrientation::Portrait,
+            resolution: (1080, 1920),
+        };
+        manifest.display = Some(display);
+        manifest.save(&path).unwrap();
+        let saved = ProjectManifest::read(&path).unwrap();
+        assert_eq!(saved.display, Some(display));
+        assert_eq!(saved.input_map.unwrap().bindings["jump"], [InputKey::KeyJ]);
     }
 
     #[test]

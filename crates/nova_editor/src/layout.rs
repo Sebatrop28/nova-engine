@@ -25,10 +25,11 @@ pub(crate) enum Panel {
     AnimationStudio,
     Mechanics,
     Level3d,
+    DisplayPreview,
 }
 
 impl Panel {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Hierarchy,
         Self::Inspector,
         Self::Viewport,
@@ -43,6 +44,7 @@ impl Panel {
         Self::AnimationStudio,
         Self::Mechanics,
         Self::Level3d,
+        Self::DisplayPreview,
     ];
 }
 
@@ -188,6 +190,7 @@ fn layout_path() -> Option<PathBuf> {
 fn default_dock() -> DockState<Panel> {
     let mut dock = DockState::new(vec![
         Panel::Viewport,
+        Panel::DisplayPreview,
         Panel::Tilemap,
         Panel::RpgDatabase,
         Panel::VisualScript,
@@ -231,6 +234,7 @@ fn decode(text: &str) -> io::Result<DockState<Panel>> {
             .push_to_first_leaf(Panel::AssetBrowser);
     }
     for (panel, next_to) in [
+        (Panel::DisplayPreview, Panel::Viewport),
         (Panel::VisualScript, Panel::Viewport),
         (Panel::Tilemap, Panel::Viewport),
         (Panel::RpgDatabase, Panel::Viewport),
@@ -342,6 +346,9 @@ mod tests {
         }
         assert!(migrated.find_tab(&Panel::AssetBrowser).is_some());
         let (surface, node, _) = old.find_tab(&Panel::Viewport).unwrap();
+        assert!(
+            matches!(migrated.find_tab(&Panel::DisplayPreview), Some((s, n, _)) if (s, n) == (surface, node))
+        );
         assert!(
             matches!(migrated.find_tab(&Panel::VisualScript), Some((s, n, _)) if (s, n) == (surface, node))
         );

@@ -108,7 +108,7 @@ pub fn export_android(
         project.write_content(&assets)?;
         let path = assets.join(EXPORT_MANIFEST);
         at(&path, fs::write(&path, encoded))?;
-        write_android_project(&output, &manifest)?;
+        write_android_project(&output, &manifest, project.manifest.display)?;
         runtime::write(&output, &manifest, &packaged_files)
     })?;
     Ok(manifest)
@@ -117,7 +117,10 @@ pub fn export_android(
 fn write_android_project(
     output: &Path,
     manifest: &AndroidExportManifest,
+    display: Option<nova_core::DisplaySettings>,
 ) -> Result<(), ExportError> {
+    use nova_core::DisplayOrientation;
+
     let config = &manifest.android;
     let version_name = config
         .version_name
@@ -136,16 +139,25 @@ fn write_android_project(
         include_str!("../templates/android/README.md"),
         compile_sdk = config.target_sdk.max(35),
     );
+    let orientation = match display.map(|display| display.orientation) {
+        Some(DisplayOrientation::Landscape) => {
+            "\n            android:screenOrientation=\"landscape\""
+        }
+        Some(DisplayOrientation::Portrait) => {
+            "\n            android:screenOrientation=\"portrait\""
+        }
+        Some(DisplayOrientation::Sensor) => "\n            android:screenOrientation=\"sensor\"",
+        None => "",
+    };
+    let activity = include_str!("../templates/android/AndroidManifest.xml")
+        .replace("{screen_orientation}", orientation);
     for (relative, contents) in [
         (
             "settings.gradle",
             include_str!("../templates/android/settings.gradle"),
         ),
         ("build.gradle", &build),
-        (
-            "src/main/AndroidManifest.xml",
-            include_str!("../templates/android/AndroidManifest.xml"),
-        ),
+        ("src/main/AndroidManifest.xml", &activity),
         (
             "src/main/res/values/strings.xml",
             &strings_xml(&config.app_name),

@@ -374,6 +374,24 @@ impl Level3dPanel {
             &self.models,
         );
     }
+
+    pub(crate) fn display_preview(
+        &mut self,
+        painter: &egui::Painter,
+        rect: Rect,
+        level: &Level3d,
+        root: &Path,
+    ) {
+        if self.asset_root != root {
+            self.models.clear();
+            self.clips.clear();
+            self.asset_root = root.to_owned();
+        }
+        sync_models(&mut self.models, root, level);
+        let view = View::new(&level.camera, &Preview::default(), rect);
+        painter.rect_filled(rect, 0.0, color(level.lighting.sky_color, 1.0));
+        Preview::paint_faces(painter, Preview::faces(level, &view, &self.models), None);
+    }
 }
 
 fn disable_level(doc: &mut Document, library: &Library3d) -> Result<(), nova_core::SceneError> {
@@ -1436,15 +1454,29 @@ impl Preview {
             self.zoom = (self.zoom - scroll * 0.006).clamp(-3.0, 3.0);
         }
         view = View::new(&level.camera, self, rect);
+        let faces = Self::faces(level, &view, models);
+        if response.clicked() {
+            if let Some(point) = response.interact_pointer_pos() {
+                *selected = faces
+                    .iter()
+                    .rev()
+                    .find(|face| face.contains(point))
+                    .and_then(|face| face.object);
+            }
+        }
+        Self::paint_faces(&painter, faces, *selected);
+    }
+
+    fn faces(level: &Level3d, view: &View, models: &ModelCache) -> Vec<Face> {
         let mut faces = Vec::new();
-        terrain_faces(level, &view, &mut faces);
+        terrain_faces(level, view, &mut faces);
         for (index, object) in level.objects.iter().enumerate() {
             if let Some(model) = &object.model {
                 if let Some(Ok(info)) = models.get(model) {
                     faces.extend(model_faces(
                         info,
                         &object.transform,
-                        &view,
+                        view,
                         level,
                         Some(index),
                         (model.format() == Ok(ModelFormat3d::Obj)).then_some(&object.material),
@@ -1459,7 +1491,7 @@ impl Preview {
             for mut face in primitive(object.shape) {
                 face.iter_mut()
                     .for_each(|vertex| *vertex = rotation * (*vertex * scale) + position);
-                if let Some(face) = project_face(&view, &face, &object.material, level, Some(index))
+                if let Some(face) = project_face(view, &face, &object.material, level, Some(index))
                 {
                     faces.push(face);
                 }
@@ -1471,7 +1503,7 @@ impl Preview {
                     faces.extend(model_faces(
                         info,
                         &character.transform,
-                        &view,
+                        view,
                         level,
                         None,
                         None,
@@ -1495,7 +1527,7 @@ impl Preview {
                         face.iter_mut().for_each(|vertex| {
                             *vertex = transform.transform_point(*vertex * size + offset);
                         });
-                        if let Some(face) = project_face(&view, &face, &material, level, None) {
+                        if let Some(face) = project_face(view, &face, &material, level, None) {
                             faces.push(face);
                         }
                     }
@@ -1503,15 +1535,10 @@ impl Preview {
             }
         }
         faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-        if response.clicked() {
-            if let Some(point) = response.interact_pointer_pos() {
-                *selected = faces
-                    .iter()
-                    .rev()
-                    .find(|face| face.contains(point))
-                    .and_then(|face| face.object);
-            }
-        }
+        faces
+    }
+
+    fn paint_faces(painter: &egui::Painter, faces: Vec<Face>, selected: Option<usize>) {
         for face in faces {
             if face.points.len() == 2 {
                 painter.line_segment(
@@ -1520,7 +1547,7 @@ impl Preview {
                 );
                 continue;
             }
-            let stroke = if face.object.is_some() && face.object == *selected {
+            let stroke = if face.object.is_some() && face.object == selected {
                 Stroke::new(1.0_f32, Color32::GOLD)
             } else {
                 Stroke::NONE

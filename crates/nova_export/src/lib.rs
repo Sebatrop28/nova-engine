@@ -11,7 +11,7 @@ pub use android::{export_android, AndroidExportConfig, AndroidExportManifest};
 pub use wasm::{export_wasm, WasmExportManifest};
 
 use nova_assets::{is_legacy_texture_path, AssetId, AssetKind, AssetRegistry};
-use nova_core::{InputMap, MechanicDef, Scene, Script};
+use nova_core::{DisplaySettings, InputMap, MechanicDef, Scene, Script};
 use nova_scripting::visual::RpgVisualScriptGraph;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -47,6 +47,8 @@ pub struct ProjectManifest {
     pub input_map: Option<InputMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mechanics: Vec<MechanicDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplaySettings>,
 }
 
 mod manifest_path {
@@ -279,6 +281,7 @@ impl ValidatedProject {
             asset_root: self.manifest.asset_root.as_ref().map(|_| ASSETS.into()),
             input_map: self.manifest.input_map.clone(),
             mechanics: self.manifest.mechanics.clone(),
+            display: self.manifest.display,
         };
         write_file(output, PROJECT_MANIFEST, &encode_manifest(&manifest)?)
     }
@@ -892,6 +895,7 @@ mod tests {
             asset_root: None,
             input_map: None,
             mechanics: Vec::new(),
+            display: None,
         };
         assert!(validate_manifest(&manifest).is_ok());
         manifest.version = 99;

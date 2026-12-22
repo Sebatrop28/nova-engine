@@ -11,8 +11,10 @@ use bevy::{
 };
 use egui::{pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Ui};
 use nova_assets::{resolve_legacy_texture_path, AssetKind, AssetRegistry};
+use nova_core::tilemap::{nova_palette_tile, DEFAULT_TILE_COLOR};
 use nova_core::{
-    AtmospherePreset, Collider, EntityId, Environment, Scene, Sprite, StageBackground, Tilemap,
+    AtmospherePreset, Collider, EntityId, Environment, Scene, Sprite, StageBackground,
+    TileLayerKind, Tilemap,
 };
 use nova_editor::i18n::{tr, Locale, TextKey};
 
@@ -28,12 +30,17 @@ pub(crate) struct Viewport {
     zoom: f32,
     assets: Option<AssetRegistry>,
     loaded_registry: bool,
-    textures: HashMap<PathBuf, Option<TextureHandle>>,
+    textures: HashMap<PathBuf, Option<ViewportTexture>>,
     snap_to_grid: bool,
     show_grid: bool,
     drag: Option<MoveDrag>,
     space_pan: bool,
     fit_stage: bool,
+}
+
+struct ViewportTexture {
+    handle: TextureHandle,
+    source_size: egui::Vec2,
 }
 
 struct MoveDrag {
@@ -102,7 +109,7 @@ impl Viewport {
         logs: &LogBuffer,
     ) -> Option<(egui::TextureId, egui::Vec2)> {
         self.texture(ui.ctx(), &doc.scene_dir(), &doc.asset_root(), sprite, logs)
-            .map(|texture| (texture.id(), texture.size_vec2()))
+            .map(|texture| (texture.handle.id(), texture.handle.size_vec2()))
     }
 
     pub(crate) fn zoom(&self) -> f32 {
@@ -140,6 +147,182 @@ impl Viewport {
         self.assets = None;
         self.loaded_registry = false;
         self.textures.clear();
+    }
+
+    pub(crate) fn display_preview(
+        &mut self,
+        painter: &egui::Painter,
+        frame: Rect,
+        resolution: (u32, u32),
+        doc: &Document,
+        map: Option<&Tilemap>,
+        logs: &LogBuffer,
+    ) {
+        let scene = doc.scene();
+        let map = map.or(scene.tilemap.as_ref());
+        let transforms = world_transforms(scene, None);
+        let camera = display_camera(scene, map, &transforms, resolution);
+        let project = |world: Vec2| {
+            let point = camera.transform_point2(world);
+            frame.center() + vec2(point.x, -point.y) * (frame.height() / resolution.1 as f32)
+        };
+        let scene_dir = doc.scene_dir();
+        let asset_root = doc.asset_root();
+        let palette = scene
+            .environment
+            .as_ref()
+            .map_or_else(|| AtmospherePreset::Default.palette(), Environment::palette);
+        let ambient = palette
+            .ambient_tint
+            .map(|channel| channel * palette.light_intensity);
+        let [r, g, b] = palette.background_color;
+        painter.rect_filled(
+            frame,
+            0.0,
+            Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8),
+        );
+        if let Some((stage, background)) = scene.stage.as_ref().and_then(|stage| {
+            stage
+                .background
+                .as_ref()
+                .map(|background| (stage, background))
+        }) {
+            let (asset_id, asset_path) = match background {
+                StageBackground::Asset(id) => (Some(id.clone()), None),
+                StageBackground::Path(path) => (None, Some(path.clone())),
+            };
+            let sprite = Sprite {
+                asset_id,
+                asset_path,
+                color: [1.0; 4],
+                size: stage.size,
+            };
+            let points = quad(Vec2::from_array(stage.size)).map(project);
+            if let Some(texture) =
+                self.texture(painter.ctx(), &scene_dir, &asset_root, &sprite, logs)
+            {
+                paint_sprite(
+                    painter,
+                    points,
+                    sprite_tint([ambient[0], ambient[1], ambient[2], 1.0]),
+                    texture.handle.id(),
+                    FULL_UV,
+                );
+            }
+        }
+        let mut tile_layers = map
+            .into_iter()
+            .flat_map(|map| map.layers.iter().enumerate())
+            .filter(|(_, layer)| {
+                layer.visible && layer.opacity > 0.0 && layer.kind != TileLayerKind::Collision
+            })
+            .collect::<Vec<_>>();
+        tile_layers
+            .sort_by_key(|(_, layer)| (layer.kind == TileLayerKind::Overhead, layer.z_order));
+        let paint_tiles = |viewport: &mut Self, overhead| {
+            let Some(map) = map else { return };
+            let inverse = camera.inverse();
+            let corners = quad(Vec2::new(resolution.0 as f32, resolution.1 as f32))
+                .map(|point| inverse.transform_point2(point));
+            let min = corners
+                .into_iter()
+                .fold(Vec2::splat(f32::INFINITY), Vec2::min);
+            let max = corners
+                .into_iter()
+                .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+            let tile_size = Vec2::new(map.tile_size[0] as f32, map.tile_size[1] as f32);
+            let xs = ((min.x / tile_size.x).floor() as u32).min(map.width)
+                ..((max.x / tile_size.x).ceil() as u32).min(map.width);
+            let ys = ((-max.y / tile_size.y).floor() as u32).min(map.height)
+                ..((-min.y / tile_size.y).ceil() as u32).min(map.height);
+            let sets: HashMap<_, _> = map.tilesets.iter().map(|set| (set.id, set)).collect();
+            for &(index, layer) in &tile_layers {
+                if (layer.kind == TileLayerKind::Overhead) != overhead {
+                    continue;
+                }
+                for y in ys.clone() {
+                    for x in xs.clone() {
+                        let Some(cell) = map.get(index, x, y) else {
+                            continue;
+                        };
+                        let center = Vec2::new(x as f32 + 0.5, -(y as f32 + 0.5)) * tile_size;
+                        let points = quad(tile_size).map(|point| project(center + point));
+                        let Some(set) = sets.get(&cell.tileset_id) else {
+                            continue;
+                        };
+                        let sprite = Sprite {
+                            asset_id: set.asset_id.clone(),
+                            asset_path: set.asset_path.clone(),
+                            color: [1.0; 4],
+                            size: tile_size.to_array(),
+                        };
+                        if let Some(texture) =
+                            viewport.texture(painter.ctx(), &scene_dir, &asset_root, &sprite, logs)
+                        {
+                            let [width, height] = set.tile_size;
+                            let uv = atlas_uv(
+                                [
+                                    cell.tile_id % set.columns * width,
+                                    cell.tile_id / set.columns * height,
+                                ],
+                                [width, height],
+                                texture.source_size,
+                            );
+                            let tint =
+                                sprite_tint([ambient[0], ambient[1], ambient[2], layer.opacity]);
+                            paint_sprite(painter, points, tint, texture.handle.id(), uv);
+                        } else {
+                            let palette = (cell.tileset_id == 0)
+                                .then(|| nova_palette_tile(cell.tile_id))
+                                .flatten();
+                            let [r, g, b] = palette.map_or(DEFAULT_TILE_COLOR, |tile| tile.color);
+                            let tint = sprite_tint([
+                                r as f32 / 255.0 * ambient[0],
+                                g as f32 / 255.0 * ambient[1],
+                                b as f32 / 255.0 * ambient[2],
+                                layer.opacity,
+                            ]);
+                            paint_flat_sprite(painter, points, tint);
+                        }
+                    }
+                }
+            }
+        };
+        paint_tiles(self, false);
+        for entity in scene.entities() {
+            let Some(sprite) = scene.entity_sprite(entity) else {
+                continue;
+            };
+            let world = transforms[&entity.id()];
+            let points = quad(Vec2::from_array(sprite.size))
+                .map(|point| project(world.transform_point2(point)));
+            if !points.iter().all(|point| point.is_finite()) {
+                continue;
+            }
+            let [r, g, b, a] = sprite.color;
+            let tint = sprite_tint([r * ambient[0], g * ambient[1], b * ambient[2], a]);
+            if let Some(texture) =
+                self.texture(painter.ctx(), &scene_dir, &asset_root, sprite, logs)
+            {
+                let uv = scene
+                    .entity_animation(entity)
+                    .and_then(|animation| {
+                        let index = *animation
+                            .clips
+                            .get(&animation.initial_clip)?
+                            .frames
+                            .first()?;
+                        animation.frames.rect(index)
+                    })
+                    .map_or(FULL_UV, |frame| {
+                        atlas_uv(frame.origin, frame.size, texture.source_size)
+                    });
+                paint_sprite(painter, points, tint, texture.handle.id(), uv);
+            } else {
+                paint_flat_sprite(painter, points, tint);
+            }
+        }
+        paint_tiles(self, true);
     }
 
     pub(crate) fn show(
@@ -215,7 +398,7 @@ impl Viewport {
                         self.texture(ui.ctx(), &scene_dir, &asset_root, &sprite, logs)
                     {
                         painter.image(
-                            texture.id(),
+                            texture.handle.id(),
                             bounds,
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             sprite_tint(sprite.color),
@@ -326,13 +509,9 @@ impl Viewport {
                     if let Some(texture) =
                         self.texture(ui.ctx(), &scene_dir, &asset_root, sprite, logs)
                     {
-                        paint_sprite(&painter, points, tint, texture.id());
+                        paint_sprite(&painter, points, tint, texture.handle.id(), FULL_UV);
                     } else {
-                        let mut fill = points.to_vec();
-                        if cross(points[1] - points[0], points[2] - points[0]) < 0.0 {
-                            fill.reverse();
-                        }
-                        painter.add(Shape::convex_polygon(fill, tint, Stroke::NONE));
+                        paint_flat_sprite(&painter, points, tint);
                     }
                     outlines.push(points.to_vec());
                 }
@@ -426,7 +605,7 @@ impl Viewport {
         asset_root: &Path,
         sprite: &Sprite,
         logs: &LogBuffer,
-    ) -> Option<&'a TextureHandle> {
+    ) -> Option<&'a ViewportTexture> {
         let path = if let Some(id) = &sprite.asset_id {
             if !self.loaded_registry {
                 self.assets = AssetRegistry::load_imported_dir(asset_root)
@@ -454,11 +633,51 @@ impl Viewport {
     }
 }
 
+fn display_camera(
+    scene: &Scene,
+    map: Option<&Tilemap>,
+    transforms: &HashMap<EntityId, Affine2>,
+    resolution: (u32, u32),
+) -> Affine2 {
+    let explicit = scene
+        .entities()
+        .iter()
+        .find(|entity| entity.camera.is_some());
+    let mut world = explicit.map_or(Affine2::IDENTITY, |entity| transforms[&entity.id()]);
+    let camera = explicit.and_then(|entity| entity.camera.as_ref());
+    let target = camera
+        .and_then(|camera| camera.follow_target.as_deref())
+        .or_else(|| map.filter(|map| map.camera.follow_player).map(|_| "Player"));
+    if let Some(target) = scene
+        .entities()
+        .iter()
+        .find(|entity| Some(entity.name.as_str()) == target)
+    {
+        world.translation = transforms[&target.id()].translation;
+    }
+    let zoom = camera.map_or(1.0, |camera| camera.zoom);
+    if let Some(map) = map.filter(|map| {
+        map.camera.clamp_to_bounds || camera.is_some_and(|camera| camera.clamp_to_tilemap)
+    }) {
+        let view_size = Vec2::new(resolution.0 as f32, resolution.1 as f32) / zoom;
+        let aabb =
+            world.matrix2.x_axis.abs() * view_size.x + world.matrix2.y_axis.abs() * view_size.y;
+        world.translation = Vec2::from_array(
+            map.clamp_camera_position(world.translation.to_array(), aabb.to_array()),
+        );
+    }
+    if world.matrix2.determinant() == 0.0 {
+        world.matrix2 = bevy::math::Mat2::IDENTITY;
+    }
+    Affine2::from_scale(Vec2::splat(zoom)) * world.inverse()
+}
+
 fn load_texture(
     ctx: &egui::Context,
     path: &Path,
-) -> Result<TextureHandle, Box<dyn std::error::Error>> {
+) -> Result<ViewportTexture, Box<dyn std::error::Error>> {
     let image = decode_png(path)?.try_into_dynamic()?;
+    let source_size = vec2(image.width() as f32, image.height() as f32);
     let max_side = u32::try_from(ctx.input(|input| input.max_texture_side)).unwrap_or(u32::MAX);
     if max_side == 0 {
         return Err(std::io::Error::other("viewport texture limit is zero").into());
@@ -470,11 +689,15 @@ fn load_texture(
     }
     .into_rgba8();
     let size = [image.width() as usize, image.height() as usize];
-    Ok(ctx.load_texture(
+    let handle = ctx.load_texture(
         path.display().to_string(),
         egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
         egui::TextureOptions::LINEAR,
-    ))
+    );
+    Ok(ViewportTexture {
+        handle,
+        source_size,
+    })
 }
 
 pub(crate) fn validate_png(path: &Path) -> Result<[f32; 2], Box<dyn std::error::Error>> {
@@ -619,13 +842,14 @@ fn paint_sprite(
     points: [Pos2; 4],
     tint: Color32,
     texture: egui::TextureId,
+    uv: Rect,
 ) {
     let mut mesh = egui::Mesh::with_texture(texture);
     for (pos, uv) in points.into_iter().zip([
-        pos2(0.0, 1.0),
-        pos2(1.0, 1.0),
-        pos2(1.0, 0.0),
-        pos2(0.0, 0.0),
+        uv.left_bottom(),
+        uv.right_bottom(),
+        uv.right_top(),
+        uv.left_top(),
     ]) {
         mesh.vertices.push(egui::epaint::Vertex {
             pos,
@@ -637,9 +861,53 @@ fn paint_sprite(
     painter.add(mesh);
 }
 
+const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+fn atlas_uv(origin: [u32; 2], size: [u32; 2], atlas: egui::Vec2) -> Rect {
+    let min = pos2(origin[0] as f32 / atlas.x, origin[1] as f32 / atlas.y);
+    Rect::from_min_size(
+        min,
+        vec2(size[0] as f32 / atlas.x, size[1] as f32 / atlas.y),
+    )
+}
+
+fn paint_flat_sprite(painter: &egui::Painter, points: [Pos2; 4], tint: Color32) {
+    let mut fill = points.to_vec();
+    if cross(points[1] - points[0], points[2] - points[0]) < 0.0 {
+        fill.reverse();
+    }
+    painter.add(Shape::convex_polygon(fill, tint, Stroke::NONE));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_camera_follows_and_clamps_for_the_selected_resolution() {
+        let mut scene = Scene::new("Camera preview");
+        let player = scene.spawn("Player", None).unwrap();
+        scene.transform_mut(player).unwrap().translation = [100.0, -100.0];
+        let camera = scene.spawn("Camera", None).unwrap();
+        *scene.camera_mut(camera).unwrap() = Some(nova_core::Camera2D {
+            follow_target: Some("Player".into()),
+            clamp_to_tilemap: true,
+            zoom: 2.0,
+            ..Default::default()
+        });
+        let map = Tilemap::new([16, 16], 100, 100);
+        let transforms = world_transforms(&scene, None);
+        let landscape = display_camera(&scene, Some(&map), &transforms, (800, 400));
+        let portrait = display_camera(&scene, Some(&map), &transforms, (400, 800));
+        assert_eq!(
+            landscape.transform_point2(Vec2::new(200.0, -100.0)),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            portrait.transform_point2(Vec2::new(100.0, -200.0)),
+            Vec2::ZERO
+        );
+    }
 
     #[test]
     fn sprite_tint_premultiplies_in_linear_space_for_the_viewport_shader() {
@@ -692,7 +960,13 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
-            assert_eq!(load_texture(ctx, &texture).unwrap().size(), [2048, 16]);
+            let texture = load_texture(ctx, &texture).unwrap();
+            assert_eq!(texture.handle.size(), [2048, 16]);
+            let right_half = atlas_uv([2048, 0], [2048, 32], texture.source_size);
+            assert_eq!(
+                right_half,
+                Rect::from_min_max(pos2(0.5, 0.0), pos2(1.0, 1.0))
+            );
         });
     }
 

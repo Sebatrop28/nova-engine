@@ -23,6 +23,7 @@ fn on_update(dt) {
     .unwrap();
 
     let manifest = ProjectManifest {
+        display: None,
         version: 1,
         name: "Mechanics Export Test".into(),
         entry_scene: "scenes/main.ron".into(),

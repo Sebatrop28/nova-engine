@@ -15,6 +15,7 @@ mod asset_browser;
 mod character_preview;
 mod console;
 mod database;
+mod display_preview;
 mod document;
 mod export;
 mod fonts;
@@ -208,6 +209,7 @@ fn editor_ui(
                     (Panel::AnimationStudio, TextKey::AnimationStudio),
                     (Panel::Mechanics, TextKey::Mechanics),
                     (Panel::Level3d, TextKey::Level3d),
+                    (Panel::DisplayPreview, TextKey::DisplayPreview),
                     (Panel::CharacterStudio, TextKey::CharacterStudio),
                     (Panel::StageStudio, TextKey::StageStudio),
                     (Panel::EnvironmentWorkspace, TextKey::EnvironmentWorkspace),
@@ -441,6 +443,7 @@ impl TabViewer for Panels<'_> {
                 Panel::Hierarchy => TextKey::Hierarchy,
                 Panel::Inspector => TextKey::Inspector,
                 Panel::Viewport => TextKey::Viewport,
+                Panel::DisplayPreview => TextKey::DisplayPreview,
                 Panel::Console => TextKey::Console,
                 Panel::AssetBrowser => TextKey::AssetBrowser,
                 Panel::VisualScript => TextKey::VisualScript,
@@ -480,6 +483,10 @@ impl TabViewer for Panels<'_> {
                 self.editor
                     .viewport(ui, self.document, self.logs, self.locale);
                 Ok(())
+            }
+            Panel::DisplayPreview => {
+                self.editor
+                    .display_preview(ui, self.document, self.logs, self.locale)
             }
             Panel::Console => {
                 self.editor.console.show(ui, self.logs, self.locale);
@@ -661,6 +668,7 @@ struct Editor {
     studio: Studio,
     tilemap: TilemapEditor,
     viewport: Viewport,
+    display_preview: display_preview::DisplayPreview,
     visual_script: VisualScriptEditor,
     mode: EditorMode,
     show_grid: bool,
@@ -685,6 +693,7 @@ impl Default for Editor {
             studio: Studio::default(),
             tilemap: TilemapEditor::default(),
             viewport: Viewport::default(),
+            display_preview: display_preview::DisplayPreview::default(),
             visual_script: VisualScriptEditor::default(),
             mode: EditorMode::default(),
             show_grid: true,
@@ -736,6 +745,7 @@ impl Editor {
         self.hierarchy = Hierarchy::default();
         self.inspector = Inspector::default();
         self.viewport = Viewport::default();
+        self.display_preview = display_preview::DisplayPreview::default();
         self.viewport.set_show_grid(self.show_grid);
         self.assets = AssetBrowser::default();
         self.animation_studio = AnimationStudio::default();
@@ -1496,6 +1506,38 @@ impl Editor {
         {
             self.report(error);
         }
+    }
+
+    fn display_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &Document,
+        logs: &LogBuffer,
+        locale: Locale,
+    ) -> Result<(), UiMessage> {
+        self.display_preview.controls(ui, document, locale)?;
+        if let Some((frame, painter)) = self.display_preview.frame(ui) {
+            let scene_painter = painter.with_clip_rect(frame);
+            if let Some(level) = &document.scene().level_3d {
+                self.level3d.display_preview(
+                    &scene_painter,
+                    frame,
+                    level,
+                    &document.model_asset_root()?,
+                );
+            } else {
+                self.viewport.display_preview(
+                    &scene_painter,
+                    frame,
+                    self.display_preview.resolution(),
+                    document,
+                    self.tilemap.view_map(),
+                    logs,
+                );
+            }
+            self.display_preview.guides(&scene_painter, frame, locale);
+        }
+        Ok(())
     }
 
     fn poll_playback(&mut self, ctx: &egui::Context) {

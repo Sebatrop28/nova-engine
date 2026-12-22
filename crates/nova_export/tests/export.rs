@@ -681,6 +681,9 @@ fn exports_custom_asset_root_and_input_map_to_all_targets() {
                 .unwrap();
         assert_eq!(manifest.asset_root, Some("assets".into()));
         assert_eq!(manifest.entry_scene, Some(ENTRY.into()));
+        let display = manifest.display.unwrap();
+        assert_eq!(display.orientation, nova_core::DisplayOrientation::Portrait);
+        assert_eq!(display.oriented_resolution(), (1080, 2340));
         assert_eq!(
             manifest.input_map.unwrap().bindings["relay_action"],
             vec![nova_core::InputKey::KeyJ]
@@ -707,6 +710,11 @@ fn exports_custom_asset_root_and_input_map_to_all_targets() {
     assert!(packaged.contains(TEXTURE), "{packaged}");
     let activity = fs::read_to_string(android.join("crates/nova_runtime/src/android.rs")).unwrap();
     assert!(activity.contains("project: Some(root)"), "{activity}");
+    let android_manifest =
+        fs::read_to_string(android.join("src/main/AndroidManifest.xml")).unwrap();
+    assert!(android_manifest.contains(r#"android:screenOrientation="portrait""#));
+    let page = fs::read_to_string(wasm.join("index.html")).unwrap();
+    assert!(page.contains(r#"width="1080" height="2340" data-nova-display"#));
     let web_src = wasm.join("build/crates/nova_runtime/src");
     let content = fs::read_to_string(web_src.join("web_content.rs")).unwrap();
     assert!(
