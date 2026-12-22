@@ -292,9 +292,14 @@ impl MechanicsPanel {
                 }
                 MechanicScriptSource::File(path) => {
                     field(ui, t(TextKey::ScriptPath), path);
-                    file_source =
-                        read_file_preview(&doc.scene_dir(), doc.project_root().as_deref(), path)
-                            .ok();
+                    file_source = read_file_preview(
+                        (self.storage == Storage::Scene)
+                            .then(|| doc.scene_dir())
+                            .as_deref(),
+                        doc.project_root().as_deref(),
+                        path,
+                    )
+                    .ok();
                     missing_file = file_source.is_none();
                     if let Some(mut source) = file_source.as_deref() {
                         ui.add(
@@ -461,7 +466,7 @@ impl MechanicsPanel {
 }
 
 fn read_file_preview(
-    scene_root: &Path,
+    scene_root: Option<&Path>,
     project_root: Option<&Path>,
     relative: &str,
 ) -> io::Result<String> {
@@ -483,12 +488,13 @@ fn read_file_preview(
     if !MechanicScriptSource::is_valid_file_path(relative) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    match read_under(scene_root, relative) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            project_root.map_or(Err(error), |root| read_under(root, relative))
+    if let Some(root) = scene_root {
+        match read_under(root, relative) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            result => return result,
         }
-        result => result,
     }
+    read_under(project_root.ok_or(io::ErrorKind::NotFound)?, relative)
 }
 
 fn validation(
@@ -803,6 +809,24 @@ mod tests {
         assert!(panel.has_unapplied_draft(&doc));
     }
 
+    #[test]
+    fn shared_file_previews_use_project_scripts_even_if_the_scene_has_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let scene = root.path().join("scenes");
+        fs::create_dir(&scene).unwrap();
+        fs::write(scene.join("script.rhai"), "scene").unwrap();
+        fs::write(root.path().join("script.rhai"), "project").unwrap();
+        assert_eq!(
+            read_file_preview(None, Some(root.path()), "script.rhai").unwrap(),
+            "project"
+        );
+        assert_eq!(
+            read_file_preview(Some(&scene), Some(root.path()), "script.rhai").unwrap(),
+            "scene"
+        );
+        assert!(read_file_preview(None, Some(&scene), "missing.rhai").is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn file_preview_refuses_symlinks_before_project_fallback() {
@@ -817,18 +841,18 @@ mod tests {
         fs::write(&external, "external").unwrap();
         fs::write(project.join("script.rhai"), "project").unwrap();
         assert_eq!(
-            read_file_preview(&scene, Some(&project), "script.rhai").unwrap(),
+            read_file_preview(Some(&scene), Some(&project), "script.rhai").unwrap(),
             "project"
         );
         symlink(&external, scene.join("script.rhai")).unwrap();
         assert_eq!(
-            read_file_preview(&scene, Some(&project), "script.rhai")
+            read_file_preview(Some(&scene), Some(&project), "script.rhai")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
         symlink(root.path(), project.join("outside")).unwrap();
-        assert!(read_file_preview(&scene, Some(&project), "outside/external.rhai").is_err());
+        assert!(read_file_preview(Some(&scene), Some(&project), "outside/external.rhai").is_err());
     }
 
     #[test]
