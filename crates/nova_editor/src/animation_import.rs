@@ -166,6 +166,11 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
+const MAX_GIF_DIMENSION: usize = 4096;
+const MAX_GIF_FRAMES: usize = 256;
+const MAX_GIF_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SHEET_DIMENSION: u32 = 8192;
+
 pub(crate) fn pack_frames_to_sheet(frames: &[RgbaFrame]) -> Result<PackedSheet, String> {
     if frames.is_empty() {
         return Err("animation has no frames".into());
@@ -184,6 +189,11 @@ pub(crate) fn pack_frames_to_sheet(frames: &[RgbaFrame]) -> Result<PackedSheet, 
     let sheet_h = cell_h
         .checked_mul(rows)
         .ok_or_else(|| "sprite sheet height overflow".to_owned())?;
+    if sheet_w > MAX_SHEET_DIMENSION || sheet_h > MAX_SHEET_DIMENSION {
+        return Err(format!(
+            "packed sprite sheet ({sheet_w}x{sheet_h}) exceeds maximum size ({MAX_SHEET_DIMENSION}x{MAX_SHEET_DIMENSION})"
+        ));
+    }
     let mut rgba = vec![0u8; (sheet_w as usize) * (sheet_h as usize) * 4];
 
     for (index, frame) in frames.iter().enumerate() {
@@ -220,6 +230,16 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
     if canvas_w == 0 || canvas_h == 0 {
         return Err("GIF has zero canvas dimensions".into());
     }
+    if canvas_w > MAX_GIF_DIMENSION || canvas_h > MAX_GIF_DIMENSION {
+        return Err(format!(
+            "GIF canvas ({canvas_w}x{canvas_h}) exceeds maximum {MAX_GIF_DIMENSION}x{MAX_GIF_DIMENSION}"
+        ));
+    }
+    let frame_bytes = canvas_w
+        .checked_mul(canvas_h)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes <= MAX_GIF_BYTES)
+        .ok_or_else(|| "GIF frame exceeds memory budget".to_owned())?;
     let packed = bytes[10];
     let has_gct = (packed & 0x80) != 0;
     let gct_len = if has_gct {
@@ -240,8 +260,9 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
         None
     };
 
-    let mut canvas = vec![0u8; canvas_w * canvas_h * 4];
+    let mut canvas = vec![0u8; frame_bytes];
     let mut frames = Vec::new();
+    let mut total_bytes: usize = 0;
     let mut delays_cs: Vec<u16> = Vec::new();
 
     let mut disposal: u8 = 0;
@@ -363,6 +384,15 @@ pub(crate) fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedAnimation, String
                     }
                 }
 
+                if frames.len() >= MAX_GIF_FRAMES {
+                    return Err(format!(
+                        "GIF exceeds maximum frame limit of {MAX_GIF_FRAMES}"
+                    ));
+                }
+                total_bytes = total_bytes
+                    .checked_add(frame_bytes)
+                    .filter(|&used| used <= MAX_GIF_BYTES)
+                    .ok_or_else(|| "GIF animation exceeds 64 MiB memory budget".to_owned())?;
                 frames.push(RgbaFrame {
                     width: canvas_w as u32,
                     height: canvas_h as u32,
