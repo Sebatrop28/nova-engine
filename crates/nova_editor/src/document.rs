@@ -127,20 +127,24 @@ impl Document {
     }
 
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), SceneError> {
-        let old_manifest = project_manifest_for_scene(self.path.as_deref());
         let path = std::path::absolute(path).map_err(SceneError::Io)?;
+        let new_manifest = project_manifest_for_scene(Some(&path));
         Self::snapshot(self.scene(), path.parent(), ".nova-save-")?
             .persist(&path)
             .map_err(|error| SceneError::Io(error.error))?;
         self.path = Some(path);
         self.saved = self.state.scene.clone();
-        if old_manifest != project_manifest_for_scene(self.path.as_deref()) {
+        let old_manifest = self
+            .mechanics
+            .as_ref()
+            .map(|project| project.manifest.as_path());
+        if old_manifest != new_manifest.as_deref() {
             let replacement = Self::new(self.state.scene.clone(), self.path.clone());
-            self.state.project_mechanics = replacement.state.project_mechanics;
-            self.mechanics = replacement.mechanics;
             if old_manifest.is_some() {
                 self.history = replacement.history;
             }
+            self.state.project_mechanics = replacement.state.project_mechanics;
+            self.mechanics = replacement.mechanics;
         }
         Ok(())
     }
@@ -646,6 +650,47 @@ impl Drop for Playback {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use nova_core::{
+        AudioSource, Camera2D, Collider, Damage, Health, RigidBody, Script, Sprite,
+        SpriteAnimation, SpriteClip, SpriteFrames,
+    };
+
+    #[test]
+    fn moved_source_project_cannot_restore_shared_definitions_in_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        let (_, original) = crate::project::create_project(&source, "Source").unwrap();
+        let (_, entry) = crate::project::create_project(&destination, "Destination").unwrap();
+        let source_def = nova_scripting::mechanics::find_mechanic_template("world_event")
+            .unwrap()
+            .to_mechanic_def();
+        let dest_def = nova_scripting::mechanics::find_mechanic_template("world_weather")
+            .unwrap()
+            .to_mechanic_def();
+        let dest_manifest = destination.join(MANIFEST);
+        let mut manifest = ProjectManifest::read(&dest_manifest).unwrap();
+        manifest.mechanics.push(dest_def.clone());
+        manifest.save(&dest_manifest).unwrap();
+
+        let mut doc = Document::open(&original).unwrap();
+        doc.edit_project_mechanics(|_, defs| defs.push(source_def))
+            .unwrap();
+        doc.save_project_mechanics().unwrap();
+        assert!(doc.history.can_undo());
+        std::fs::rename(&source, root.path().join("moved")).unwrap();
+        doc.save(&entry.with_file_name("copy.ron")).unwrap();
+        assert!(!doc.history.can_undo());
+        doc.navigate(false);
+        assert_eq!(doc.project_mechanics(), std::slice::from_ref(&dest_def));
+        assert!(doc.save_project_mechanics().unwrap().is_none());
+        assert_eq!(
+            ProjectManifest::read(&dest_manifest).unwrap().mechanics,
+            vec![dest_def]
+        );
+    }
+
     #[test]
     fn first_project_save_retains_scene_undo_and_redo() {
         let root = tempfile::tempdir().unwrap();
@@ -690,12 +735,6 @@ mod tests {
         assert_eq!(doc.project_mechanics(), &[def]);
         assert!(doc.can_edit_project_mechanics());
     }
-
-    use super::*;
-    use nova_core::{
-        AudioSource, Camera2D, Collider, Damage, Health, RigidBody, Script, Sprite,
-        SpriteAnimation, SpriteClip, SpriteFrames,
-    };
 
     #[test]
     fn moving_an_entity_undoes_the_entire_move_and_skips_unchanged_positions() {
