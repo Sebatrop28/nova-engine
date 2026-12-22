@@ -333,7 +333,7 @@ impl VisualScriptEditor {
             let valid = !matches!(
                 draft,
                 RpgNodeKind::Base(NodeKind::TriggerAnimationEvent { event })
-                    if event.trim().is_empty() || event.len() > 64
+                    if event.trim().is_empty() || event.len() > 4096
             );
             if ui
                 .add_enabled(changed && valid, Button::new(t(TextKey::Apply)))
