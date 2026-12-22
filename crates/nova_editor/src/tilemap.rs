@@ -8,7 +8,7 @@ use std::{
 use egui::{pos2, vec2, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
 use nova_core::tilemap::{nova_palette_tile, NovaPaletteTile, DEFAULT_TILE_COLOR, NOVA_PALETTE};
 pub(crate) use nova_core::TileLayerKind;
-use nova_core::{TileCell, TileCells, TileLayer, Tilemap, Tileset};
+use nova_core::{TileCell, TileCells, TileLayer, Tilemap, TilemapCamera, Tileset};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
@@ -17,9 +17,16 @@ const DEFAULT_WIDTH: u32 = 20;
 const DEFAULT_HEIGHT: u32 = 15;
 const DEFAULT_TILE_SIZE: u32 = 32;
 const MIN_MAP_DIM: u32 = 1;
-const MAX_MAP_DIM: u32 = 256;
-const MIN_ZOOM: f32 = 0.25;
+const MAX_MAP_DIM: u32 = 512;
+const MIN_ZOOM: f32 = 0.001;
 const MAX_ZOOM: f32 = 4.0;
+const PRESETS: [(TextKey, u32, u32); 5] = [
+    (TextKey::MapSingleScreen, 20, 15),
+    (TextKey::MapWideCorridor, 60, 15),
+    (TextKey::MapTallHall, 20, 45),
+    (TextKey::MapLargeArea, 60, 40),
+    (TextKey::MapHugeWorld, 100, 60),
+];
 
 pub(crate) const LAYERS: [TileLayerKind; 4] = [
     TileLayerKind::Ground,
@@ -405,6 +412,18 @@ impl Command<TilemapDraft> for TilemapChange {
     }
 }
 
+struct CameraChange(TilemapCamera);
+
+impl Command<TilemapDraft> for CameraChange {
+    fn execute(&mut self, draft: &mut TilemapDraft) {
+        std::mem::swap(&mut self.0, &mut draft.0.camera);
+    }
+
+    fn undo(&mut self, draft: &mut TilemapDraft) {
+        self.execute(draft);
+    }
+}
+
 pub(crate) struct TilemapEditor {
     pub(crate) draft: TilemapDraft,
     saved: TilemapDraft,
@@ -415,10 +434,14 @@ pub(crate) struct TilemapEditor {
     pub(crate) show_grid: bool,
     pub(crate) zoom: f32,
     pan: egui::Vec2,
+    space_pan: bool,
+    fit_map: bool,
+    show_camera_frame: bool,
     stroke_snapshot: Option<TilemapDraft>,
     last_stroke_cell: Option<(u32, u32)>,
     rect_anchor: Option<(u32, u32)>,
     loaded_root: Option<PathBuf>,
+    saved_external_map: bool,
     embedded: bool,
     load_error: Option<UiMessage>,
     width_input: u32,
@@ -443,10 +466,14 @@ impl Default for TilemapEditor {
             show_grid: true,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
+            space_pan: false,
+            fit_map: false,
+            show_camera_frame: true,
             stroke_snapshot: None,
             last_stroke_cell: None,
             rect_anchor: None,
             loaded_root: None,
+            saved_external_map: false,
             embedded: false,
             load_error: None,
         }
@@ -502,16 +529,31 @@ impl TilemapEditor {
         }
     }
 
+    fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) != (self.draft.width, self.draft.height) {
+            let mut next = self.draft.clone();
+            if next.resize(width, height) {
+                self.commit(next);
+            }
+        }
+    }
+
+    pub(crate) fn view_map(&self) -> Option<&Tilemap> {
+        (self.embedded || self.saved_external_map || self.dirty()).then_some(self.draft.core())
+    }
+
     pub(crate) fn sync_project_root(&mut self, root: &Path) {
         if !self.embedded && self.loaded_root.as_deref() == Some(root) {
             return;
         }
         self.embedded = false;
+        self.saved_external_map = false;
         self.loaded_root = Some(root.to_path_buf());
         let path = root.join("tilemap.ron");
         if path.exists() {
             match TilemapDraft::load(&path) {
                 Ok(loaded) => {
+                    self.saved_external_map = true;
                     self.load_error = None;
                     self.width_input = loaded.width;
                     self.height_input = loaded.height;
@@ -580,12 +622,14 @@ impl TilemapEditor {
             .map_err(|error| message!(CouldNotSavePath, path.display(), error))?;
         self.saved = self.draft.clone();
         self.loaded_root = Some(root.to_path_buf());
+        self.saved_external_map = true;
         Ok(path)
     }
 
     pub(crate) fn reload_from_root(&mut self, root: &Path) -> Result<(), UiMessage> {
         let path = root.join("tilemap.ron");
         if !path.exists() {
+            self.saved_external_map = false;
             if self.load_error.is_some() {
                 let default = TilemapDraft::default();
                 self.width_input = default.width;
@@ -599,6 +643,7 @@ impl TilemapEditor {
         }
         let loaded = TilemapDraft::load(&path)
             .map_err(|err| message!(CouldNotLoadPath, path.display(), err))?;
+        self.saved_external_map = true;
         self.load_error = None;
         self.width_input = loaded.width;
         self.height_input = loaded.height;
@@ -647,6 +692,20 @@ impl TilemapEditor {
                 }
             }
             ui.separator();
+            egui::ComboBox::from_id_salt("map_size_presets")
+                .selected_text(t(TextKey::MapSizePresets))
+                .show_ui(ui, |ui| {
+                    for (key, width, height) in PRESETS {
+                        let selected = (width, height) == (self.draft.width, self.draft.height);
+                        if ui
+                            .selectable_label(selected, format!("{} ({width} × {height})", t(key)))
+                            .clicked()
+                        {
+                            self.resize(width, height);
+                            self.fit_map = true;
+                        }
+                    }
+                });
             ui.label(t(TextKey::MapWidth));
             let w_resp = ui.add(
                 egui::DragValue::new(&mut self.width_input)
@@ -659,15 +718,51 @@ impl TilemapEditor {
                     .range(MIN_MAP_DIM..=MAX_MAP_DIM)
                     .speed(0.2),
             );
-            if (w_resp.lost_focus()
+            if w_resp.lost_focus()
                 || h_resp.lost_focus()
                 || w_resp.drag_stopped()
-                || h_resp.drag_stopped())
-                && (self.width_input != self.draft.width || self.height_input != self.draft.height)
+                || h_resp.drag_stopped()
             {
-                let mut next = self.draft.clone();
-                if next.resize(self.width_input, self.height_input) {
-                    self.commit(next);
+                self.resize(self.width_input, self.height_input);
+            }
+            let [width, height] = self.draft.world_size();
+            let [screen_w, screen_h] = self.draft.camera.viewport_size;
+            ui.weak(format!(
+                "{width:.0} × {height:.0} px · {:.1} × {:.1} {}",
+                width / screen_w.max(1.0),
+                height / screen_h.max(1.0),
+                t(TextKey::MapScreens),
+            ));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t(TextKey::ZoomOut)).clicked() {
+                self.zoom_out();
+            }
+            if ui.button(t(TextKey::ZoomIn)).clicked() {
+                self.zoom_in();
+            }
+            if ui.button(t(TextKey::MapFit)).clicked() {
+                self.fit_map = true;
+            }
+            if ui.button(t(TextKey::ResetView)).clicked() {
+                self.reset_zoom();
+            }
+            for direction in [
+                vec2(-1.0, 0.0),
+                vec2(0.0, -1.0),
+                vec2(0.0, 1.0),
+                vec2(1.0, 0.0),
+            ] {
+                let response = ui
+                    .add(egui::Button::new("").min_size(vec2(20.0, 18.0)))
+                    .on_hover_text(t(TextKey::MapPan));
+                ui.painter().arrow(
+                    response.rect.center() - direction * 4.0,
+                    direction * 8.0,
+                    ui.style().interact(&response).fg_stroke,
+                );
+                if response.clicked() {
+                    self.pan -= direction * 96.0;
                 }
             }
             ui.separator();
@@ -696,6 +791,46 @@ impl TilemapEditor {
                             }
                         });
                     }
+                    ui.separator();
+                    ui.collapsing(t(TextKey::Camera2d), |ui| {
+                        ui.checkbox(&mut self.show_camera_frame, t(TextKey::MapCameraFrame));
+                        let mut camera = self.draft.camera;
+                        ui.checkbox(&mut camera.follow_player, t(TextKey::MapFollowPlayer));
+                        ui.checkbox(&mut camera.clamp_to_bounds, t(TextKey::MapClampCamera));
+                        camera_number(
+                            ui,
+                            t(TextKey::MapViewportWidth),
+                            &mut camera.viewport_size[0],
+                            1.0..=16384.0,
+                        );
+                        camera_number(
+                            ui,
+                            t(TextKey::MapViewportHeight),
+                            &mut camera.viewport_size[1],
+                            1.0..=16384.0,
+                        );
+                        camera_number(
+                            ui,
+                            t(TextKey::CameraSmoothing),
+                            &mut camera.smoothing,
+                            0.0..=100.0,
+                        );
+                        camera_number(
+                            ui,
+                            t(TextKey::CameraDeadzoneX),
+                            &mut camera.deadzone[0],
+                            0.0..=16384.0,
+                        );
+                        camera_number(
+                            ui,
+                            t(TextKey::CameraDeadzoneY),
+                            &mut camera.deadzone[1],
+                            0.0..=16384.0,
+                        );
+                        if camera != self.draft.camera {
+                            self.history.execute(CameraChange(camera), &mut self.draft);
+                        }
+                    });
                     ui.separator();
                     ui.strong(t(TextKey::TilePalette));
                     ui.add_space(4.0);
@@ -805,7 +940,7 @@ impl TilemapEditor {
             });
 
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            self.show_canvas(ui);
+            self.show_canvas(ui, locale);
         });
 
         if let Some(err) = error {
@@ -814,17 +949,40 @@ impl TilemapEditor {
         Ok(())
     }
 
-    fn show_canvas(&mut self, ui: &mut Ui) {
+    fn show_canvas(&mut self, ui: &mut Ui, locale: Locale) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, Color32::from_rgb(15, 20, 28));
+        let [width, height] = self.draft.world_size();
+        let world_size = vec2(width, height);
+        if std::mem::take(&mut self.fit_map) {
+            self.pan = egui::Vec2::ZERO;
+            self.zoom = (0.9 * (rect.size() / world_size).min_elem()).clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+        let minimap = minimap_rect(rect, world_size);
+        let mini_response = ui.interact(
+            minimap,
+            response.id.with("minimap"),
+            Sense::click_and_drag(),
+        );
+        let navigating = mini_response.dragged_by(PointerButton::Primary)
+            || mini_response.clicked_by(PointerButton::Primary);
+        if navigating {
+            if let Some(pointer) = mini_response.interact_pointer_pos() {
+                let fraction = ((pointer - minimap.min) / minimap.size())
+                    .clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));
+                self.pan = (egui::Vec2::splat(0.5) - fraction) * world_size * self.zoom;
+            }
+        }
 
+        let space_pan = primary_pan(&response, &mut self.space_pan);
         if response.dragged_by(PointerButton::Middle)
             || response.dragged_by(PointerButton::Secondary)
+            || space_pan && response.dragged_by(PointerButton::Primary)
         {
             self.pan += response.drag_delta();
         }
-        if let Some(cursor) = response.hover_pos() {
+        if let Some(cursor) = response.hover_pos().filter(|pos| !minimap.contains(*pos)) {
             let scroll = ui.input(|input| input.smooth_scroll_delta.y);
             if scroll.abs() > f32::EPSILON {
                 let old = self.zoom;
@@ -837,22 +995,23 @@ impl TilemapEditor {
             self.draft.tile_size[0] as f32,
             self.draft.tile_size[1] as f32,
         ) * self.zoom;
-        let map_size = vec2(
-            self.draft.width as f32 * cell_px.x,
-            self.draft.height as f32 * cell_px.y,
-        );
+        let map_size = world_size * self.zoom;
         let origin = rect.center() - map_size * 0.5 + self.pan;
         let map_rect = Rect::from_min_size(origin, map_size);
 
         let hovered_cell = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos())
+            .filter(|pos| !minimap.contains(*pos))
             .and_then(|pos| cell_at(pos, origin, cell_px, self.draft.width, self.draft.height));
         let press_cell = ui
             .input(|input| input.pointer.press_origin())
+            .filter(|pos| !minimap.contains(*pos))
             .and_then(|pos| cell_at(pos, origin, cell_px, self.draft.width, self.draft.height));
 
-        self.handle_painting(&response, hovered_cell, press_cell);
+        if !space_pan && !navigating {
+            self.handle_painting(&response, hovered_cell, press_cell);
+        }
 
         // Draw map backdrop
         painter.rect_filled(map_rect, 0.0, Color32::from_rgb(24, 30, 42));
@@ -860,47 +1019,49 @@ impl TilemapEditor {
         // Draw layers in order
         let mut layers: Vec<_> = self.draft.layers.iter().enumerate().collect();
         layers.sort_by_key(|(_, layer)| layer.z_order);
-        for (index, layer) in layers {
+        let (xs, ys) = visible_cells(rect, origin, cell_px, self.draft.width, self.draft.height);
+        for &(index, layer) in &layers {
             if !layer.visible {
                 continue;
             }
-            for y in 0..self.draft.height {
-                for x in 0..self.draft.width {
-                    let Some(cell) = self.draft.0.get(index, x, y) else {
-                        continue;
-                    };
-                    let cell_rect = Rect::from_min_size(
-                        pos2(
-                            origin.x + x as f32 * cell_px.x,
-                            origin.y + y as f32 * cell_px.y,
-                        ),
-                        cell_px,
+            let paint_cell = |x, y, cell: TileCell| {
+                let cell_rect =
+                    Rect::from_min_size(origin + vec2(x as f32, y as f32) * cell_px, cell_px);
+                if layer.kind == TileLayerKind::Collision {
+                    painter.rect_filled(
+                        cell_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(220, 64, 64, 110),
                     );
-                    if !cell_rect.intersects(rect) {
-                        continue;
+                    let stroke =
+                        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 160, 140, 200));
+                    painter.line_segment([cell_rect.left_top(), cell_rect.right_bottom()], stroke);
+                    painter.line_segment([cell_rect.right_top(), cell_rect.left_bottom()], stroke);
+                } else if let Some(entry) = (cell.tileset_id == 0)
+                    .then(|| nova_palette_tile(cell.tile_id))
+                    .flatten()
+                {
+                    paint_tile_swatch(&painter, cell_rect, entry);
+                } else {
+                    let [r, g, b] = DEFAULT_TILE_COLOR;
+                    painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(r, g, b));
+                }
+            };
+            match &layer.cells {
+                TileCells::Sparse(cells) if cells.len() < xs.len().saturating_mul(ys.len()) => {
+                    for (&(x, y), &cell) in cells {
+                        if xs.contains(&x) && ys.contains(&y) {
+                            paint_cell(x, y, cell);
+                        }
                     }
-                    if layer.kind == TileLayerKind::Collision {
-                        painter.rect_filled(
-                            cell_rect,
-                            0.0,
-                            Color32::from_rgba_unmultiplied(220, 64, 64, 110),
-                        );
-                        let stroke = Stroke::new(
-                            1.5_f32,
-                            Color32::from_rgba_unmultiplied(255, 160, 140, 200),
-                        );
-                        painter
-                            .line_segment([cell_rect.left_top(), cell_rect.right_bottom()], stroke);
-                        painter
-                            .line_segment([cell_rect.right_top(), cell_rect.left_bottom()], stroke);
-                    } else if let Some(entry) = (cell.tileset_id == 0)
-                        .then(|| nova_palette_tile(cell.tile_id))
-                        .flatten()
-                    {
-                        paint_tile_swatch(&painter, cell_rect, entry);
-                    } else {
-                        let [r, g, b] = DEFAULT_TILE_COLOR;
-                        painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(r, g, b));
+                }
+                _ => {
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            if let Some(cell) = self.draft.core().get(index, x, y) {
+                                paint_cell(x, y, cell);
+                            }
+                        }
                     }
                 }
             }
@@ -934,7 +1095,7 @@ impl TilemapEditor {
         }
 
         // Grid overlay
-        if self.show_grid {
+        if self.show_grid && cell_px.min_elem() >= 5.0 && map_rect.intersects(rect) {
             let grid_stroke =
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34));
             for x in 0..=self.draft.width {
@@ -970,6 +1131,19 @@ impl TilemapEditor {
             egui::StrokeKind::Outside,
         );
 
+        if self.show_camera_frame {
+            let point = (rect.center() - origin) / self.zoom;
+            paint_camera_frame(
+                &painter,
+                self.draft.core(),
+                origin,
+                self.zoom,
+                [point.x, -point.y],
+                1.0,
+                self.draft.camera.clamp_to_bounds,
+            );
+        }
+
         // Hovered cell cursor
         if let Some((cx, cy)) = hovered_cell {
             let cell_rect = Rect::from_min_size(
@@ -991,6 +1165,15 @@ impl TilemapEditor {
                 egui::StrokeKind::Inside,
             );
         }
+        paint_minimap(
+            &painter,
+            minimap,
+            map_rect,
+            rect,
+            self.draft.core(),
+            &layers,
+        );
+        mini_response.on_hover_text(tr(locale, TextKey::MapMinimap));
     }
 
     fn handle_painting(
@@ -1077,6 +1260,146 @@ impl TilemapEditor {
     }
 }
 
+pub(crate) fn camera_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(
+            egui::DragValue::new(value)
+                .range(range)
+                .update_while_editing(false),
+        );
+    });
+}
+
+pub(crate) fn primary_pan(response: &egui::Response, active: &mut bool) -> bool {
+    let (started, down) = response.ctx.input(|input| {
+        (
+            input.key_down(egui::Key::Space)
+                && input.pointer.button_pressed(PointerButton::Primary),
+            input.pointer.primary_down(),
+        )
+    });
+    if started && response.is_pointer_button_down_on() {
+        *active = true;
+    }
+    let panning = *active;
+    *active &= down;
+    panning
+}
+
+pub(crate) fn paint_camera_frame(
+    painter: &egui::Painter,
+    map: &Tilemap,
+    origin: Pos2,
+    zoom: f32,
+    center: [f32; 2],
+    projection_scale: f32,
+    clamp: bool,
+) {
+    let size = map
+        .camera
+        .viewport_size
+        .map(|value| value * projection_scale);
+    if !size
+        .into_iter()
+        .all(|value| value.is_finite() && value > 0.0)
+    {
+        return;
+    }
+    let [x, y] = if clamp {
+        map.clamp_camera_position(center, size)
+    } else {
+        center
+    };
+    let frame = Rect::from_center_size(origin + vec2(x, -y) * zoom, vec2(size[0], size[1]) * zoom);
+    painter.rect_stroke(
+        frame,
+        0.0,
+        Stroke::new(2.0_f32, Color32::from_rgb(102, 219, 214)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn minimap_rect(canvas: Rect, world_size: egui::Vec2) -> Rect {
+    let limit = (canvas.size() * 0.28).min(vec2(160.0, 110.0));
+    let scale = (limit / world_size).min_elem();
+    let size = (world_size * scale).max(vec2(8.0, 8.0));
+    let corner = canvas.right_bottom() - vec2(12.0, 12.0);
+    Rect::from_min_max(corner - size, corner)
+}
+
+fn paint_minimap(
+    painter: &egui::Painter,
+    minimap: Rect,
+    map: Rect,
+    canvas: Rect,
+    tiles: &Tilemap,
+    layers: &[(usize, &TileLayer)],
+) {
+    painter.rect_filled(minimap.expand(3.0), 3.0, Color32::from_rgb(13, 18, 26));
+    painter.rect_filled(minimap, 0.0, Color32::from_rgb(58, 77, 103));
+    let skip_x = tiles.width.div_ceil(64);
+    let skip_y = tiles.height.div_ceil(48);
+    let pixel = minimap.size() / vec2(tiles.width as f32, tiles.height as f32);
+    for y in (0..tiles.height).step_by(skip_y as usize) {
+        for x in (0..tiles.width).step_by(skip_x as usize) {
+            let cell = layers
+                .iter()
+                .rev()
+                .filter(|(_, layer)| layer.visible && layer.kind != TileLayerKind::Collision)
+                .find_map(|(index, _)| tiles.get(*index, x, y));
+            if let Some(cell) = cell {
+                let [r, g, b] = (cell.tileset_id == 0)
+                    .then(|| nova_palette_tile(cell.tile_id))
+                    .flatten()
+                    .map_or(DEFAULT_TILE_COLOR, |tile| tile.color);
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        minimap.min + vec2(x as f32, y as f32) * pixel,
+                        vec2(
+                            skip_x.min(tiles.width - x) as f32,
+                            skip_y.min(tiles.height - y) as f32,
+                        ) * pixel,
+                    ),
+                    0.0,
+                    Color32::from_rgb(r, g, b),
+                );
+            }
+        }
+    }
+    let project = |point| minimap.min + (point - map.min) / map.size() * minimap.size();
+    let visible = Rect::from_min_max(project(canvas.min), project(canvas.max)).intersect(minimap);
+    if visible.is_positive() {
+        painter.rect(
+            visible,
+            0.0,
+            Color32::from_rgba_unmultiplied(102, 219, 214, 56),
+            Stroke::new(1.5_f32, Color32::from_rgb(102, 219, 214)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+fn visible_cells(
+    canvas: Rect,
+    origin: Pos2,
+    cell: egui::Vec2,
+    width: u32,
+    height: u32,
+) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let start = (canvas.min - origin) / cell;
+    let end = (canvas.max - origin) / cell;
+    (
+        (start.x.floor() as u32).min(width)..(end.x.ceil() as u32).min(width),
+        (start.y.floor() as u32).min(height)..(end.y.ceil() as u32).min(height),
+    )
+}
+
 fn cell_at(
     pos: Pos2,
     origin: Pos2,
@@ -1110,6 +1433,53 @@ fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &NovaPaletteTil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_map_painting_uses_the_panned_and_zoomed_cell_coordinates() {
+        let mut map = TilemapDraft::new(512, 512, 32);
+        let origin = pos2(-8000.0, -8000.0);
+        let cell = vec2(16.0, 16.0);
+        let edge = origin + cell * 511.0;
+        let canvas = Rect::from_min_size(edge - cell, cell * 2.0);
+        assert_eq!(
+            visible_cells(canvas, origin, cell, map.width, map.height),
+            (510..512, 510..512)
+        );
+        let point = edge + cell * 0.5;
+        let (x, y) = cell_at(point, origin, cell, map.width, map.height).unwrap();
+        assert_eq!((x, y), (511, 511));
+        assert!(map.set(TileLayerKind::Ground, x, y, Some(1)));
+        assert_eq!(map.get(TileLayerKind::Ground, x, y), Some(1));
+        assert_eq!(
+            cell_at(edge + cell, origin, cell, map.width, map.height),
+            None
+        );
+        let offscreen = Rect::from_min_size(origin - cell * 3.0, cell);
+        assert_eq!(
+            visible_cells(offscreen, origin, cell, map.width, map.height),
+            (0..0, 0..0)
+        );
+    }
+
+    #[test]
+    fn resizing_and_camera_edits_undo_independently() {
+        let mut editor = TilemapEditor::default();
+        editor.resize(60, 40);
+        editor.history.execute(
+            CameraChange(TilemapCamera {
+                clamp_to_bounds: false,
+                ..editor.draft.camera
+            }),
+            &mut editor.draft,
+        );
+        assert_eq!(editor.view_map().unwrap().world_size(), [1920.0, 1280.0]);
+        assert!(!editor.draft.camera.clamp_to_bounds);
+        editor.navigate(false);
+        assert!(editor.draft.camera.clamp_to_bounds);
+        assert_eq!(editor.draft.width, 60);
+        editor.navigate(false);
+        assert!(editor.view_map().is_none());
+    }
 
     #[test]
     fn pencil_eraser_and_layer_isolation() {

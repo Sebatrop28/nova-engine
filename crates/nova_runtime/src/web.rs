@@ -38,6 +38,7 @@ pub fn start_game() -> Result<(), JsError> {
     let audio =
         AudioAssets::resolve_with(&scene, imported_path).map_err(|error| JsError::new(&error))?;
     let title = scene.name.clone();
+    let resolution = super::camera::window_resolution(&scene);
     let database = nova_core::RpgDatabase::from_ron(content::DATABASE.unwrap_or("(version: 1)"))
         .map_err(|error| JsError::new(&error.to_string()))?;
     let (database, state) = super::rpg_runtime::database_state(database);
@@ -60,7 +61,7 @@ pub fn start_game() -> Result<(), JsError> {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title,
-                        resolution: (800, 540).into(),
+                        resolution: resolution.into(),
                         canvas: Some("#nova-game".into()),
                         ..default()
                     }),
