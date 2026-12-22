@@ -14,6 +14,7 @@ Priorities refer to the [roadmap](ROADMAP.md), not to assignments.
 
 | ID | Area | Priority | Delivered |
 | --- | --- | --- | --- |
+| RPG integration | Editor / Runtime | — | Integrated TASK-38–41 in v0.3.0-alpha: core tile painting and database authoring, localized script nodes, and runtime rendering, collision, and RPG event dispatch. |
 | CORE-01 | Core Engine | P1 | Versioned scene v2 with persistent IDs, hierarchy editing, and tested v1 compatibility. |
 | CORE-02 | Core Engine | P4 | [#31](https://github.com/Sebatrop28/nova-engine/pull/31): Runtime project loading from `project.ron`, including entry scene, asset root, and input map, with CLI overrides and legacy compatibility. |
 | ASSET-01 | Assets | P1 | PNG and audio import with path and header validation, stable IDs in versioned RON sidecars, and rename/move tests. |

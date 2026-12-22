@@ -1,5 +1,28 @@
 # NOVA test report
 
+## v0.3.0-alpha RPG integration
+
+Local checks ran on Ubuntu 22.04.5 LTS (x86-64), with Rust 1.100.0.
+Hosted CI provides the separate Windows result.
+
+| Check | Local result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo build --workspace --locked` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0. |
+| `cargo test --workspace --locked` | 273 passed, 0 failed, 0 ignored. |
+| `cargo check -p nova_runtime --target wasm32-unknown-unknown --locked` | Exit 0; compile check only. |
+| `cargo tree --locked -p nova_runtime --target all --all-features --prefix none --format '{p}'` | Dependency guard found no forbidden editor or egui dependencies. |
+| Standalone runtime smoke with Cargo and Rust off PATH | The Linux debug binary ran four headless Combat Lab ticks and logged the expected hazard callback. |
+| `xvfb-run -a --server-args="-screen 0 1600x900x24" python3 .github/smoke_test.py` | Runtime exited successfully without a display; editor opened and closed under Xvfb after installing the CI Mesa Vulkan driver. |
+
+RPG regression tests cover core tilemap and database editing, RPG Visual
+Script compilation, tile rendering and collision, shared script state,
+dialogue and choice dispatch, inventory and healing, battles, save/load,
+and native map transfers. The smoke test does not visually verify the RPG
+tools or translations. Browser execution and Android APK assembly were not
+tested.
+
 ## Dynamic Workflow milestone integration
 
 Tested `main` at `f30f995`, with PRs #29–#35 merged, on Ubuntu 22.04.5

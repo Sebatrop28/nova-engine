@@ -333,7 +333,13 @@ impl Tilemap {
     }
 
     pub fn from_ron(source: &str) -> Result<Self, TilemapError> {
-        let map: Self = ron::from_str(source).map_err(TilemapError::Decode)?;
+        let map: Self = match ron::from_str(source) {
+            Ok(map) => map,
+            Err(error) => match ron::from_str(source) {
+                Ok(LegacyTilemap::V1(map)) => map.into_tilemap()?,
+                Err(_) => return Err(TilemapError::Decode(error)),
+            },
+        };
         map.validate()?;
         Ok(map)
     }
@@ -342,6 +348,195 @@ impl Tilemap {
         self.validate()?;
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(TilemapError::Encode)
+    }
+}
+
+#[derive(Deserialize)]
+enum LegacyTilemap {
+    V1(LegacyMap),
+}
+
+#[derive(Deserialize)]
+struct LegacyMap {
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    layers: Vec<LegacyLayer>,
+}
+
+#[derive(Deserialize)]
+struct LegacyLayer {
+    kind: TileLayerKind,
+    visible: bool,
+    cells: Vec<Option<u16>>,
+}
+
+impl LegacyMap {
+    fn into_tilemap(self) -> Result<Tilemap, TilemapError> {
+        let mut map = Tilemap::new(
+            [self.tile_size.clamp(8, 128); 2],
+            self.width.clamp(1, 256),
+            self.height.clamp(1, 256),
+        );
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
+        for layer in self.layers {
+            let index = map
+                .layers
+                .iter()
+                .position(|entry| entry.kind == layer.kind)
+                .unwrap();
+            map.layers[index].visible = layer.visible;
+            for (i, cell) in layer
+                .cells
+                .into_iter()
+                .take((map.width * map.height) as usize)
+                .enumerate()
+            {
+                if let Some(id) = cell {
+                    map.set(
+                        index,
+                        i as u32 % map.width,
+                        i as u32 / map.width,
+                        TileCell {
+                            tileset_id: 0,
+                            tile_id: id.into(),
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(map)
+    }
+}
+
+pub struct NovaPaletteTile {
+    pub id: u32,
+    pub color: [u8; 3],
+    pub accent: [u8; 3],
+    pub solid: bool,
+}
+
+pub const NOVA_PALETTE: &[NovaPaletteTile] = &[
+    NovaPaletteTile {
+        id: 1,
+        color: [74, 148, 76],
+        accent: [98, 174, 92],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 2,
+        color: [52, 118, 196],
+        accent: [96, 162, 232],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 3,
+        color: [186, 152, 104],
+        accent: [212, 180, 132],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 4,
+        color: [112, 118, 130],
+        accent: [148, 154, 166],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 5,
+        color: [38, 104, 56],
+        accent: [66, 138, 76],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 6,
+        color: [152, 104, 62],
+        accent: [178, 128, 82],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 7,
+        color: [164, 68, 58],
+        accent: [198, 96, 84],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 8,
+        color: [120, 74, 42],
+        accent: [214, 184, 96],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 9,
+        color: [176, 122, 46],
+        accent: [238, 204, 88],
+        solid: true,
+    },
+    NovaPaletteTile {
+        id: 10,
+        color: [192, 54, 64],
+        accent: [242, 128, 96],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 11,
+        color: [134, 94, 58],
+        accent: [164, 122, 82],
+        solid: false,
+    },
+    NovaPaletteTile {
+        id: 12,
+        color: [86, 162, 88],
+        accent: [244, 198, 88],
+        solid: false,
+    },
+];
+
+pub const DEFAULT_TILE_COLOR: [u8; 3] = [130, 96, 168];
+
+pub fn nova_palette_tile(id: u32) -> Option<&'static NovaPaletteTile> {
+    NOVA_PALETTE.iter().find(|tile| tile.id == id)
+}
+
+impl Tileset {
+    pub fn nova_palette(tile_size: [u32; 2]) -> Self {
+        Self {
+            id: 0,
+            name: "NOVA".into(),
+            asset_id: None,
+            asset_path: None,
+            tile_size,
+            columns: NOVA_PALETTE.last().map_or(1, |tile| tile.id + 1),
+            rows: 1,
+            flags: NOVA_PALETTE
+                .iter()
+                .filter(|tile| tile.solid)
+                .map(|tile| {
+                    (
+                        tile.id,
+                        TileFlags {
+                            solid: true,
+                            ..TileFlags::default()
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn v1_palette_maps_keep_cells_visibility_and_collision() {
+        let map = Tilemap::from_ron(
+            "V1((width: 2, height: 1, tile_size: 16, layers: [(kind: Ground, visible: false, cells: [Some(2), Some(1)])]))",
+        ).unwrap();
+        assert!(!map.layers[0].visible);
+        assert!(map.is_solid(0, 0));
+        assert_eq!(map.get(0, 1, 0).unwrap().tile_id, 1);
+        assert_eq!(Tilemap::from_ron(&map.to_ron().unwrap()).unwrap(), map);
     }
 }
 

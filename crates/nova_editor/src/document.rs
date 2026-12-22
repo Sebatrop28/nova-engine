@@ -22,6 +22,7 @@ struct SceneChange(Scene);
 
 impl Command<Scene> for SceneChange {
     fn execute(&mut self, scene: &mut Scene) {
+        std::mem::swap(&mut scene.tilemap, &mut self.0.tilemap);
         std::mem::swap(scene, &mut self.0);
     }
 
@@ -85,6 +86,13 @@ impl Document {
 
     pub(crate) fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    pub(crate) fn replace_tilemap(
+        &mut self,
+        map: Option<nova_core::Tilemap>,
+    ) -> Option<nova_core::Tilemap> {
+        std::mem::replace(&mut self.scene.tilemap, map)
     }
 
     pub(crate) fn dirty(&self) -> bool {
@@ -263,14 +271,22 @@ impl Document {
     }
 
     fn play_snapshot(&self) -> Result<NamedTempFile, String> {
-        let needs_scene_dir = self.scene.entities().iter().any(|entity| {
-            entity.script.is_some()
-                || entity
-                    .sprite
-                    .as_ref()
-                    .is_some_and(|sprite| sprite.asset_id.is_none() && sprite.asset_path.is_some())
-        });
         let dir = self.scene_dir();
+        let game_root = self.project_root().unwrap_or_else(|| dir.clone());
+        let needs_scene_dir = game_root.join(nova_core::DATABASE_FILE_NAME).is_file()
+            || game_root.join("tilemap.ron").is_file()
+            || self
+                .scene
+                .tilemap
+                .iter()
+                .flat_map(|map| &map.tilesets)
+                .any(|set| set.asset_id.is_none() && set.asset_path.is_some())
+            || self.scene.entities().iter().any(|entity| {
+                entity.script.is_some()
+                    || entity.sprite.as_ref().is_some_and(|sprite| {
+                        sprite.asset_id.is_none() && sprite.asset_path.is_some()
+                    })
+            });
         self.snapshot(needs_scene_dir.then_some(dir.as_path()), ".nova-play-")
             .map_err(|error| {
                 if needs_scene_dir {
@@ -320,7 +336,13 @@ impl Playback {
         let search_path = env::var_os("PATH");
         let runtime = resolve_sibling_binary(&editor, "nova_runtime", search_path.as_deref())?;
         let source = document.play_source()?;
-        let child = Process::new(&runtime)
+        let mut command = Process::new(&runtime);
+        if let Some(root) = document.project_root() {
+            command.arg("--project").arg(root);
+        } else {
+            command.current_dir(document.scene_dir());
+        }
+        let child = command
             .arg("--assets")
             .arg(document.asset_root())
             .arg(source.path())
@@ -740,6 +762,18 @@ mod tests {
         let entity = saved.entity(id).unwrap();
         assert_eq!(entity.name, "Edited animated sprite");
         assert_eq!(entity.sprite_animation, animation);
+    }
+
+    #[test]
+    fn undo_and_redo_entity_edits_preserve_the_saved_tilemap() {
+        let mut doc = Document::new(Scene::new("Map"), None);
+        doc.create(None).unwrap();
+        let map = nova_core::Tilemap::new([16, 16], 2, 2);
+        doc.replace_tilemap(Some(map.clone()));
+        for redo in [false, true] {
+            doc.navigate(redo);
+            assert_eq!(doc.scene().tilemap, Some(map.clone()));
+        }
     }
 
     #[test]

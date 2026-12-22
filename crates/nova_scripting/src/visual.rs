@@ -407,6 +407,14 @@ impl VisualScriptGraph {
 }
 
 impl RpgVisualScriptGraph {
+    /// Reads either graph format without validating unfinished editor drafts.
+    pub fn from_ron_draft(source: &str) -> Result<Self, ron::error::SpannedError> {
+        ron::from_str(source).or_else(|error| {
+            ron::from_str::<VisualScriptGraph>(source)
+                .map(Self::from)
+                .map_err(|_| error)
+        })
+    }
     /// Loads and validates an RPG graph. Use Serde directly for an unfinished draft.
     pub fn from_ron(source: &str) -> Result<Self, GraphRonError> {
         let graph: Self = parse_ron(source)?;
@@ -443,6 +451,23 @@ impl RpgVisualScriptGraph {
             }),
             &self.connections,
         )
+    }
+}
+
+impl From<VisualScriptGraph> for RpgVisualScriptGraph {
+    fn from(graph: VisualScriptGraph) -> Self {
+        Self {
+            version: graph.version,
+            nodes: graph
+                .nodes
+                .into_iter()
+                .map(|node| RpgVisualNode {
+                    id: node.id,
+                    kind: node.kind.into(),
+                })
+                .collect(),
+            connections: graph.connections,
+        }
     }
 }
 

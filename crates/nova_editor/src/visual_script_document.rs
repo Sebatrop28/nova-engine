@@ -7,8 +7,8 @@ use std::{
 
 use nova_editor::command::{Command, CommandStack};
 use nova_scripting::visual::{
-    Connection, NodeId, NodeKind, PortRef, PortType, VisualNode, VisualScriptGraph,
-    VISUAL_SCRIPT_VERSION,
+    Connection, NodeId, PortRef, PortType, RpgNodeKind, RpgVisualNode, RpgVisualScriptGraph,
+    VisualNode, VISUAL_SCRIPT_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,12 +16,12 @@ use crate::document::HISTORY_LIMIT;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct GraphState {
-    pub(crate) graph: VisualScriptGraph,
+    pub(crate) graph: RpgVisualScriptGraph,
     pub(crate) positions: BTreeMap<NodeId, [f32; 2]>,
 }
 
 impl GraphState {
-    fn from_graph(graph: VisualScriptGraph, mut positions: BTreeMap<NodeId, [f32; 2]>) -> Self {
+    fn from_graph(graph: RpgVisualScriptGraph, mut positions: BTreeMap<NodeId, [f32; 2]>) -> Self {
         positions.retain(|id, xy| {
             graph.nodes.iter().any(|node| node.id == *id) && xy.iter().all(|v| v.is_finite())
         });
@@ -59,7 +59,7 @@ pub(crate) struct GraphDocument {
 impl Default for GraphDocument {
     fn default() -> Self {
         Self::new(
-            VisualScriptGraph {
+            RpgVisualScriptGraph {
                 version: VISUAL_SCRIPT_VERSION,
                 nodes: Vec::new(),
                 connections: Vec::new(),
@@ -72,7 +72,7 @@ impl Default for GraphDocument {
 
 impl GraphDocument {
     fn new(
-        graph: VisualScriptGraph,
+        graph: RpgVisualScriptGraph,
         positions: BTreeMap<NodeId, [f32; 2]>,
         path: Option<PathBuf>,
     ) -> Self {
@@ -96,7 +96,8 @@ impl GraphDocument {
         let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
         let Layout { editor_positions } =
             ron::from_str(&text).map_err(|error| error.to_string())?;
-        let graph: VisualScriptGraph = ron::from_str(&text).map_err(|error| error.to_string())?;
+        let graph =
+            RpgVisualScriptGraph::from_ron_draft(&text).map_err(|error| error.to_string())?;
         if graph.version != VISUAL_SCRIPT_VERSION {
             return Err(format!("unsupported graph version {}", graph.version));
         }
@@ -105,24 +106,47 @@ impl GraphDocument {
 
     pub(crate) fn save(&mut self, path: &Path) -> Result<(), String> {
         #[derive(Serialize)]
-        struct GraphFile<'a> {
+        struct GraphFile<'a, T> {
             version: u32,
-            nodes: &'a [VisualNode],
+            nodes: &'a [T],
             connections: &'a [Connection],
             editor_positions: &'a BTreeMap<NodeId, [f32; 2]>,
         }
         check_extension(path, ".vscript.ron")?;
         let path = std::path::absolute(path).map_err(|error| error.to_string())?;
         let graph = &self.state.graph;
-        let text = ron::ser::to_string_pretty(
-            &GraphFile {
-                version: graph.version,
-                nodes: &graph.nodes,
-                connections: &graph.connections,
-                editor_positions: &self.state.positions,
-            },
-            ron::ser::PrettyConfig::default(),
-        )
+        let base_nodes: Option<Vec<_>> = graph
+            .nodes
+            .iter()
+            .map(|node| match &node.kind {
+                RpgNodeKind::Base(kind) => Some(VisualNode {
+                    id: node.id,
+                    kind: kind.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        let text = if let Some(nodes) = &base_nodes {
+            ron::ser::to_string_pretty(
+                &GraphFile {
+                    version: graph.version,
+                    nodes,
+                    connections: &graph.connections,
+                    editor_positions: &self.state.positions,
+                },
+                ron::ser::PrettyConfig::default(),
+            )
+        } else {
+            ron::ser::to_string_pretty(
+                &GraphFile {
+                    version: graph.version,
+                    nodes: &graph.nodes,
+                    connections: &graph.connections,
+                    editor_positions: &self.state.positions,
+                },
+                ron::ser::PrettyConfig::default(),
+            )
+        }
         .map_err(|error| error.to_string())?;
         write_file(&path, &text).map_err(|error| error.to_string())?;
         self.path = Some(path);
@@ -152,7 +176,11 @@ impl GraphDocument {
         }
     }
 
-    pub(crate) fn add(&mut self, kind: NodeKind, position: [f32; 2]) -> Result<NodeId, String> {
+    pub(crate) fn add(
+        &mut self,
+        kind: impl Into<RpgNodeKind>,
+        position: [f32; 2],
+    ) -> Result<NodeId, String> {
         let graph = &self.state.graph;
         let reserved: BTreeSet<_> = graph
             .nodes
@@ -169,7 +197,10 @@ impl GraphDocument {
             .find(|id| !reserved.contains(id))
             .ok_or("No free node IDs")?;
         self.edit(|state| {
-            state.graph.nodes.push(VisualNode { id, kind });
+            state.graph.nodes.push(RpgVisualNode {
+                id,
+                kind: kind.into(),
+            });
             state.positions.insert(id, position);
         });
         Ok(id)
@@ -197,10 +228,17 @@ impl GraphDocument {
         });
     }
 
-    pub(crate) fn set_parameters(&mut self, index: usize, kind: NodeKind) {
+    pub(crate) fn set_parameters(&mut self, index: usize, kind: impl Into<RpgNodeKind>) {
+        let kind = kind.into();
         self.edit(|state| {
             if let Some(node) = state.graph.nodes.get_mut(index) {
-                if std::mem::discriminant(&node.kind) == std::mem::discriminant(&kind) {
+                let same_kind = match (&node.kind, &kind) {
+                    (RpgNodeKind::Base(a), RpgNodeKind::Base(b)) => {
+                        std::mem::discriminant(a) == std::mem::discriminant(b)
+                    }
+                    (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+                };
+                if same_kind {
                     node.kind = kind;
                 }
             }
@@ -298,6 +336,7 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nova_scripting::visual::{NodeKind, VisualScriptGraph};
 
     fn port(node: NodeId, name: &str) -> PortRef {
         PortRef {
@@ -319,6 +358,27 @@ mod tests {
             .unwrap();
         doc.connect(port(start, "out"), port(log, "in")).unwrap();
         (doc, start, log)
+    }
+
+    #[test]
+    fn writes_and_compiles_rpg_nodes_with_base_nodes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("test.vscript.ron");
+        let (mut doc, _, log) = sample();
+        let heal = doc.add(RpgNodeKind::HealParty, [50.0, 50.0]).unwrap();
+        let amount = doc.add(NodeKind::Number(10.0), [10.0, 10.0]).unwrap();
+        doc.connect(port(log, "out"), port(heal, "in")).unwrap();
+        doc.connect(port(amount, "value"), port(heal, "amount"))
+            .unwrap();
+        doc.save(&path).unwrap();
+        let reopened = GraphDocument::open(&path).unwrap();
+        assert!(reopened.state == doc.state);
+        assert!(reopened
+            .state
+            .graph
+            .compile_rhai()
+            .unwrap()
+            .contains("heal_party("));
     }
 
     #[test]
@@ -363,9 +423,9 @@ mod tests {
     #[test]
     fn removing_one_duplicate_preserves_the_other_node_and_its_wire() {
         let (mut doc, _, log) = sample();
-        doc.state.graph.nodes.push(VisualNode {
+        doc.state.graph.nodes.push(RpgVisualNode {
             id: log,
-            kind: NodeKind::Add,
+            kind: NodeKind::Add.into(),
         });
         assert!(doc.state.graph.validate().is_err());
         let previous = doc.state.clone();
@@ -421,7 +481,7 @@ mod tests {
         doc.save(&graph).unwrap();
         assert!(!doc.dirty());
         let parsed = VisualScriptGraph::from_ron(&fs::read_to_string(&graph).unwrap()).unwrap();
-        assert_eq!(parsed, doc.state.graph);
+        assert_eq!(RpgVisualScriptGraph::from(parsed.clone()), doc.state.graph);
         let mut reopened = GraphDocument::open(&graph).unwrap();
         assert!(reopened.state == doc.state);
         assert!(!reopened.history.can_undo());

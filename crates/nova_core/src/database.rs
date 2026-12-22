@@ -476,7 +476,14 @@ impl RpgDatabase {
     }
 
     pub fn from_ron(source: &str) -> Result<Self, DatabaseError> {
-        let database: Self = decode(source, DATABASE_VERSION)?;
+        let database = match decode(source, DATABASE_VERSION) {
+            Ok(database) => database,
+            Err(error @ DatabaseError::Decode(_)) => match ron::from_str(source) {
+                Ok(legacy::SavedDatabase::V1(database)) => database.into_current(),
+                Err(_) => return Err(error),
+            },
+            Err(error) => return Err(error),
+        };
         database.validate()?;
         Ok(database)
     }
@@ -623,6 +630,299 @@ impl RpgDatabase {
             }
         }
         Ok(())
+    }
+}
+
+mod legacy {
+    use super::*;
+
+    #[derive(Deserialize)]
+    pub(super) enum SavedDatabase {
+        V1(Database),
+    }
+
+    #[derive(Deserialize)]
+    pub(super) struct Database {
+        actors: Vec<LegacyActor>,
+        classes: Vec<LegacyClass>,
+        skills: Vec<LegacySkill>,
+        items: Vec<LegacyItem>,
+        enemies: Vec<LegacyEnemy>,
+        quests: Vec<LegacyQuest>,
+        switches: Vec<InitialValue<bool>>,
+        variables: Vec<InitialValue<i64>>,
+        dialogues: Vec<LegacyDialogue>,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyActor {
+        id: RpgId,
+        name: String,
+        class_id: RpgId,
+        level: u32,
+        max_hp: u32,
+        max_mp: u32,
+        attack: u32,
+        defense: u32,
+        speed: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyClass {
+        id: RpgId,
+        name: String,
+        hp_growth: u32,
+        mp_growth: u32,
+        attack_growth: u32,
+        defense_growth: u32,
+        speed_growth: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacySkill {
+        id: RpgId,
+        name: String,
+        mp_cost: u32,
+        power: i32,
+        target_scope: String,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyItem {
+        id: RpgId,
+        name: String,
+        category: String,
+        price: u32,
+        consumable: bool,
+        effect_value: i32,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyEnemy {
+        id: RpgId,
+        name: String,
+        max_hp: u32,
+        attack: u32,
+        defense: u32,
+        exp_reward: u32,
+        gold_reward: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyQuest {
+        id: RpgId,
+        title: String,
+        reward_gold: u32,
+        reward_exp: u32,
+        required_switch: Option<RpgId>,
+        description: String,
+    }
+
+    #[derive(Deserialize)]
+    struct InitialValue<T> {
+        id: RpgId,
+        name: String,
+        initial_value: T,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyDialogue {
+        id: RpgId,
+        speaker: String,
+        lines: Vec<String>,
+        choices: Vec<LegacyChoice>,
+    }
+
+    #[derive(Deserialize)]
+    struct LegacyChoice {
+        text: String,
+        next_dialogue_id: Option<RpgId>,
+    }
+
+    impl Database {
+        pub(super) fn into_current(self) -> RpgDatabase {
+            let mut classes: Vec<_> = self
+                .classes
+                .into_iter()
+                .map(|entry| Class {
+                    id: entry.id,
+                    name: entry.name,
+                    stat_growth: Stats {
+                        max_hp: entry.hp_growth,
+                        max_mp: entry.mp_growth,
+                        attack: entry.attack_growth,
+                        defense: entry.defense_growth,
+                        agility: entry.speed_growth,
+                        ..Stats::default()
+                    },
+                    learn_skills: BTreeMap::new(),
+                })
+                .collect();
+            let mut class_ids: BTreeSet<_> = classes.iter().map(|class| class.id).collect();
+            let actors = self
+                .actors
+                .into_iter()
+                .map(|entry| {
+                    if class_ids.insert(entry.class_id) {
+                        classes.push(Class {
+                            id: entry.class_id,
+                            name: format!("Class {}", entry.class_id),
+                            stat_growth: Stats::default(),
+                            learn_skills: BTreeMap::new(),
+                        });
+                    }
+                    Actor {
+                        id: entry.id,
+                        name: entry.name,
+                        class_id: entry.class_id,
+                        starting_level: entry.level.max(1),
+                        stats: Stats {
+                            max_hp: entry.max_hp.max(1),
+                            max_mp: entry.max_mp,
+                            attack: entry.attack,
+                            defense: entry.defense,
+                            agility: entry.speed,
+                            ..Stats::default()
+                        },
+                        starting_equipment: Vec::new(),
+                        starting_skills: Vec::new(),
+                        portrait: None,
+                        sprite: None,
+                    }
+                })
+                .collect();
+            let switch_ids: BTreeSet<_> = self.switches.iter().map(|entry| entry.id).collect();
+            RpgDatabase {
+                version: DATABASE_VERSION,
+                actors,
+                classes,
+                skills: self
+                    .skills
+                    .into_iter()
+                    .map(|entry| Skill {
+                        id: entry.id,
+                        name: entry.name,
+                        mp_cost: entry.mp_cost,
+                        tp_cost: 0,
+                        target: match entry.target_scope.to_ascii_lowercase().as_str() {
+                            "user" | "self" => TargetScope::User,
+                            "oneally" | "singleally" => TargetScope::OneAlly,
+                            "allallies" => TargetScope::AllAllies,
+                            "allenemies" => TargetScope::AllEnemies,
+                            _ => TargetScope::OneEnemy,
+                        },
+                        formula: entry.power.to_string(),
+                        animation: None,
+                    })
+                    .collect(),
+                items: self
+                    .items
+                    .into_iter()
+                    .map(|entry| Item {
+                        id: entry.id,
+                        name: entry.name,
+                        price: entry.price,
+                        consumable: entry.consumable,
+                        effect: if entry.category.eq_ignore_ascii_case("Recovery") {
+                            u32::try_from(entry.effect_value)
+                                .ok()
+                                .map(ItemEffect::RestoreHp)
+                        } else {
+                            None
+                        },
+                    })
+                    .collect(),
+                weapons: Vec::new(),
+                armor: Vec::new(),
+                enemies: self
+                    .enemies
+                    .into_iter()
+                    .map(|entry| Enemy {
+                        id: entry.id,
+                        name: entry.name,
+                        stats: Stats {
+                            max_hp: entry.max_hp.max(1),
+                            attack: entry.attack,
+                            defense: entry.defense,
+                            ..Stats::default()
+                        },
+                        experience: entry.exp_reward,
+                        gold: entry.gold_reward,
+                        skills: Vec::new(),
+                        sprite: None,
+                        item_drops: BTreeMap::new(),
+                    })
+                    .collect(),
+                enemy_troops: Vec::new(),
+                quests: self
+                    .quests
+                    .into_iter()
+                    .map(|entry| Quest {
+                        id: entry.id,
+                        name: entry.title,
+                        description: entry.description,
+                        objectives: entry
+                            .required_switch
+                            .filter(|id| switch_ids.contains(id))
+                            .map(|switch_id| QuestObjective::SetSwitch {
+                                switch_id,
+                                value: true,
+                            })
+                            .into_iter()
+                            .collect(),
+                        reward: QuestReward {
+                            gold: entry.reward_gold,
+                            experience: entry.reward_exp,
+                            ..QuestReward::default()
+                        },
+                    })
+                    .collect(),
+                dialogue_trees: self
+                    .dialogues
+                    .into_iter()
+                    .map(|entry| DialogueTree {
+                        id: entry.id,
+                        name: entry.speaker.clone(),
+                        start_node_id: 1,
+                        nodes: vec![DialogueNode {
+                            id: 1,
+                            speaker: entry.speaker,
+                            portrait: None,
+                            text: entry.lines.join("\n"),
+                            choices: entry
+                                .choices
+                                .into_iter()
+                                .map(|choice| DialogueChoice {
+                                    text: choice.text,
+                                    target_node_id: (choice.next_dialogue_id == Some(entry.id))
+                                        .then_some(1),
+                                    conditions: Vec::new(),
+                                    actions: Vec::new(),
+                                })
+                                .collect(),
+                        }],
+                    })
+                    .collect(),
+                switches: self
+                    .switches
+                    .into_iter()
+                    .map(|entry| SwitchDef {
+                        id: entry.id,
+                        name: entry.name,
+                        default: entry.initial_value,
+                    })
+                    .collect(),
+                variables: self
+                    .variables
+                    .into_iter()
+                    .map(|entry| VariableDef {
+                        id: entry.id,
+                        name: entry.name,
+                        default: entry.initial_value,
+                    })
+                    .collect(),
+            }
+        }
     }
 }
 
@@ -896,6 +1196,188 @@ mod tests {
         assert!(db.dialogue_trees.is_empty());
         assert!(db.switches.is_empty());
         assert_eq!(RpgDatabase::from_ron(&db.to_ron().unwrap()).unwrap(), db);
+    }
+
+    #[test]
+    fn migrates_v1_editor_database_and_saves_current_schema() {
+        let source = r#"V1((
+            actors: [
+                (id: 10, name: "Mira", class_id: 7, level: 3, max_hp: 40, max_mp: 12,
+                 attack: 9, defense: 6, speed: 5, sprite_path: "sprites/mira.png", notes: "Scout"),
+                (id: 11, name: "No Class", class_id: 0, level: 1, max_hp: 0, max_mp: 0,
+                 attack: 0, defense: 0, speed: 0, sprite_path: "", notes: ""),
+            ],
+            classes: [(id: 7, name: "Scout", hp_growth: 8, mp_growth: 3, attack_growth: 2,
+                       defense_growth: 1, speed_growth: 4, description: "Fast")],
+            skills: [(id: 8, name: "Strike", mp_cost: 4, power: 21, element: "Physical",
+                      target_scope: "SingleEnemy", description: "Quick hit")],
+            items: [
+                (id: 3, name: "Potion", category: "Recovery", price: 20, consumable: true,
+                 effect_value: 15, description: "Restores 15 HP"),
+                (id: 4, name: "Badge", category: "Key", price: 0, consumable: false,
+                 effect_value: 1, description: ""),
+            ],
+            enemies: [(id: 4, name: "Bat", max_hp: 17, attack: 8, defense: 3, exp_reward: 11,
+                       gold_reward: 2, sprite_path: "sprites/bat.png")],
+            quests: [
+                (id: 9, title: "Trail", giver: "Guard", objective: "Find the trail",
+                 reward_gold: 51, reward_exp: 18, required_switch: Some(2),
+                 description: "Follow the eastern path."),
+                (id: 10, title: "Other trail", giver: "", objective: "", reward_gold: 0,
+                 reward_exp: 0, required_switch: Some(99), description: ""),
+            ],
+            switches: [(id: 2, name: "Trail Open", initial_value: true)],
+            variables: [(id: 6, name: "Offset", initial_value: -12)],
+            dialogues: [
+                (id: 20, speaker: "Guard", lines: ["Halt.", "Who goes there?"], choices: [
+                    (text: "Repeat", next_dialogue_id: Some(20)),
+                    (text: "Continue", next_dialogue_id: Some(21)),
+                    (text: "Leave", next_dialogue_id: None),
+                ]),
+                (id: 21, speaker: "Mira", lines: ["It's me."], choices: []),
+            ],
+        ))"#;
+        let db = RpgDatabase::from_ron(source).unwrap();
+
+        let actor = &db.actors[0];
+        assert_eq!(
+            (
+                actor.id,
+                actor.name.as_str(),
+                actor.class_id,
+                actor.starting_level
+            ),
+            (10, "Mira", 7, 3)
+        );
+        assert_eq!(
+            actor.stats,
+            Stats {
+                max_hp: 40,
+                max_mp: 12,
+                attack: 9,
+                defense: 6,
+                agility: 5,
+                ..Stats::default()
+            }
+        );
+        assert!(actor.sprite.is_none());
+        assert_eq!(db.actors[1].stats.max_hp, 1);
+        assert_eq!(db.actors[1].class_id, db.classes[1].id);
+        assert_eq!(
+            db.classes[0].stat_growth,
+            Stats {
+                max_hp: 8,
+                max_mp: 3,
+                attack: 2,
+                defense: 1,
+                agility: 4,
+                ..Stats::default()
+            }
+        );
+        let skill = &db.skills[0];
+        assert_eq!(
+            (
+                skill.id,
+                skill.name.as_str(),
+                skill.mp_cost,
+                skill.target,
+                skill.formula.as_str()
+            ),
+            (8, "Strike", 4, TargetScope::OneEnemy, "21")
+        );
+        let item = &db.items[0];
+        assert_eq!(
+            (
+                item.id,
+                item.name.as_str(),
+                item.price,
+                item.consumable,
+                item.effect
+            ),
+            (3, "Potion", 20, true, Some(ItemEffect::RestoreHp(15)))
+        );
+        assert!(db.items[1].effect.is_none());
+        let enemy = &db.enemies[0];
+        assert_eq!(
+            (
+                enemy.id,
+                enemy.name.as_str(),
+                enemy.stats.max_hp,
+                enemy.stats.attack,
+                enemy.stats.defense,
+                enemy.experience,
+                enemy.gold
+            ),
+            (4, "Bat", 17, 8, 3, 11, 2)
+        );
+        let quest = &db.quests[0];
+        assert_eq!(
+            (
+                quest.id,
+                quest.name.as_str(),
+                quest.description.as_str(),
+                quest.reward.gold,
+                quest.reward.experience
+            ),
+            (9, "Trail", "Follow the eastern path.", 51, 18)
+        );
+        assert_eq!(
+            quest.objectives,
+            vec![QuestObjective::SetSwitch {
+                switch_id: 2,
+                value: true
+            }]
+        );
+        assert!(db.quests[1].objectives.is_empty());
+        assert_eq!(
+            db.switches,
+            vec![SwitchDef {
+                id: 2,
+                name: "Trail Open".into(),
+                default: true
+            }]
+        );
+        assert_eq!(
+            db.variables,
+            vec![VariableDef {
+                id: 6,
+                name: "Offset".into(),
+                default: -12
+            }]
+        );
+        let tree = &db.dialogue_trees[0];
+        let node = &tree.nodes[0];
+        assert_eq!(
+            (
+                tree.id,
+                tree.start_node_id,
+                node.speaker.as_str(),
+                node.text.as_str()
+            ),
+            (20, node.id, "Guard", "Halt.\nWho goes there?")
+        );
+        assert_eq!(
+            node.choices
+                .iter()
+                .map(|choice| (choice.text.as_str(), choice.target_node_id))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Repeat", Some(node.id)),
+                ("Continue", None),
+                ("Leave", None)
+            ]
+        );
+        assert_eq!(db.dialogue_trees[1].id, 21);
+        assert_eq!(db.dialogue_trees[1].nodes[0].text, "It's me.");
+        assert!(db.enemy_troops.is_empty());
+
+        let saved = db.to_ron().unwrap();
+        let mut lines = saved.lines();
+        assert_eq!(lines.next(), Some("("));
+        assert!(lines
+            .next()
+            .is_some_and(|line| line.starts_with("    version: ")));
+        assert_eq!(RpgDatabase::from_ron(&saved).unwrap(), db);
     }
 
     #[test]

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.0-alpha (prerelease)
+
+- Use core tilemap, tileset, and RPG database models in the editor.
+- Add RPG Visual Script palette entries in all five editor languages.
+- Draw tilemap layers and apply tile passability in runtime physics.
+- Run RPG script events against shared progression, dialogue and choices,
+  inventory, party healing, turn-based battles, map transfers, and save slots.
+- Include RPG project data in exports. Map transfers and filesystem save slots
+  are not supported in browser exports.
+
+The [prerelease](https://github.com/Sebatrop28/nova-engine/releases/tag/v0.3.0-alpha)
+targets Windows and Linux x86-64, with standalone archives and SHA-256
+checksums. It is not a stable release.
+
 ## v0.2.0-alpha (prerelease)
 
 This is an alpha prerelease, not a stable release. See

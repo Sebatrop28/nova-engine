@@ -39,7 +39,7 @@ use hierarchy::Hierarchy;
 use inspector::Inspector;
 use layout::{EditorLayout, Panel};
 use project::{ProjectManager, ProjectSection};
-use tilemap::{TileBrushTool, TileLayerKind, TilemapEditor};
+use tilemap::{layer_label, TileBrushTool, TilemapEditor, LAYERS};
 use viewport::Viewport;
 use visual_script::VisualScriptEditor;
 
@@ -470,7 +470,8 @@ impl Editor {
         let root = document
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
-        self.tilemap.sync_project_root(&root);
+        self.tilemap
+            .use_scene_map(document.scene().tilemap.as_ref(), &root);
         self.database.sync_project_root(&root);
         self.hierarchy = Hierarchy::default();
         self.inspector = Inspector::default();
@@ -499,6 +500,17 @@ impl Editor {
             return;
         }
         if layout.panel_focused(Panel::Tilemap) {
+            if self.tilemap.is_embedded() {
+                if let Some(path) = document.path.clone() {
+                    self.save(document, &path);
+                } else {
+                    self.dialog = Some(FileDialog::Save {
+                        path: "untitled.ron".into(),
+                        quit: false,
+                    });
+                }
+                return;
+            }
             match self.tilemap.save_in_root(&root) {
                 Ok(path) => {
                     self.error = None;
@@ -592,7 +604,7 @@ impl Editor {
                 .on_disabled_hover_text(t(TextKey::WaitForExport))
                 .clicked()
             {
-                match Playback::launch(document, logs, ui.ctx()) {
+                match self.launch_playback(document, logs, ui.ctx()) {
                     Ok(playback) => {
                         self.playback = Some(playback);
                         self.error = None;
@@ -656,9 +668,9 @@ impl Editor {
 
             // Layer selector: Ground / Decoration / Collision / Overhead
             ui.weak(t(TextKey::ToolbarLayer));
-            for layer in TileLayerKind::ALL {
+            for layer in LAYERS {
                 if ui
-                    .selectable_label(self.tilemap.active_layer == layer, t(layer.label_key()))
+                    .selectable_label(self.tilemap.active_layer == layer, t(layer_label(layer)))
                     .clicked()
                 {
                     self.tilemap.active_layer = layer;
@@ -802,17 +814,41 @@ impl Editor {
     }
 
     fn save(&mut self, document: &mut Document, path: &Path) -> bool {
+        let embedded_map = self.tilemap.embedded_map().cloned();
+        let old_map = embedded_map.map(|map| document.replace_tilemap(Some(map)));
         match document.save(path) {
             Ok(()) => {
+                if old_map.is_some() {
+                    self.tilemap.mark_saved();
+                }
                 self.viewport.clear_assets();
                 self.error = None;
                 info!("Saved {}", path.display());
                 true
             }
             Err(error) => {
+                if let Some(map) = old_map {
+                    document.replace_tilemap(map);
+                }
                 self.report(format!("Could not save {}: {error}", path.display()));
                 false
             }
+        }
+    }
+
+    fn launch_playback(
+        &self,
+        document: &Document,
+        logs: &LogBuffer,
+        ctx: &egui::Context,
+    ) -> Result<Playback, String> {
+        if let Some(map) = self.tilemap.play_map() {
+            let mut scene = document.scene().clone();
+            scene.tilemap = Some(map.clone());
+            let preview = Document::new(scene, document.path.clone());
+            Playback::launch(&preview, logs, ctx)
+        } else {
+            Playback::launch(document, logs, ctx)
         }
     }
 
@@ -825,7 +861,7 @@ impl Editor {
             .project_root()
             .unwrap_or_else(|| document.scene_dir());
         let scene_path = document.path.as_deref();
-        if self.tilemap.dirty() {
+        if self.tilemap.dirty() && self.tilemap.embedded_map().is_none() {
             let target = root.join("tilemap.ron");
             if scene_path == Some(target.as_path()) {
                 self.report(format!(
@@ -883,7 +919,8 @@ impl Editor {
             QuitDecision::Discard => true,
             QuitDecision::Cancel => false,
             QuitDecision::Save => {
-                if document.dirty() && document.path.is_none() {
+                let scene_dirty = document.dirty() || self.tilemap.embedded_map().is_some();
+                if scene_dirty && document.path.is_none() {
                     self.dialog = Some(FileDialog::Save {
                         path: "untitled.ron".into(),
                         quit: true,
@@ -894,7 +931,7 @@ impl Editor {
                     self.dialog = Some(FileDialog::Quit);
                     return false;
                 }
-                if !document.dirty() {
+                if !scene_dirty {
                     return true;
                 }
                 if let Some(path) = document.path.clone() {
@@ -1096,7 +1133,7 @@ impl Editor {
                 .on_disabled_hover_text(t(TextKey::WaitForExport))
                 .clicked()
             {
-                match Playback::launch(document, logs, ui.ctx()) {
+                match self.launch_playback(document, logs, ui.ctx()) {
                     Ok(playback) => {
                         self.playback = Some(playback);
                         self.error = None;
@@ -1196,6 +1233,9 @@ mod tests {
 
     #[test]
     fn dirty_tilemap_or_database_blocks_quit_and_saves_on_confirm() {
+        use database::DatabaseEdits;
+        use nova_core::TileLayerKind;
+
         let dir = tempfile::tempdir().unwrap();
         let scene_path = dir.path().join("scene.ron");
         let mut document = Document::new(Scene::new("Test"), None);
@@ -1217,6 +1257,34 @@ mod tests {
         assert!(!editor.database.dirty());
         assert!(dir.path().join("tilemap.ron").exists());
         assert!(dir.path().join("database.ron").exists());
+    }
+
+    #[test]
+    fn embedded_tile_edits_save_to_the_scene_on_quit() {
+        use nova_core::TileLayerKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.ron");
+        let mut scene = Scene::new("Map");
+        scene.tilemap = Some(tilemap::TilemapDraft::default().core().clone());
+        scene.save(&path).unwrap();
+        let mut document = Document::open(&path).unwrap();
+        let mut editor = Editor::default();
+        editor
+            .tilemap
+            .use_scene_map(document.scene().tilemap.as_ref(), dir.path());
+        editor
+            .tilemap
+            .draft
+            .set(TileLayerKind::Ground, 0, 0, Some(2));
+        assert!(!document.dirty());
+        assert!(editor.confirm_quit(&mut document, QuitDecision::Save));
+        assert!(!editor.tilemap.dirty());
+        assert_eq!(
+            Scene::load(path).unwrap().tilemap.as_ref(),
+            Some(editor.tilemap.draft.core())
+        );
+        assert!(!dir.path().join("tilemap.ron").exists());
     }
 
     impl Command<Project> for AppendToName {

@@ -21,8 +21,12 @@ impl MapTransfer {
         &self,
         read_ron: impl FnOnce(&Path) -> Result<String, String>,
     ) -> Result<Scene, String> {
-        let mut scene = Scene::from_ron(&read_ron(&self.scene)?)
+        let scene = Scene::from_ron(&read_ron(&self.scene)?)
             .map_err(|error| format!("{}: {error}", self.scene.display()))?;
+        self.place_player(scene)
+    }
+
+    pub fn place_player(&self, mut scene: Scene) -> Result<Scene, String> {
         let player = scene
             .entity(self.player)
             .ok_or_else(|| format!("{}: missing player {}", self.scene.display(), self.player))?;

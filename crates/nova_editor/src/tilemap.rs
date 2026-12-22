@@ -6,9 +6,11 @@ use std::{
 };
 
 use egui::{pos2, vec2, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui};
+use nova_core::tilemap::{nova_palette_tile, NovaPaletteTile, DEFAULT_TILE_COLOR, NOVA_PALETTE};
+pub(crate) use nova_core::TileLayerKind;
+use nova_core::{TileCell, TileCells, TileLayer, Tilemap, Tileset};
 use nova_editor::command::{Command, CommandStack};
 use nova_editor::i18n::{tr, Locale, TextKey};
-use serde::{Deserialize, Serialize};
 
 const HISTORY_LIMIT: usize = 128;
 const DEFAULT_WIDTH: u32 = 20;
@@ -19,30 +21,19 @@ const MAX_MAP_DIM: u32 = 256;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub(crate) enum TileLayerKind {
-    #[default]
-    Ground,
-    Decoration,
-    Collision,
-    Overhead,
-}
+pub(crate) const LAYERS: [TileLayerKind; 4] = [
+    TileLayerKind::Ground,
+    TileLayerKind::Decoration,
+    TileLayerKind::Collision,
+    TileLayerKind::Overhead,
+];
 
-impl TileLayerKind {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Ground,
-        Self::Decoration,
-        Self::Collision,
-        Self::Overhead,
-    ];
-
-    pub(crate) fn label_key(self) -> TextKey {
-        match self {
-            Self::Ground => TextKey::LayerGround,
-            Self::Decoration => TextKey::LayerDecoration,
-            Self::Collision => TextKey::LayerCollision,
-            Self::Overhead => TextKey::LayerOverhead,
-        }
+pub(crate) fn layer_label(kind: TileLayerKind) -> TextKey {
+    match kind {
+        TileLayerKind::Ground => TextKey::LayerGround,
+        TileLayerKind::Decoration => TextKey::LayerDecoration,
+        TileLayerKind::Collision => TextKey::LayerCollision,
+        TileLayerKind::Overhead => TextKey::LayerOverhead,
     }
 }
 
@@ -69,135 +60,47 @@ impl TileBrushTool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TilePaletteEntry {
-    pub(crate) id: u16,
-    pub(crate) label_key: TextKey,
-    pub(crate) color: [u8; 3],
-    pub(crate) accent: [u8; 3],
-    pub(crate) solid: bool,
+fn palette_label(id: u32) -> TextKey {
+    match id {
+        1 => TextKey::TileGrass,
+        2 => TextKey::TileWater,
+        3 => TextKey::TilePath,
+        4 => TextKey::TileStoneWall,
+        5 => TextKey::TileTree,
+        6 => TextKey::TileWoodFloor,
+        7 => TextKey::TileRoof,
+        8 => TextKey::TileDoor,
+        9 => TextKey::TileChest,
+        10 => TextKey::TileHazard,
+        11 => TextKey::TileBridge,
+        12 => TextKey::TileFlowers,
+        _ => unreachable!("unknown NOVA palette ID"),
+    }
 }
 
-const DEFAULT_PALETTE: [TilePaletteEntry; 12] = [
-    TilePaletteEntry {
-        id: 1,
-        label_key: TextKey::TileGrass,
-        color: [74, 148, 76],
-        accent: [98, 174, 92],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 2,
-        label_key: TextKey::TileWater,
-        color: [52, 118, 196],
-        accent: [96, 162, 232],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 3,
-        label_key: TextKey::TilePath,
-        color: [186, 152, 104],
-        accent: [212, 180, 132],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 4,
-        label_key: TextKey::TileStoneWall,
-        color: [112, 118, 130],
-        accent: [148, 154, 166],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 5,
-        label_key: TextKey::TileTree,
-        color: [38, 104, 56],
-        accent: [66, 138, 76],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 6,
-        label_key: TextKey::TileWoodFloor,
-        color: [152, 104, 62],
-        accent: [178, 128, 82],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 7,
-        label_key: TextKey::TileRoof,
-        color: [164, 68, 58],
-        accent: [198, 96, 84],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 8,
-        label_key: TextKey::TileDoor,
-        color: [120, 74, 42],
-        accent: [214, 184, 96],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 9,
-        label_key: TextKey::TileChest,
-        color: [176, 122, 46],
-        accent: [238, 204, 88],
-        solid: true,
-    },
-    TilePaletteEntry {
-        id: 10,
-        label_key: TextKey::TileHazard,
-        color: [192, 54, 64],
-        accent: [242, 128, 96],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 11,
-        label_key: TextKey::TileBridge,
-        color: [134, 94, 58],
-        accent: [164, 122, 82],
-        solid: false,
-    },
-    TilePaletteEntry {
-        id: 12,
-        label_key: TextKey::TileFlowers,
-        color: [86, 162, 88],
-        accent: [244, 198, 88],
-        solid: false,
-    },
-];
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TilemapDraft(Tilemap);
 
-fn palette_entry(tile_id: u16) -> Option<&'static TilePaletteEntry> {
-    DEFAULT_PALETTE.iter().find(|entry| entry.id == tile_id)
-}
+impl std::ops::Deref for TilemapDraft {
+    type Target = Tilemap;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct TilemapLayer {
-    pub(crate) kind: TileLayerKind,
-    pub(crate) visible: bool,
-    pub(crate) cells: Vec<Option<u16>>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct TilemapDraft {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) tile_size: u32,
-    pub(crate) layers: Vec<TilemapLayer>,
-}
-
-#[derive(Deserialize, Serialize)]
-enum SavedTilemap {
-    V1(TilemapDraft),
+    fn deref(&self) -> &Tilemap {
+        &self.0
+    }
 }
 
 impl Default for TilemapDraft {
     fn default() -> Self {
         let mut draft = Self::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_TILE_SIZE);
         // Seed a clean grass ground canvas so the map editor is immediately visual.
-        draft.fill_rect(
+        draft.fill_rect_cells(
             TileLayerKind::Ground,
             (0, 0),
             (DEFAULT_WIDTH - 1, DEFAULT_HEIGHT - 1),
-            Some(1),
+            Some(TileCell {
+                tileset_id: 0,
+                tile_id: 1,
+            }),
         );
         draft
     }
@@ -208,86 +111,80 @@ impl TilemapDraft {
         let width = width.clamp(MIN_MAP_DIM, MAX_MAP_DIM);
         let height = height.clamp(MIN_MAP_DIM, MAX_MAP_DIM);
         let tile_size = tile_size.clamp(8, 128);
-        let cell_count = (width as usize) * (height as usize);
-        let layers = TileLayerKind::ALL
-            .into_iter()
-            .map(|kind| TilemapLayer {
-                kind,
-                visible: true,
-                cells: vec![None; cell_count],
-            })
-            .collect();
-        Self {
-            width,
-            height,
-            tile_size,
-            layers,
-        }
+        let mut map = Tilemap::new([tile_size; 2], width, height);
+        map.tilesets.push(Tileset::nova_palette(map.tile_size));
+        Self(map)
     }
 
-    fn normalize(&mut self) {
-        self.width = self.width.clamp(MIN_MAP_DIM, MAX_MAP_DIM);
-        self.height = self.height.clamp(MIN_MAP_DIM, MAX_MAP_DIM);
-        self.tile_size = self.tile_size.clamp(8, 128);
-        let cell_count = (self.width as usize) * (self.height as usize);
-        for kind in TileLayerKind::ALL {
-            if let Some(layer) = self.layers.iter_mut().find(|layer| layer.kind == kind) {
-                layer.cells.resize(cell_count, None);
-            } else {
-                self.layers.push(TilemapLayer {
-                    kind,
-                    visible: true,
-                    cells: vec![None; cell_count],
-                });
-            }
-        }
-    }
-
-    fn index(&self, x: u32, y: u32) -> Option<usize> {
-        if x < self.width && y < self.height {
-            Some((y as usize) * (self.width as usize) + (x as usize))
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn layer(&self, kind: TileLayerKind) -> &TilemapLayer {
+    fn layer_index(&self, kind: TileLayerKind) -> usize {
         self.layers
             .iter()
-            .find(|layer| layer.kind == kind)
-            .expect("all 4 standard tile layers exist")
+            .position(|layer| layer.kind == kind)
+            .expect("standard layer")
     }
 
-    pub(crate) fn layer_mut(&mut self, kind: TileLayerKind) -> &mut TilemapLayer {
-        self.layers
-            .iter_mut()
-            .find(|layer| layer.kind == kind)
-            .expect("all 4 standard tile layers exist")
+    fn layer_mut(&mut self, kind: TileLayerKind) -> &mut TileLayer {
+        let index = self.layer_index(kind);
+        &mut self.0.layers[index]
     }
 
-    pub(crate) fn get(&self, kind: TileLayerKind, x: u32, y: u32) -> Option<u16> {
-        let index = self.index(x, y)?;
-        self.layer(kind).cells.get(index).copied().flatten()
+    #[cfg(test)]
+    fn layer(&self, kind: TileLayerKind) -> &TileLayer {
+        &self.layers[self.layer_index(kind)]
     }
 
+    #[cfg(test)]
+    fn get(&self, kind: TileLayerKind, x: u32, y: u32) -> Option<u16> {
+        self.0
+            .get(self.layer_index(kind), x, y)
+            .and_then(|cell| u16::try_from(cell.tile_id).ok())
+    }
+
+    #[cfg(test)]
     pub(crate) fn set(&mut self, kind: TileLayerKind, x: u32, y: u32, tile: Option<u16>) -> bool {
-        let Some(index) = self.index(x, y) else {
-            return false;
-        };
-        let cell = &mut self.layer_mut(kind).cells[index];
-        if *cell == tile {
+        self.set_cell(
+            kind,
+            x,
+            y,
+            tile.map(|tile_id| TileCell {
+                tileset_id: 0,
+                tile_id: tile_id.into(),
+            }),
+        )
+    }
+
+    fn set_cell(&mut self, kind: TileLayerKind, x: u32, y: u32, tile: Option<TileCell>) -> bool {
+        let layer = self.layer_index(kind);
+        if self.0.get(layer, x, y) == tile {
             return false;
         }
-        *cell = tile;
-        true
+        match tile {
+            Some(cell) => self.0.set(layer, x, y, cell).is_ok(),
+            None => self.0.clear(layer, x, y).is_ok(),
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn paint_line(
         &mut self,
         kind: TileLayerKind,
         from: (u32, u32),
         to: (u32, u32),
         tile: Option<u16>,
+    ) -> bool {
+        let tile = tile.map(|tile_id| TileCell {
+            tileset_id: 0,
+            tile_id: tile_id.into(),
+        });
+        self.paint_line_cells(kind, from, to, tile)
+    }
+
+    fn paint_line_cells(
+        &mut self,
+        kind: TileLayerKind,
+        from: (u32, u32),
+        to: (u32, u32),
+        tile: Option<TileCell>,
     ) -> bool {
         let mut x0 = from.0 as i64;
         let mut y0 = from.1 as i64;
@@ -300,7 +197,7 @@ impl TilemapDraft {
         let mut err = dx + dy;
         let mut changed = false;
         loop {
-            if x0 >= 0 && y0 >= 0 && self.set(kind, x0 as u32, y0 as u32, tile) {
+            if x0 >= 0 && y0 >= 0 && self.set_cell(kind, x0 as u32, y0 as u32, tile) {
                 changed = true;
             }
             if x0 == x1 && y0 == y1 {
@@ -319,12 +216,27 @@ impl TilemapDraft {
         changed
     }
 
+    #[cfg(test)]
     pub(crate) fn fill_rect(
         &mut self,
         kind: TileLayerKind,
         start: (u32, u32),
         end: (u32, u32),
         tile: Option<u16>,
+    ) -> bool {
+        let tile = tile.map(|tile_id| TileCell {
+            tileset_id: 0,
+            tile_id: tile_id.into(),
+        });
+        self.fill_rect_cells(kind, start, end, tile)
+    }
+
+    fn fill_rect_cells(
+        &mut self,
+        kind: TileLayerKind,
+        start: (u32, u32),
+        end: (u32, u32),
+        tile: Option<TileCell>,
     ) -> bool {
         let min_x = start.0.min(end.0).min(self.width.saturating_sub(1));
         let max_x = start.0.max(end.0).min(self.width.saturating_sub(1));
@@ -333,7 +245,7 @@ impl TilemapDraft {
         let mut changed = false;
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                if self.set(kind, x, y, tile) {
+                if self.set_cell(kind, x, y, tile) {
                     changed = true;
                 }
             }
@@ -341,16 +253,30 @@ impl TilemapDraft {
         changed
     }
 
+    #[cfg(test)]
     pub(crate) fn flood_fill(
         &mut self,
         kind: TileLayerKind,
         start: (u32, u32),
         replacement: Option<u16>,
     ) -> bool {
+        let replacement = replacement.map(|tile_id| TileCell {
+            tileset_id: 0,
+            tile_id: tile_id.into(),
+        });
+        self.flood_fill_cells(kind, start, replacement)
+    }
+
+    fn flood_fill_cells(
+        &mut self,
+        kind: TileLayerKind,
+        start: (u32, u32),
+        replacement: Option<TileCell>,
+    ) -> bool {
         if start.0 >= self.width || start.1 >= self.height {
             return false;
         }
-        let target = self.get(kind, start.0, start.1);
+        let target = self.0.get(self.layer_index(kind), start.0, start.1);
         if target == replacement {
             return false;
         }
@@ -358,10 +284,12 @@ impl TilemapDraft {
         queue.push_back(start);
         let mut changed = false;
         while let Some((x, y)) = queue.pop_front() {
-            if self.get(kind, x, y) != target {
+            if self.0.get(self.layer_index(kind), x, y) != target {
                 continue;
             }
-            self.set(kind, x, y, replacement);
+            if !self.set_cell(kind, x, y, replacement) {
+                continue;
+            }
             changed = true;
             if x > 0 {
                 queue.push_back((x - 1, y));
@@ -380,12 +308,13 @@ impl TilemapDraft {
     }
 
     pub(crate) fn clear_layer(&mut self, kind: TileLayerKind) -> bool {
-        let layer = self.layer_mut(kind);
-        if layer.cells.iter().all(Option::is_none) {
-            return false;
-        }
-        layer.cells.fill(None);
-        true
+        let cells = &mut self.layer_mut(kind).cells;
+        let occupied = match cells {
+            TileCells::Sparse(cells) => !cells.is_empty(),
+            TileCells::Dense(cells) => cells.iter().any(Option::is_some),
+        };
+        *cells = TileCells::default();
+        occupied
     }
 
     pub(crate) fn resize(&mut self, new_width: u32, new_height: u32) -> bool {
@@ -394,31 +323,35 @@ impl TilemapDraft {
         if new_width == self.width && new_height == self.height {
             return false;
         }
-        let old_width = self.width;
-        let old_height = self.height;
-        let copy_w = old_width.min(new_width) as usize;
-        let copy_h = old_height.min(new_height) as usize;
-        for layer in &mut self.layers {
-            let mut next = vec![None; (new_width as usize) * (new_height as usize)];
-            for y in 0..copy_h {
-                let old_row = y * (old_width as usize);
-                let new_row = y * (new_width as usize);
-                next[new_row..new_row + copy_w]
-                    .copy_from_slice(&layer.cells[old_row..old_row + copy_w]);
+        let old_width = self.width as usize;
+        for layer in &mut self.0.layers {
+            match &mut layer.cells {
+                TileCells::Sparse(cells) => {
+                    cells.retain(|&(x, y), _| x < new_width && y < new_height)
+                }
+                TileCells::Dense(cells) => {
+                    layer.cells = TileCells::Sparse(
+                        cells
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, cell)| {
+                                let (x, y) =
+                                    ((index % old_width) as u32, (index / old_width) as u32);
+                                cell.filter(|_| x < new_width && y < new_height)
+                                    .map(|cell| ((x, y), cell))
+                            })
+                            .collect(),
+                    );
+                }
             }
-            layer.cells = next;
         }
-        self.width = new_width;
-        self.height = new_height;
+        self.0.width = new_width;
+        self.0.height = new_height;
         true
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let pretty = ron::ser::PrettyConfig::new()
-            .depth_limit(4)
-            .separate_tuple_members(true);
-        let text = ron::ser::to_string_pretty(&SavedTilemap::V1(self.clone()), pretty)
-            .map_err(io::Error::other)?;
+        let text = self.0.to_ron().map_err(io::Error::other)?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -433,9 +366,22 @@ impl TilemapDraft {
 
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
-        let SavedTilemap::V1(mut draft) = ron::from_str(&text).map_err(io::Error::other)?;
-        draft.normalize();
-        Ok(draft)
+        Tilemap::from_ron(&text)
+            .map(Self::from_core)
+            .map_err(io::Error::other)
+    }
+
+    pub(crate) fn from_core(mut map: Tilemap) -> Self {
+        for kind in LAYERS {
+            if !map.layers.iter().any(|layer| layer.kind == kind) {
+                map.layers.push(TileLayer::new(kind));
+            }
+        }
+        Self(map)
+    }
+
+    pub(crate) fn core(&self) -> &Tilemap {
+        &self.0
     }
 }
 
@@ -465,7 +411,7 @@ pub(crate) struct TilemapEditor {
     pub(crate) history: CommandStack<TilemapDraft>,
     pub(crate) active_layer: TileLayerKind,
     pub(crate) active_tool: TileBrushTool,
-    pub(crate) selected_tile: u16,
+    selected_tile: TileCell,
     pub(crate) show_grid: bool,
     pub(crate) zoom: f32,
     pan: egui::Vec2,
@@ -473,6 +419,7 @@ pub(crate) struct TilemapEditor {
     last_stroke_cell: Option<(u32, u32)>,
     rect_anchor: Option<(u32, u32)>,
     loaded_root: Option<PathBuf>,
+    embedded: bool,
     load_error: Option<String>,
     width_input: u32,
     height_input: u32,
@@ -489,7 +436,10 @@ impl Default for TilemapEditor {
             history: CommandStack::new(HISTORY_LIMIT),
             active_layer: TileLayerKind::Ground,
             active_tool: TileBrushTool::Pencil,
-            selected_tile: 1,
+            selected_tile: TileCell {
+                tileset_id: 0,
+                tile_id: 1,
+            },
             show_grid: true,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
@@ -497,6 +447,7 @@ impl Default for TilemapEditor {
             last_stroke_cell: None,
             rect_anchor: None,
             loaded_root: None,
+            embedded: false,
             load_error: None,
         }
     }
@@ -552,9 +503,10 @@ impl TilemapEditor {
     }
 
     pub(crate) fn sync_project_root(&mut self, root: &Path) {
-        if self.loaded_root.as_deref() == Some(root) {
+        if !self.embedded && self.loaded_root.as_deref() == Some(root) {
             return;
         }
+        self.embedded = false;
         self.loaded_root = Some(root.to_path_buf());
         let path = root.join("tilemap.ron");
         if path.exists() {
@@ -586,6 +538,36 @@ impl TilemapEditor {
         self.saved = default.clone();
         self.draft = default;
         self.history = CommandStack::new(HISTORY_LIMIT);
+    }
+
+    pub(crate) fn use_scene_map(&mut self, map: Option<&Tilemap>, root: &Path) {
+        if let Some(map) = map {
+            let draft = TilemapDraft::from_core(map.clone());
+            self.saved = draft.clone();
+            self.draft = draft;
+            self.history = CommandStack::new(HISTORY_LIMIT);
+            self.sync_dimension_inputs();
+            self.embedded = true;
+            self.load_error = None;
+        } else {
+            self.sync_project_root(root);
+        }
+    }
+
+    pub(crate) fn embedded_map(&self) -> Option<&Tilemap> {
+        (self.embedded && self.dirty()).then_some(self.draft.core())
+    }
+
+    pub(crate) fn play_map(&self) -> Option<&Tilemap> {
+        self.dirty().then_some(self.draft.core())
+    }
+
+    pub(crate) fn is_embedded(&self) -> bool {
+        self.embedded
+    }
+
+    pub(crate) fn mark_saved(&mut self) {
+        self.saved = self.draft.clone();
     }
 
     pub(crate) fn save_in_root(&mut self, root: &Path) -> Result<PathBuf, String> {
@@ -632,7 +614,9 @@ impl TilemapEditor {
         project_root: &Path,
         locale: Locale,
     ) -> Result<(), String> {
-        self.sync_project_root(project_root);
+        if !self.embedded {
+            self.sync_project_root(project_root);
+        }
         let t = |key| tr(locale, key);
 
         let mut error = None;
@@ -646,12 +630,12 @@ impl TilemapEditor {
             } else {
                 t(TextKey::MapSave).to_owned()
             };
-            if ui.button(save_label).clicked() {
+            if !self.embedded && ui.button(save_label).clicked() {
                 if let Err(err) = self.save_in_root(project_root) {
                     error = Some(err);
                 }
             }
-            if ui.button(t(TextKey::MapReload)).clicked() {
+            if !self.embedded && ui.button(t(TextKey::MapReload)).clicked() {
                 if let Err(err) = self.reload_from_root(project_root) {
                     error = Some(err);
                 }
@@ -699,13 +683,13 @@ impl TilemapEditor {
             .show_inside(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong(t(TextKey::MapLayers));
-                    for kind in TileLayerKind::ALL {
+                    for kind in LAYERS {
                         ui.horizontal(|ui| {
                             let visible = &mut self.draft.layer_mut(kind).visible;
                             ui.checkbox(visible, "")
                                 .on_hover_text(t(TextKey::MapLayerVisible));
                             if ui
-                                .selectable_label(self.active_layer == kind, t(kind.label_key()))
+                                .selectable_label(self.active_layer == kind, t(layer_label(kind)))
                                 .clicked()
                             {
                                 self.active_layer = kind;
@@ -715,63 +699,108 @@ impl TilemapEditor {
                     ui.separator();
                     ui.strong(t(TextKey::TilePalette));
                     ui.add_space(4.0);
-                    egui::Grid::new(ui.id().with("palette_grid"))
-                        .num_columns(2)
-                        .spacing([6.0, 6.0])
-                        .show(ui, |ui| {
-                            for (idx, entry) in DEFAULT_PALETTE.iter().enumerate() {
-                                let selected = self.selected_tile == entry.id
-                                    && self.active_tool != TileBrushTool::Eraser;
-                                let (rect, response) =
-                                    ui.allocate_exact_size(vec2(84.0, 34.0), Sense::click());
-                                let bg = if selected {
-                                    ui.visuals().selection.bg_fill
-                                } else if response.hovered() {
-                                    ui.visuals().widgets.hovered.bg_fill
-                                } else {
-                                    ui.visuals().widgets.inactive.bg_fill
-                                };
-                                let border = if selected {
-                                    Stroke::new(2.0_f32, Color32::WHITE)
-                                } else {
-                                    Stroke::new(1.0_f32, Color32::from_gray(70))
-                                };
-                                ui.painter()
-                                    .rect(rect, 4.0, bg, border, egui::StrokeKind::Inside);
-                                let swatch = Rect::from_min_size(
-                                    pos2(rect.min.x + 5.0, rect.min.y + 5.0),
-                                    vec2(24.0, 24.0),
-                                );
-                                paint_tile_swatch(ui.painter(), swatch, entry);
-                                let text_pos = pos2(swatch.max.x + 6.0, rect.center().y);
-                                ui.painter().text(
-                                    text_pos,
-                                    Align2::LEFT_CENTER,
-                                    t(entry.label_key),
-                                    FontId::proportional(11.0),
-                                    ui.visuals().text_color(),
-                                );
-                                let tooltip = if entry.solid {
-                                    format!(
-                                        "#{} {} ({})",
-                                        entry.id,
-                                        t(entry.label_key),
-                                        t(TextKey::MapCollisionTag)
-                                    )
-                                } else {
-                                    format!("#{} {}", entry.id, t(entry.label_key))
-                                };
-                                if response.on_hover_text(tooltip).clicked() {
-                                    self.selected_tile = entry.id;
-                                    if self.active_tool == TileBrushTool::Eraser {
-                                        self.active_tool = TileBrushTool::Pencil;
+                    for set in &self.draft.tilesets {
+                        if set.id == 0
+                            && set.asset_id.is_none()
+                            && set.asset_path.is_none()
+                            && set.name == "NOVA"
+                        {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(self.selected_tile.tileset_id == set.id, &set.name)
+                            .clicked()
+                        {
+                            self.selected_tile = TileCell {
+                                tileset_id: set.id,
+                                tile_id: 0,
+                            };
+                        }
+                        if self.selected_tile.tileset_id == set.id {
+                            ui.add(
+                                egui::DragValue::new(&mut self.selected_tile.tile_id).range(
+                                    0..=set.columns.saturating_mul(set.rows).saturating_sub(1),
+                                ),
+                            );
+                        }
+                    }
+                    let builtin = self.draft.tilesets.iter().any(|set| {
+                        set.id == 0
+                            && set.name == "NOVA"
+                            && set.asset_id.is_none()
+                            && set.asset_path.is_none()
+                    });
+                    if builtin {
+                        egui::Grid::new(ui.id().with("palette_grid"))
+                            .num_columns(2)
+                            .spacing([6.0, 6.0])
+                            .show(ui, |ui| {
+                                for (idx, entry) in NOVA_PALETTE.iter().enumerate() {
+                                    let selected = self.selected_tile
+                                        == (TileCell {
+                                            tileset_id: 0,
+                                            tile_id: entry.id,
+                                        })
+                                        && self.active_tool != TileBrushTool::Eraser;
+                                    let (rect, response) =
+                                        ui.allocate_exact_size(vec2(84.0, 34.0), Sense::click());
+                                    let bg = if selected {
+                                        ui.visuals().selection.bg_fill
+                                    } else if response.hovered() {
+                                        ui.visuals().widgets.hovered.bg_fill
+                                    } else {
+                                        ui.visuals().widgets.inactive.bg_fill
+                                    };
+                                    let border = if selected {
+                                        Stroke::new(2.0_f32, Color32::WHITE)
+                                    } else {
+                                        Stroke::new(1.0_f32, Color32::from_gray(70))
+                                    };
+                                    ui.painter().rect(
+                                        rect,
+                                        4.0,
+                                        bg,
+                                        border,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    let swatch = Rect::from_min_size(
+                                        pos2(rect.min.x + 5.0, rect.min.y + 5.0),
+                                        vec2(24.0, 24.0),
+                                    );
+                                    paint_tile_swatch(ui.painter(), swatch, entry);
+                                    let text_pos = pos2(swatch.max.x + 6.0, rect.center().y);
+                                    ui.painter().text(
+                                        text_pos,
+                                        Align2::LEFT_CENTER,
+                                        t(palette_label(entry.id)),
+                                        FontId::proportional(11.0),
+                                        ui.visuals().text_color(),
+                                    );
+                                    let tooltip = if entry.solid {
+                                        format!(
+                                            "#{} {} ({})",
+                                            entry.id,
+                                            t(palette_label(entry.id)),
+                                            t(TextKey::MapCollisionTag)
+                                        )
+                                    } else {
+                                        format!("#{} {}", entry.id, t(palette_label(entry.id)))
+                                    };
+                                    if response.on_hover_text(tooltip).clicked() {
+                                        self.selected_tile = TileCell {
+                                            tileset_id: 0,
+                                            tile_id: entry.id,
+                                        };
+                                        if self.active_tool == TileBrushTool::Eraser {
+                                            self.active_tool = TileBrushTool::Pencil;
+                                        }
+                                    }
+                                    if idx % 2 == 1 {
+                                        ui.end_row();
                                     }
                                 }
-                                if idx % 2 == 1 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
+                            });
+                    }
                 });
             });
 
@@ -804,10 +833,13 @@ impl TilemapEditor {
             }
         }
 
-        let cell_px = (self.draft.tile_size as f32 * self.zoom).max(4.0);
+        let cell_px = vec2(
+            self.draft.tile_size[0] as f32,
+            self.draft.tile_size[1] as f32,
+        ) * self.zoom;
         let map_size = vec2(
-            self.draft.width as f32 * cell_px,
-            self.draft.height as f32 * cell_px,
+            self.draft.width as f32 * cell_px.x,
+            self.draft.height as f32 * cell_px.y,
         );
         let origin = rect.center() - map_size * 0.5 + self.pan;
         let map_rect = Rect::from_min_size(origin, map_size);
@@ -826,24 +858,28 @@ impl TilemapEditor {
         painter.rect_filled(map_rect, 0.0, Color32::from_rgb(24, 30, 42));
 
         // Draw layers in order
-        for kind in TileLayerKind::ALL {
-            let layer = self.draft.layer(kind);
+        let mut layers: Vec<_> = self.draft.layers.iter().enumerate().collect();
+        layers.sort_by_key(|(_, layer)| layer.z_order);
+        for (index, layer) in layers {
             if !layer.visible {
                 continue;
             }
             for y in 0..self.draft.height {
                 for x in 0..self.draft.width {
-                    let Some(tile_id) = self.draft.get(kind, x, y) else {
+                    let Some(cell) = self.draft.0.get(index, x, y) else {
                         continue;
                     };
                     let cell_rect = Rect::from_min_size(
-                        pos2(origin.x + x as f32 * cell_px, origin.y + y as f32 * cell_px),
-                        vec2(cell_px, cell_px),
+                        pos2(
+                            origin.x + x as f32 * cell_px.x,
+                            origin.y + y as f32 * cell_px.y,
+                        ),
+                        cell_px,
                     );
                     if !cell_rect.intersects(rect) {
                         continue;
                     }
-                    if kind == TileLayerKind::Collision {
+                    if layer.kind == TileLayerKind::Collision {
                         painter.rect_filled(
                             cell_rect,
                             0.0,
@@ -857,10 +893,14 @@ impl TilemapEditor {
                             .line_segment([cell_rect.left_top(), cell_rect.right_bottom()], stroke);
                         painter
                             .line_segment([cell_rect.right_top(), cell_rect.left_bottom()], stroke);
-                    } else if let Some(entry) = palette_entry(tile_id) {
+                    } else if let Some(entry) = (cell.tileset_id == 0)
+                        .then(|| nova_palette_tile(cell.tile_id))
+                        .flatten()
+                    {
                         paint_tile_swatch(&painter, cell_rect, entry);
                     } else {
-                        painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(130, 96, 168));
+                        let [r, g, b] = DEFAULT_TILE_COLOR;
+                        painter.rect_filled(cell_rect, 0.0, Color32::from_rgb(r, g, b));
                     }
                 }
             }
@@ -875,12 +915,12 @@ impl TilemapEditor {
                 let max_y = anchor.1.max(current.1);
                 let preview = Rect::from_min_size(
                     pos2(
-                        origin.x + min_x as f32 * cell_px,
-                        origin.y + min_y as f32 * cell_px,
+                        origin.x + min_x as f32 * cell_px.x,
+                        origin.y + min_y as f32 * cell_px.y,
                     ),
                     vec2(
-                        (max_x - min_x + 1) as f32 * cell_px,
-                        (max_y - min_y + 1) as f32 * cell_px,
+                        (max_x - min_x + 1) as f32 * cell_px.x,
+                        (max_y - min_y + 1) as f32 * cell_px.y,
                     ),
                 );
                 painter.rect(
@@ -898,7 +938,7 @@ impl TilemapEditor {
             let grid_stroke =
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34));
             for x in 0..=self.draft.width {
-                let px = origin.x + x as f32 * cell_px;
+                let px = origin.x + x as f32 * cell_px.x;
                 if px >= rect.min.x && px <= rect.max.x {
                     painter.line_segment(
                         [
@@ -910,7 +950,7 @@ impl TilemapEditor {
                 }
             }
             for y in 0..=self.draft.height {
-                let py = origin.y + y as f32 * cell_px;
+                let py = origin.y + y as f32 * cell_px.y;
                 if py >= rect.min.y && py <= rect.max.y {
                     painter.line_segment(
                         [
@@ -934,10 +974,10 @@ impl TilemapEditor {
         if let Some((cx, cy)) = hovered_cell {
             let cell_rect = Rect::from_min_size(
                 pos2(
-                    origin.x + cx as f32 * cell_px,
-                    origin.y + cy as f32 * cell_px,
+                    origin.x + cx as f32 * cell_px.x,
+                    origin.y + cy as f32 * cell_px.y,
                 ),
-                vec2(cell_px, cell_px),
+                cell_px,
             );
             let cursor_color = if self.active_tool == TileBrushTool::Eraser {
                 Color32::from_rgb(245, 110, 110)
@@ -971,7 +1011,7 @@ impl TilemapEditor {
                 if response.clicked_by(PointerButton::Primary) {
                     if let Some((x, y)) = hovered_cell {
                         let mut next = self.draft.clone();
-                        if next.set(self.active_layer, x, y, brush_value) {
+                        if next.set_cell(self.active_layer, x, y, brush_value) {
                             self.commit(next);
                         }
                     }
@@ -981,14 +1021,14 @@ impl TilemapEditor {
                     let end = hovered_cell.or(start);
                     if let (Some(start), Some(end)) = (start, end) {
                         self.draft
-                            .paint_line(self.active_layer, start, end, brush_value);
+                            .paint_line_cells(self.active_layer, start, end, brush_value);
                         self.last_stroke_cell = Some(end);
                     }
                 } else if primary_down && self.stroke_snapshot.is_some() {
                     if let Some(cell) = hovered_cell {
                         let start = self.last_stroke_cell.unwrap_or(cell);
                         self.draft
-                            .paint_line(self.active_layer, start, cell, brush_value);
+                            .paint_line_cells(self.active_layer, start, cell, brush_value);
                         self.last_stroke_cell = Some(cell);
                     }
                 } else if let Some(before) = self.stroke_snapshot.take() {
@@ -1007,7 +1047,7 @@ impl TilemapEditor {
                 } else if response.drag_stopped_by(PointerButton::Primary) {
                     if let (Some(anchor), Some(end)) = (self.rect_anchor.take(), hovered_cell) {
                         let mut next = self.draft.clone();
-                        if next.fill_rect(self.active_layer, anchor, end, brush_value) {
+                        if next.fill_rect_cells(self.active_layer, anchor, end, brush_value) {
                             self.commit(next);
                         }
                     }
@@ -1015,7 +1055,7 @@ impl TilemapEditor {
                     let anchor = self.rect_anchor.take().or(press_cell).or(hovered_cell);
                     if let (Some(anchor), Some(end)) = (anchor, hovered_cell) {
                         let mut next = self.draft.clone();
-                        if next.fill_rect(self.active_layer, anchor, end, brush_value) {
+                        if next.fill_rect_cells(self.active_layer, anchor, end, brush_value) {
                             self.commit(next);
                         }
                     }
@@ -1027,7 +1067,7 @@ impl TilemapEditor {
                 if response.clicked_by(PointerButton::Primary) {
                     if let Some(cell) = hovered_cell {
                         let mut next = self.draft.clone();
-                        if next.flood_fill(self.active_layer, cell, brush_value) {
+                        if next.flood_fill_cells(self.active_layer, cell, brush_value) {
                             self.commit(next);
                         }
                     }
@@ -1037,13 +1077,19 @@ impl TilemapEditor {
     }
 }
 
-fn cell_at(pos: Pos2, origin: Pos2, cell_px: f32, width: u32, height: u32) -> Option<(u32, u32)> {
+fn cell_at(
+    pos: Pos2,
+    origin: Pos2,
+    cell_px: egui::Vec2,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32)> {
     let rel = pos - origin;
     if rel.x < 0.0 || rel.y < 0.0 {
         return None;
     }
-    let x = (rel.x / cell_px).floor() as u32;
-    let y = (rel.y / cell_px).floor() as u32;
+    let x = (rel.x / cell_px.x).floor() as u32;
+    let y = (rel.y / cell_px.y).floor() as u32;
     if x < width && y < height {
         Some((x, y))
     } else {
@@ -1051,7 +1097,7 @@ fn cell_at(pos: Pos2, origin: Pos2, cell_px: f32, width: u32, height: u32) -> Op
     }
 }
 
-fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &TilePaletteEntry) {
+fn paint_tile_swatch(painter: &egui::Painter, rect: Rect, entry: &NovaPaletteTile) {
     let [r, g, b] = entry.color;
     let [ar, ag, ab] = entry.accent;
     painter.rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));

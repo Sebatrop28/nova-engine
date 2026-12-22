@@ -129,5 +129,16 @@ fn web_content(project: &ValidatedProject) -> Result<String, ExportError> {
     source.push_str("];\n");
     source
         .push_str("pub(super) const PROJECT: &str = include_str!(\"../../../../project.ron\");\n");
+    for (name, path) in [
+        ("DATABASE", nova_core::DATABASE_FILE_NAME),
+        ("TILEMAP", "tilemap.ron"),
+    ] {
+        let value = if project.root.join(path).is_file() {
+            format!("Some(include_str!({:?}))", format!("../../../../{path}"))
+        } else {
+            "None".into()
+        };
+        writeln!(source, "pub(super) const {name}: Option<&str> = {value};").unwrap();
+    }
     Ok(source)
 }
