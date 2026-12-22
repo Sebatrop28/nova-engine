@@ -30,9 +30,10 @@ use std::{
     time::Duration,
 };
 
+use bevy::ecs::system::NonSendMarker;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use bevy::window::WindowCloseRequested;
+use bevy::window::{PrimaryWindow, RawHandleWrapper, WindowCloseRequested};
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use egui::{Button, Key, KeyboardShortcut, Modifiers};
 use egui_dock::{DockArea, Style, TabViewer};
@@ -102,6 +103,8 @@ fn editor_ui(
     mut editor: Local<Editor>,
     mut close: MessageReader<WindowCloseRequested>,
     mut exit: MessageWriter<AppExit>,
+    window: Query<&RawHandleWrapper, With<PrimaryWindow>>,
+    _main_thread: NonSendMarker,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     editor.logs = logs.clone();
@@ -240,6 +243,7 @@ fn editor_ui(
     if editor.visual_script.take_drag_focus_request() {
         layout.focus_visual_script();
     }
+    path_picker::set_owner(ctx, window.single().ok());
     editor.file_dialog(ctx, &mut document, &mut exit, preferences.locale());
     if editor.dialog.is_none() {
         let unsaved = editor.has_unsaved_changes(&document);

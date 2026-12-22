@@ -7,7 +7,27 @@ use std::{
     thread,
 };
 
+use bevy::window::RawHandleWrapper;
 use nova_editor::i18n::{tr, Locale, TextKey};
+
+const OWNER_ID: &str = "nova_path_picker_owner";
+
+pub(crate) fn set_owner(ctx: &egui::Context, owner: Option<&RawHandleWrapper>) {
+    let id = egui::Id::new(OWNER_ID);
+    ctx.data_mut(|data| match owner {
+        Some(owner) => data.insert_temp(id, owner.clone()),
+        None => data.remove::<RawHandleWrapper>(id),
+    });
+}
+
+fn dialog_with_owner(dialog: rfd::FileDialog, owner: Option<&RawHandleWrapper>) -> rfd::FileDialog {
+    if let Some(owner) = owner {
+        // SAFETY: editor_ui runs on the main thread, and set_parent only copies the handles.
+        dialog.set_parent(&unsafe { owner.get_handle() })
+    } else {
+        dialog
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
@@ -47,7 +67,9 @@ struct Picker {
 
 impl Picker {
     fn start(&mut self, ui: &egui::Ui, kind: Pick, title: &str, path: &Path, fallback: &Path) {
-        let mut dialog = rfd::FileDialog::new().set_title(title);
+        let ctx = ui.ctx().clone();
+        let owner = ctx.data(|data| data.get_temp::<RawHandleWrapper>(egui::Id::new(OWNER_ID)));
+        let mut dialog = dialog_with_owner(rfd::FileDialog::new().set_title(title), owner.as_ref());
         let directory =
             if matches!(kind, Pick::Folder) || (matches!(kind, Pick::Open(_)) && path.is_dir()) {
                 path
@@ -67,11 +89,12 @@ impl Picker {
                 dialog = dialog.set_file_name(name);
             }
         }
-        let ctx = ui.ctx().clone();
         let (send, receive) = mpsc::channel();
         if thread::Builder::new()
             .name("nova-path-picker".into())
             .spawn(move || {
+                // Keep the native window alive until rfd finishes using its copied handles.
+                let _owner = owner;
                 let _ = send.send(kind.select(dialog));
                 ctx.request_repaint();
             })
@@ -198,6 +221,15 @@ impl PathField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_headless_context_can_configure_a_picker_without_an_owner() {
+        let ctx = egui::Context::default();
+        set_owner(&ctx, None);
+        let owner = ctx.data(|data| data.get_temp::<RawHandleWrapper>(egui::Id::new(OWNER_ID)));
+        assert!(owner.is_none());
+        let _dialog = dialog_with_owner(rfd::FileDialog::new(), owner.as_ref());
+    }
 
     #[test]
     fn picker_result_sets_path_but_cancel_and_disconnect_leave_it_unchanged() {
