@@ -138,7 +138,9 @@ impl Document {
             let replacement = Self::new(self.state.scene.clone(), self.path.clone());
             self.state.project_mechanics = replacement.state.project_mechanics;
             self.mechanics = replacement.mechanics;
-            self.history = replacement.history;
+            if old_manifest.is_some() {
+                self.history = replacement.history;
+            }
         }
         Ok(())
     }
@@ -644,6 +646,26 @@ impl Drop for Playback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_project_save_retains_scene_undo_and_redo() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, entry) = crate::project::create_project(root.path(), "Project").unwrap();
+        let mut doc = Document::new(Scene::new("Test"), None);
+        doc.create(None, Locale::En).unwrap();
+        let entity = doc.selection.unwrap();
+        doc.rename(entity, "Hero".into()).unwrap();
+        doc.navigate(false);
+        doc.save(&entry).unwrap();
+        assert!(doc.history.can_undo());
+        assert!(doc.history.can_redo());
+        doc.navigate(true);
+        assert_eq!(doc.scene().entity(entity).unwrap().name, "Hero");
+        doc.navigate(false);
+        doc.navigate(false);
+        assert!(doc.scene().entity(entity).is_none());
+        assert!(doc.can_edit_project_mechanics());
+    }
+
     #[test]
     fn untitled_scene_loads_project_mechanics_on_first_save() {
         let root = tempfile::tempdir().unwrap();
