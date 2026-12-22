@@ -1,11 +1,18 @@
 use bevy::{
-    animation::{graph::AnimationNodeIndex, RepeatAnimation},
+    animation::{graph::AnimationNodeIndex, AnimationTarget, RepeatAnimation},
     asset::{io::Reader, AssetLoader, LoadContext, RenderAssetUsages},
-    camera::visibility::RenderLayers,
-    gltf::{Gltf, GltfLoaderSettings},
-    mesh::{Indices, PrimitiveTopology},
+    camera::{
+        primitives::Aabb,
+        visibility::{InheritedVisibility, RenderLayers, ViewVisibility},
+    },
+    gltf::{
+        Gltf, GltfExtras, GltfLoaderSettings, GltfMaterialExtras, GltfMaterialName, GltfMeshExtras,
+        GltfMeshName, GltfSceneExtras,
+    },
+    mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, Indices, PrimitiveTopology},
     prelude::*,
     scene::SceneInstanceReady,
+    transform::components::TransformTreeChanged,
 };
 use nova_core::{model3d::obj_meshes, ActionAnimation3d, ModelFormat3d, Transform3d};
 use std::io;
@@ -14,7 +21,30 @@ pub struct ModelPlugin;
 
 impl Plugin for ModelPlugin {
     fn build(&self, app: &mut App) {
-        app.register_asset_loader(ObjLoader)
+        app.register_type::<Transform>()
+            .register_type::<GlobalTransform>()
+            .register_type::<TransformTreeChanged>()
+            .register_type::<Visibility>()
+            .register_type::<InheritedVisibility>()
+            .register_type::<ViewVisibility>()
+            .register_type::<ChildOf>()
+            .register_type::<Children>()
+            .register_type::<Name>()
+            .register_type::<Mesh3d>()
+            .register_type::<MeshMaterial3d<StandardMaterial>>()
+            .register_type::<Aabb>()
+            .register_type::<AnimationPlayer>()
+            .register_type::<AnimationTarget>()
+            .register_type::<SkinnedMesh>()
+            .register_type::<MorphWeights>()
+            .register_type::<MeshMorphWeights>()
+            .register_type::<GltfExtras>()
+            .register_type::<GltfSceneExtras>()
+            .register_type::<GltfMeshExtras>()
+            .register_type::<GltfMeshName>()
+            .register_type::<GltfMaterialExtras>()
+            .register_type::<GltfMaterialName>()
+            .register_asset_loader(ObjLoader)
             .add_systems(Update, (attach_scenes, update_players).chain());
     }
 }
@@ -236,6 +266,49 @@ fn build_obj(bytes: &[u8]) -> Result<Mesh, io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_plugin_instantiates_gltf_scene_components_without_auto_registration() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), ModelPlugin));
+        let mut world = World::new();
+        let player = world
+            .spawn((
+                Transform::default(),
+                Visibility::default(),
+                Name::new("model"),
+                AnimationPlayer::default(),
+                MorphWeights::new(vec![0.0], None).unwrap(),
+                GltfSceneExtras { value: "{}".into() },
+            ))
+            .id();
+        world.spawn((
+            ChildOf(player),
+            Transform::default(),
+            Visibility::default(),
+            Mesh3d::default(),
+            MeshMaterial3d::<StandardMaterial>::default(),
+            Aabb::default(),
+            AnimationTarget {
+                id: bevy::animation::AnimationTargetId::from_name(&Name::new("model")),
+                player,
+            },
+            SkinnedMesh {
+                inverse_bindposes: Handle::default(),
+                joints: vec![player],
+            },
+            MeshMorphWeights::new(vec![0.0]).unwrap(),
+            GltfExtras { value: "{}".into() },
+            GltfMeshExtras { value: "{}".into() },
+            GltfMaterialExtras { value: "{}".into() },
+            GltfMeshName("mesh".into()),
+            GltfMaterialName("material".into()),
+        ));
+        let cloned = Scene::new(world)
+            .clone_with(app.world().resource::<AppTypeRegistry>())
+            .unwrap();
+        assert_eq!(cloned.world.entities().len(), 2);
+    }
 
     #[test]
     fn playback_applies_loop_and_speed_and_switches_clips() {
