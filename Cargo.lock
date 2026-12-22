@@ -3213,7 +3213,7 @@ checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
 name = "nova_assets"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "ron 0.11.0",
  "serde",
@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "nova_core"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "base64",
  "glam",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "nova_editor"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "nova_export"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "nova_assets",
  "nova_core",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "nova_runtime"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "bevy",
  "nova_assets",
@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "nova_scripting"
-version = "0.3.0-alpha"
+version = "0.4.0-alpha"
 dependencies = [
  "nova_core",
  "rhai",

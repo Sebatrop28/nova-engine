@@ -2,30 +2,42 @@
 
 ## Unreleased
 
-- Preview the current 2D or 3D scene in landscape or portrait with desktop,
-  phone, and tablet frames and optional safe-area guides. Save a preset as the
-  project's display setting for desktop, web, and Android exports.
+## v0.4.0-alpha (prerelease)
 
-- Author and validate reusable Rhai mechanics for characters, NPCs, and the
-  world. Store definitions in a scene or share them across a project. Attach
-  them to entities or scenes and override typed parameters.
-- Customize 3D terrain, lighting, camera, and props with an interactive
-  layout preview, without changing the scene’s 2D entities.
-- Import GLB, glTF, or OBJ models into 3D levels. Tune the player character's
-  transform and movement, and assign and preview GLB/glTF animation clips for
-  idle, walking, attacking, and interacting.
-
-- Author characters, attach and edit Rhai or Visual Scripts, and place
-  characters at stage spawn points from Character Studio. Import stage PNGs
-  and preview stages, atmosphere, and lighting in the editor viewport.
-- Customize the editor theme and workspace independently from scene lighting.
+- Add [Lantern Trail](examples/lantern_trail/), a playable two-level RPG
+  example with tilemaps, NPC dialogue, a river crossing, and a headless replay
+  (#43).
+- Complete localization of the editor UI and editor-owned feedback in seven
+  languages: English, Spanish, Portuguese, French, German, Simplified Chinese,
+  and Japanese. Bundle CJK fonts for Simplified Chinese and Japanese (#44, #56).
 - Browse for project folders and manifests, scenes, assets, and export paths
-  in native Windows and Linux dialogs. Text fields remain editable and
-  support clipboard paste.
-- Add scene-local character templates, image-backed stages with named spawn
-  points, and customizable atmosphere presets to the core and runtime.
-- Translate remaining editor labels, generated defaults, and editor-owned
-  feedback in English, Spanish, Portuguese, French, and German.
+  in native Windows and Linux dialogs. Path fields remain editable and support
+  Ctrl+V paste (#45).
+- Use **Character Studio** to author reusable characters, attach Rhai or
+  Visual Scripts, and place characters at named spawn points. Import stage
+  backgrounds in **Stage / Scenario**, and use **Environment & Workspace** to
+  preview atmosphere and lighting and customize the editor theme and workspace
+  independently (#46, #47).
+- Use **Animation Studio** to import PNG/GIF animations and configure triggers
+  that play animations at selected moments or on actions (#48).
+- Customize 3D terrain, lighting, camera, and props in the interactive
+  **3D Levels** editor without changing the scene's 2D entities (#49, #51).
+- Author and validate programmable Rhai mechanics for characters, NPCs, and
+  the world. Store definitions per scene or project, attach them to entities
+  or scenes, and override typed parameters (#50, #51).
+- Import GLB, glTF, or OBJ models, and save and reuse templates in the 3D
+  character library. Tune character movement and assign one of seven built-in
+  animation presets or import custom GLB/glTF clips (#52, #54).
+- Paint scrolling 2D tilemaps up to 512 × 512 tiles and use an Undertale-style
+  camera that follows the player (#53).
+- Use **Display Preview** to preview the current 2D or 3D scene in landscape
+  or portrait with desktop, phone, and tablet frames and optional safe-area
+  guides. Save a preset as the project's display setting for desktop, web,
+  and Android exports (#55).
+
+The [prerelease](https://github.com/Sebatrop28/nova-engine/releases/tag/v0.4.0-alpha)
+targets Windows and Linux x86-64, with standalone archives and SHA-256
+checksums. It is not a stable release.
 
 ## v0.3.0-alpha (prerelease)
 
@@ -36,8 +48,6 @@
   inventory, party healing, turn-based battles, map transfers, and save slots.
 - Include RPG project data in exports. Map transfers and filesystem save slots
   are not supported in browser exports.
-- Add [Lantern Trail](examples/lantern_trail/), a playable two-level RPG
-  example with tilemaps, NPC dialogue, a river crossing, and a headless replay.
 
 The [prerelease](https://github.com/Sebatrop28/nova-engine/releases/tag/v0.3.0-alpha)
 targets Windows and Linux x86-64, with standalone archives and SHA-256
