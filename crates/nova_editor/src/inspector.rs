@@ -7,6 +7,7 @@ use nova_core::{
 use nova_editor::i18n::{tr, Locale, TextKey, UiMessage};
 
 use crate::document::Document;
+use crate::tilemap::camera_number;
 
 #[derive(Default)]
 pub(crate) struct Inspector(Option<Draft>);
@@ -243,6 +244,28 @@ impl Inspector {
         );
         if let Some(camera) = &mut entity.camera {
             positive(ui, t(TextKey::Zoom), &mut camera.zoom, 0.01);
+            let mut target = camera.follow_target.clone().unwrap_or_default();
+            text_field(ui, t(TextKey::CameraFollowTarget), &mut target);
+            camera.follow_target = (!target.is_empty()).then_some(target);
+            ui.checkbox(&mut camera.clamp_to_tilemap, t(TextKey::MapClampCamera));
+            camera_number(
+                ui,
+                t(TextKey::CameraSmoothing),
+                &mut camera.smoothing,
+                0.0..=100.0,
+            );
+            camera_number(
+                ui,
+                t(TextKey::CameraDeadzoneX),
+                &mut camera.deadzone[0],
+                0.0..=16384.0,
+            );
+            camera_number(
+                ui,
+                t(TextKey::CameraDeadzoneY),
+                &mut camera.deadzone[1],
+                0.0..=16384.0,
+            );
         }
         optional(ui, t(TextKey::RigidBody), &mut entity.rigid_body, || {
             RigidBody::Static

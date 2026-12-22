@@ -38,7 +38,7 @@ pub use scene::{
 };
 pub use tilemap::{
     TileCell, TileCells, TileDirection, TileFlags, TileLayer, TileLayerKind, TilePassability,
-    Tilemap, TilemapError, Tileset,
+    Tilemap, TilemapCamera, TilemapError, Tileset,
 };
 pub use world::{
     AtmospherePalette, AtmospherePreset, CharacterTemplate, Environment, Stage, StageBackground,

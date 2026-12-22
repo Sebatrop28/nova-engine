@@ -229,14 +229,26 @@ impl SpriteAnimation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Camera2D {
     pub zoom: f32,
+    pub follow_target: Option<String>,
+    pub clamp_to_tilemap: bool,
+    pub smoothing: f32,
+    pub deadzone: [f32; 2],
 }
 
 impl Default for Camera2D {
     fn default() -> Self {
-        Self { zoom: 1.0 }
+        let camera = crate::TilemapCamera::default();
+        Self {
+            zoom: 1.0,
+            follow_target: None,
+            clamp_to_tilemap: false,
+            smoothing: camera.smoothing,
+            deadzone: camera.deadzone,
+        }
     }
 }
 
@@ -703,7 +715,7 @@ impl TryFrom<SceneFile> for Scene {
             if parents.insert(entity.id, entity.parent).is_some() {
                 return Err(SceneError::DuplicateId(entity.id));
             }
-            if let Some(camera) = entity.camera {
+            if let Some(camera) = &entity.camera {
                 let zoom = camera.zoom;
                 if !zoom.is_finite() || zoom <= 0.0 || !zoom.recip().is_finite() {
                     return Err(SceneError::InvalidCameraZoom(entity.id, zoom));
@@ -1013,7 +1025,10 @@ mod tests {
             color: [0.4, 0.2, 1.0, 0.9],
             size: [40.0, 60.0],
         });
-        *scene.camera_mut(root).unwrap() = Some(Camera2D { zoom: 2.0 });
+        *scene.camera_mut(root).unwrap() = Some(Camera2D {
+            zoom: 2.0,
+            ..Camera2D::default()
+        });
         let deleted = scene.spawn("Deleted", None).unwrap();
         scene.remove_subtree(deleted).unwrap();
 
@@ -1072,11 +1087,26 @@ mod tests {
     }
 
     #[test]
+    fn legacy_camera_zoom_keeps_static_defaults_without_a_map() {
+        let legacy: Camera2D = ron::from_str("(zoom: 2.0)").unwrap();
+        assert_eq!(
+            legacy,
+            Camera2D {
+                zoom: 2.0,
+                ..Camera2D::default()
+            }
+        );
+    }
+
+    #[test]
     fn rejects_camera_zoom_that_cannot_produce_a_valid_projection() {
         let mut scene = Scene::new("Zoom");
         let id = scene.spawn("Camera", None).unwrap();
         for zoom in [0.0, -1.0, f32::INFINITY, f32::NAN, f32::from_bits(1)] {
-            *scene.camera_mut(id).unwrap() = Some(Camera2D { zoom });
+            *scene.camera_mut(id).unwrap() = Some(Camera2D {
+                zoom,
+                ..Camera2D::default()
+            });
             assert!(matches!(
                 Scene::from_ron(&scene.to_ron().unwrap()),
                 Err(SceneError::InvalidCameraZoom(entity, _)) if entity == id

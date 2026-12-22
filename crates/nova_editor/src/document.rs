@@ -1099,7 +1099,10 @@ mod tests {
             asset_id: None,
             asset_path: None,
         });
-        draft.camera = Some(Camera2D { zoom: 1.5 });
+        draft.camera = Some(Camera2D {
+            zoom: 1.5,
+            ..Camera2D::default()
+        });
         draft.rigid_body = Some(RigidBody::Dynamic {
             velocity: [1.0, 2.0],
         });

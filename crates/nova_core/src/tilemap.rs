@@ -141,11 +141,35 @@ impl TileLayer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TilemapCamera {
+    pub follow_player: bool,
+    pub clamp_to_bounds: bool,
+    pub viewport_size: [f32; 2],
+    pub smoothing: f32,
+    pub deadzone: [f32; 2],
+}
+
+impl Default for TilemapCamera {
+    fn default() -> Self {
+        Self {
+            follow_player: true,
+            clamp_to_bounds: true,
+            viewport_size: [640.0, 480.0],
+            smoothing: 8.0,
+            deadzone: [32.0, 24.0],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Tilemap {
     pub tile_size: [u32; 2],
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub camera: TilemapCamera,
     #[serde(default)]
     pub tilesets: Vec<Tileset>,
     #[serde(default)]
@@ -158,6 +182,7 @@ impl Tilemap {
             tile_size,
             width,
             height,
+            camera: TilemapCamera::default(),
             tilesets: Vec::new(),
             layers: [
                 TileLayerKind::Ground,
@@ -169,6 +194,39 @@ impl Tilemap {
             .map(TileLayer::new)
             .collect(),
         }
+    }
+
+    pub fn world_size(&self) -> [f32; 2] {
+        [
+            self.width as f32 * self.tile_size[0] as f32,
+            self.height as f32 * self.tile_size[1] as f32,
+        ]
+    }
+
+    pub fn world_bounds(&self) -> ([f32; 2], [f32; 2]) {
+        let [width, height] = self.world_size();
+        ([0.0, -height], [width, 0.0])
+    }
+
+    pub fn clamp_camera_position(&self, desired: [f32; 2], viewport_size: [f32; 2]) -> [f32; 2] {
+        let (min, max) = self.world_bounds();
+        std::array::from_fn(|axis| {
+            let half = viewport_size[axis].max(0.0) * 0.5;
+            let low = min[axis] + half;
+            let high = max[axis] - half;
+            if low >= high {
+                (min[axis] + max[axis]) * 0.5
+            } else {
+                desired[axis].clamp(low, high)
+            }
+        })
+    }
+
+    pub fn apply_deadzone(current: [f32; 2], target: [f32; 2], deadzone: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|axis| {
+            let radius = deadzone[axis].max(0.0);
+            current[axis].clamp(target[axis] - radius, target[axis] + radius)
+        })
     }
 
     pub fn get(&self, layer: usize, x: u32, y: u32) -> Option<TileCell> {
@@ -527,6 +585,56 @@ impl Tileset {
 #[cfg(test)]
 mod legacy_tests {
     use super::*;
+
+    #[test]
+    fn old_tilemap_and_partial_camera_use_defaults() {
+        let map = Tilemap::from_ron("(tile_size: (16, 16), width: 2, height: 3)").unwrap();
+        assert_eq!(map.camera, TilemapCamera::default());
+        let camera: TilemapCamera = ron::from_str("(follow_player: false)").unwrap();
+        assert_eq!(
+            camera,
+            TilemapCamera {
+                follow_player: false,
+                ..map.camera
+            }
+        );
+    }
+
+    #[test]
+    fn map_bounds_and_camera_clamping_support_different_axis_sizes() {
+        let map = Tilemap::new([32, 16], 60, 40);
+        assert_eq!(map.world_size(), [1920.0, 640.0]);
+        assert_eq!(map.world_bounds(), ([0.0, -640.0], [1920.0, 0.0]));
+        assert_eq!(
+            map.clamp_camera_position([-1.0, 1.0], [640.0, 480.0]),
+            [320.0, -240.0]
+        );
+        assert_eq!(
+            map.clamp_camera_position([2000.0, -700.0], [640.0, 480.0]),
+            [1600.0, -400.0]
+        );
+        let small = Tilemap::new([32, 16], 10, 8);
+        assert_eq!(
+            small.clamp_camera_position([10.0, -100.0], [640.0, 480.0]),
+            [160.0, -64.0]
+        );
+        assert_eq!(
+            map.clamp_camera_position([500.0, 5.0], [640.0, 800.0]),
+            [500.0, -320.0]
+        );
+    }
+
+    #[test]
+    fn deadzone_only_moves_axes_outside_its_radius() {
+        assert_eq!(
+            Tilemap::apply_deadzone([100.0, 50.0], [125.0, -20.0], [32.0, 24.0]),
+            [100.0, 4.0]
+        );
+        assert_eq!(
+            Tilemap::apply_deadzone([0.0; 2], [8.0, -4.0], [0.0, -1.0]),
+            [8.0, -4.0]
+        );
+    }
 
     #[test]
     fn v1_palette_maps_keep_cells_visibility_and_collision() {
