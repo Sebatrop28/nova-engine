@@ -743,6 +743,8 @@ fn spawn_scene(
         mechanics.sync_rpg_state(state);
     }
     scripts.attach(&scene.0, &entities);
+    #[cfg(nova_runtime_rpg)]
+    mechanics.sync_rpg_state(scripts.rpg_state().clone());
     mechanics.attach(&scene.0, &entities, &project_mechanics);
 }
 
@@ -766,6 +768,8 @@ fn start_scripts(
     mut health: Query<&mut Vitality>,
 ) {
     scripts.run_start(&mut transforms, &mut health);
+    #[cfg(nova_runtime_rpg)]
+    mechanics.sync_rpg_state(scripts.rpg_state().clone());
     mechanics.run_start(&mut transforms, &mut health);
 }
 
@@ -779,7 +783,11 @@ fn update_scripts(
 ) {
     let dt = time.delta_secs_f64();
     scripts.run_update(dt, &input.0, &mut transforms, &mut health);
+    #[cfg(nova_runtime_rpg)]
+    mechanics.sync_rpg_state(scripts.rpg_state().clone());
     mechanics.run_update(dt, &input.0, &mut transforms, &mut health);
+    #[cfg(nova_runtime_rpg)]
+    scripts.sync_rpg_state(mechanics.rpg_state().clone());
 }
 
 impl GamePhysics {
@@ -941,6 +949,8 @@ fn step_physics(
                     &mut transforms,
                     &mut health,
                 );
+                #[cfg(nova_runtime_rpg)]
+                mechanics.sync_rpg_state(scripts.rpg_state().clone());
                 mechanics.run_contact(
                     receiver.entity,
                     &other.name,
@@ -948,6 +958,8 @@ fn step_physics(
                     &mut transforms,
                     &mut health,
                 );
+                #[cfg(nova_runtime_rpg)]
+                scripts.sync_rpg_state(mechanics.rpg_state().clone());
             }
         }
     }

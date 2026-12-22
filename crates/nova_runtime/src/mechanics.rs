@@ -350,6 +350,11 @@ impl GameMechanics {
     }
 
     #[cfg(nova_runtime_rpg)]
+    pub(super) fn rpg_state(&self) -> &RpgState {
+        &self.rpg_state
+    }
+
+    #[cfg(nova_runtime_rpg)]
     pub(super) fn sync_rpg_state(&mut self, state: RpgState) {
         self.rpg_state = state;
     }
