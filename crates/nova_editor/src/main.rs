@@ -1075,6 +1075,7 @@ impl Editor {
     fn has_unsaved_changes(&self, document: &Document) -> bool {
         document.dirty()
             || self.studio.has_pending_character_name(document)
+            || self.animation_studio.has_unsaved_draft()
             || self.tilemap.dirty()
             || self.database.dirty()
     }

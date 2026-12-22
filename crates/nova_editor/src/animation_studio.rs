@@ -68,6 +68,7 @@ pub(crate) struct AnimationStudio {
     draft_looping: bool,
     draw_tool: DrawTool,
     draw_color: Color32,
+    draft_dirty: bool,
 }
 
 impl Default for AnimationStudio {
@@ -95,11 +96,15 @@ impl Default for AnimationStudio {
             draft_looping: true,
             draw_tool: DrawTool::Pencil,
             draw_color: Color32::from_rgb(76, 175, 255),
+            draft_dirty: false,
         }
     }
 }
 
 impl AnimationStudio {
+    pub(crate) fn has_unsaved_draft(&self) -> bool {
+        self.draft_dirty
+    }
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
