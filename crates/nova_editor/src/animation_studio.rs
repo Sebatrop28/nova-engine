@@ -582,9 +582,19 @@ impl AnimationStudio {
                     .clicked()
                     && self.canvas_size != size
                 {
+                    let old_size = self.canvas_size as usize;
+                    let new_size = size as usize;
+                    let copy = old_size.min(new_size);
+                    for frame in &mut self.draft_frames {
+                        let mut resized = vec![[0, 0, 0, 0]; new_size * new_size];
+                        for y in 0..copy {
+                            for x in 0..copy {
+                                resized[y * new_size + x] = frame[y * old_size + x];
+                            }
+                        }
+                        *frame = resized;
+                    }
                     self.canvas_size = size;
-                    self.draft_frames = vec![vec![[0, 0, 0, 0]; (size * size) as usize]];
-                    self.draft_active_frame = 0;
                 }
             }
         });
