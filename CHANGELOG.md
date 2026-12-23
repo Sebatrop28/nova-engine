@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add the [complete Spanish NOVA user guide](docs/GUIA_COMPLETA.md), with
+  real editor screenshots, workflows for 2D and 3D projects, and export instructions.
+
 ## v0.4.0-alpha (prerelease)
 
 - Add [Lantern Trail](examples/lantern_trail/), a playable two-level RPG

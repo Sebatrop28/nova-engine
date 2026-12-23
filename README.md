@@ -2,6 +2,8 @@
 
 NOVA is a game engine and visual editor for 2D games and customizable 3D levels, built in Rust with Bevy, egui, RON, and Rhai. The visual editor (`nova_editor`) and the standalone game runtime (`nova_runtime`) are separate crates so exported games ship without editor or UI dependencies.
 
+**[Guía completa de NOVA en español](docs/GUIA_COMPLETA.md)** — manual ilustrado del editor, con ejercicios y pasos de exportación.
+
 ## Features in v0.4.0-alpha
 
 - **Visual Editor (`nova_editor`)**: Dockable tabs with saved layout, 128-step undo/redo, and RON scene open/save. **File > Project Manager** creates, opens, and switches projects. Use native file and folder pickers on Windows and Linux or paste paths with Ctrl+V. **View > Language** switches the localized editor UI between seven languages and remembers your choice: English, Spanish, Portuguese, French, German, Simplified Chinese, and Japanese. CJK fonts are bundled.
